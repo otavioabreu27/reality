@@ -10,12 +10,15 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, WorkspaceBinding,
-    canonicalize_workspace,
+    AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, SkillSource,
+    WorkspaceBinding, canonicalize_workspace,
 };
-use crate::projection::{reconcile_workspace, unproject_workspace};
+use crate::projection::{reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace};
 use crate::rules::{add_rule, list_rules, remove_rule, resolve_target_env};
 use crate::shell::{CompletionShell, DEFAULT_PROMPT_FORMAT, emit_prompt, generate_completions};
+use crate::store::{
+    install_local_skill, resolve_target_env as resolve_skill_target_env, uninstall_skill,
+};
 use crate::ui::Ui;
 
 #[derive(Debug, Parser)]
@@ -97,6 +100,34 @@ pub enum Commands {
         #[arg(value_enum)]
         shell: CompletionShell,
     },
+
+    /// Install a skill package from a local directory into an environment.
+    Install {
+        /// Local path to a skill directory containing SKILL.md.
+        path: PathBuf,
+        /// Link directly to the authoring directory as an Editable Skill.
+        #[arg(short, long)]
+        editable: bool,
+        /// Target environment name (defaults to current workspace's active binding).
+        #[arg(long)]
+        env: Option<String>,
+    },
+
+    /// List all skills installed in an environment.
+    Packages {
+        /// Target environment name (defaults to current workspace's active binding).
+        #[arg(long)]
+        env: Option<String>,
+    },
+
+    /// Uninstall a skill from an environment and remove its projected symlinks.
+    Uninstall {
+        /// Skill name to uninstall.
+        skill: String,
+        /// Target environment name (defaults to current workspace's active binding).
+        #[arg(long)]
+        env: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -154,6 +185,18 @@ struct StatusJson {
     collisions: Vec<String>,
 }
 
+#[derive(Debug, Serialize)]
+struct PackageJson {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    source_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_hash: Option<String>,
+}
+
 pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
     match cli.command {
         Commands::Create { name, description } => cmd_create(paths, ui, &name, description),
@@ -178,6 +221,13 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             let mut stdout = io::stdout().lock();
             generate_completions(shell, &mut cmd, &mut stdout)
         }
+        Commands::Install {
+            path,
+            editable,
+            env,
+        } => cmd_install(paths, ui, &path, editable, env.as_deref()),
+        Commands::Packages { env } => cmd_packages(paths, ui, env.as_deref()),
+        Commands::Uninstall { skill, env } => cmd_uninstall(paths, ui, &skill, env.as_deref()),
     }
 }
 
@@ -491,6 +541,7 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     Ok(())
 }
 
+<<<<<<< HEAD
 fn cmd_rule_add<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
@@ -587,4 +638,196 @@ fn cmd_rule_remove<U: Ui>(
         );
     }
     Ok(())
+}
+
+fn cmd_install<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    local_path: &PathBuf,
+    editable: bool,
+    env_override: Option<&str>,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+
+    let mode_label = if editable { "editable" } else { "store" };
+    ui.step(&format!(
+        "Validating skill at {} ({mode_label})",
+        local_path.display()
+    ));
+
+    let (entry, reused_cache) = ui.with_spinner(
+        &format!("Installing skill into '{env_name}'"),
+        || install_local_skill(paths, &env_name, local_path, editable),
+    )?;
+
+    if !editable && reused_cache {
+        ui.step("Reused existing cached revision in Skill Store");
+    }
+
+    let reports = ui.with_spinner(
+        &format!("Refreshing bound workspaces for '{env_name}'"),
+        || reconcile_all_bound_workspaces(paths, &env_name),
+    )?;
+
+    let mut collisions_out = Vec::new();
+    for (ws_root, report) in &reports {
+        for collision in &report.collisions {
+            ui.warn(&format!(
+                "{}: skipped '{}' ({})",
+                ws_root.display(),
+                collision.rel_path,
+                collision.reason
+            ));
+            collisions_out.push(format!(
+                "{}: {}: {}",
+                ws_root.display(),
+                collision.rel_path,
+                collision.reason
+            ));
+        }
+    }
+
+    if ui.is_json() {
+        let (source_kind, source_path, content_hash) = describe_skill_source(&entry.source);
+        let payload = serde_json::json!({
+            "env": env_name,
+            "name": entry.name,
+            "description": entry.description,
+            "source_kind": source_kind,
+            "source_path": source_path,
+            "content_hash": content_hash,
+            "reused_cache": reused_cache,
+            "refreshed_workspaces": reports.len(),
+            "collisions": collisions_out,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let cache_note = if editable {
+            "editable"
+        } else if reused_cache {
+            "store, cached"
+        } else {
+            "store"
+        };
+        let ws_note = if reports.is_empty() {
+            String::new()
+        } else {
+            format!(" across {} workspace(s)", reports.len())
+        };
+        ui.success(
+            &format!(
+                "Installed '{}' into '{env_name}' ({cache_note}){ws_note}",
+                entry.name
+            ),
+            Some(started.elapsed()),
+        );
+    }
+
+    Ok(())
+}
+
+fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, env_override: Option<&str>) -> Result<()> {
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+    let manifest = EnvironmentManifest::load(paths, &env_name)?;
+
+    let packages: Vec<PackageJson> = manifest
+        .skills
+        .into_iter()
+        .map(|s| {
+            let (source_kind, source_path, content_hash) = describe_skill_source(&s.source);
+            PackageJson {
+                name: s.name,
+                description: s.description,
+                source_kind,
+                source_path,
+                content_hash,
+            }
+        })
+        .collect();
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&packages)?);
+        return Ok(());
+    }
+
+    if packages.is_empty() {
+        ui.println(&format!("No skills installed in '{env_name}'."));
+        return Ok(());
+    }
+
+    for pkg in packages {
+        let kind_label = match pkg.source_kind.as_str() {
+            "editable" => "editable",
+            "local-store" => "store",
+            other => other,
+        };
+        let desc = pkg.description.unwrap_or_default();
+        if desc.is_empty() {
+            ui.println(&format!("{}  [{}]", pkg.name, kind_label));
+        } else {
+            ui.println(&format!("{}  [{}]  {}", pkg.name, kind_label, desc));
+        }
+    }
+    Ok(())
+}
+
+fn cmd_uninstall<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    skill_name: &str,
+    env_override: Option<&str>,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+
+    let removed = uninstall_skill(paths, &env_name, skill_name)?;
+    let reports = ui.with_spinner(
+        &format!("Refreshing bound workspaces for '{env_name}'"),
+        || reconcile_all_bound_workspaces(paths, &env_name),
+    )?;
+
+    if ui.is_json() {
+        let payload = serde_json::json!({
+            "env": env_name,
+            "uninstalled": removed.name,
+            "refreshed_workspaces": reports.len(),
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let ws_note = if reports.is_empty() {
+            String::new()
+        } else {
+            format!(" across {} workspace(s)", reports.len())
+        };
+        ui.success(
+            &format!("Uninstalled '{}' from '{env_name}'{ws_note}", removed.name),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Option<String>) {
+    match source {
+        SkillSource::LocalStore {
+            origin,
+            content_hash,
+        } => (
+            "local-store".to_string(),
+            Some(origin.display().to_string()),
+            content_hash.clone(),
+        ),
+        SkillSource::Editable { path } => (
+            "editable".to_string(),
+            Some(path.display().to_string()),
+            None,
+        ),
+        SkillSource::Git {
+            url, content_hash, ..
+        } => ("git".to_string(), Some(url.clone()), content_hash.clone()),
+    }
 }

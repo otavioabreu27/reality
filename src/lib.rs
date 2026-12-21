@@ -4,4 +4,5 @@ pub mod domain;
 pub mod projection;
 pub mod rules;
 pub mod shell;
+pub mod store;
 pub mod ui;
