@@ -4,7 +4,7 @@
 
 [GitHub repository](https://github.com/otavioabreu27/reality) · [Website](https://otavioabreu27.github.io/reality/) · [Getting started](https://otavioabreu27.github.io/reality/getting-started/) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-AI coding agents discover Skills and Rules by merging user-global directories with each project's directories. Without isolation, every project sees every globally installed Skill, and two projects open side by side share the same context. Reality keeps global Agent Target directories empty by default and projects only the Skills and Rules of the active Reality into each bound Workspace, hidden from Git. Open as many projects as you like — each one stays in its own Reality.
+AI coding agents discover Skills and Rules by merging user-global directories with each project's directories. Without isolation, every project sees every globally installed Skill, and two projects open side by side share the same context. Reality keeps global Agent Target directories empty by default and projects only the Skills and Rules of the Current Reality into each bound Workspace, hidden from Git. Open as many projects as you like — each one stays in its own Reality.
 
 ## Isolation at a glance
 
@@ -79,7 +79,7 @@ Check what is active with `rlt status`, or detach the Workspace with `rlt off`. 
 
 The **Global Scope** is the explicit machine-global scope for one Reality. It starts unset, and global **Agent Target** directories (`~/.agents/`, `~/.claude/`) stay empty by default, so a fresh installation never leaks Skills or Rules into every project.
 
-Opt in deliberately with `rlt shift <reality> --global` — for example, `rlt shift work --global`. This projects the Reality's Skills and Rules into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace's Current Reality. Pass `--target` to choose global Agent Targets explicitly.
+Opt in deliberately with `rlt shift <reality> --global` — for example, `rlt shift work --global`. This projects the Reality's Skills and Rules into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace's Current Reality. Pass `--target` to choose applicable global Agent Targets explicitly (`agents` or `claude`); `codex-override` is Workspace-only.
 
 While the Global Scope is active, content commands with `--global` target its Current Reality, for example `rlt install owner/repo --global`, `rlt update --global`, `rlt packages --global`, and `rlt rule list --global`. `--global` cannot be combined with `--reality`. Inspect the Global Scope with `rlt status --global` (or `rlt status --global --json`), and return to strict per-Workspace isolation with `rlt off --global`, which removes the global Projection and leaves the Global Scope unset; repeating `rlt off --global` is a safe no-op. `rlt global restore` restores real global files from the `pre-reality-global` snapshot created by `rlt init`, unprojecting managed Global Scope links first.
 
@@ -91,7 +91,7 @@ While the Global Scope is active, content commands with `--global` target its Cu
 - **Workspace Binding and Projection**: shift a Workspace to a Reality, inspect or detach it, and target `.agents`-compatible agents, Claude Code, or the opt-in Codex local override. Projected files are symlinks ignored through `.git/info/exclude`, so repository-tracked files stay untouched.
 - **Portability**: export a Reality to a `reality.toml` manifest, clone a Reality into an independent copy, or import a manifest into a new Reality.
 - **Adoption and Global Scope**: `rlt init` snapshots and adopts unmanaged global Skills and Rules into a managed Reality (`pre-reality-global` snapshot); `rlt adopt` sweeps newly added unmanaged global items; the explicit, reversible **Global Scope** starts unset and is managed with `rlt shift <reality> --global`, content commands with `--global`, `rlt status --global`, and `rlt off --global`, while `rlt global restore` restores the snapshot.
-- **Auditing and shell integration**: `rlt doctor --fix` audits Realities, Skill Store references, Workspace bindings, and Git exclusions; `rlt prompt` renders the active Reality quickly with `{reality}` in its format string; `rlt completions bash|zsh|fish` generates completions with dynamic Reality names. `--json` and `--quiet` support scripting.
+- **Auditing and shell integration**: `rlt doctor --fix` audits Realities, Skill Store references, Workspace bindings, and Git exclusions; `rlt prompt` renders the Current Reality quickly with `{reality}` in its format string; `rlt completions bash|zsh|fish` generates completions with dynamic Reality names. `--json` and `--quiet` support scripting.
 
 ## Documentation
 

@@ -12,6 +12,12 @@ use thiserror::Error;
 
 use crate::config::XdgPaths;
 
+/// Canonical user-facing label for the explicit machine-wide scope.
+pub const GLOBAL_SCOPE_LABEL: &str = "Global Scope";
+
+/// Stable machine-readable scope identifier for JSON output.
+pub const GLOBAL_SCOPE_JSON_ID: &str = "global_scope";
+
 #[derive(Debug, Error)]
 pub enum DomainError {
     #[error("invalid reality name '{name}': {reason}")]
@@ -27,6 +33,20 @@ pub enum DomainError {
         "cannot remove reality '{reality}': still bound to {count} living workspace(s):\n{list}\nUse `rlt remove {reality} --force` to unbind and unproject them first."
     )]
     RealityStillBound {
+        reality: String,
+        count: usize,
+        list: String,
+    },
+
+    #[error(
+        "cannot remove reality '{reality}': it is the Global Scope's Current Reality.\nUse `rlt off --global` to clear the Global Scope first, or `rlt remove {reality} --force` to unproject and clear it before deleting."
+    )]
+    RealityStillBoundInGlobalScope { reality: String },
+
+    #[error(
+        "cannot remove reality '{reality}': still bound to {count} living workspace(s):\n{list}\nIt is also the Global Scope's Current Reality.\nUse `rlt remove {reality} --force` to unbind the workspaces and clear the Global Scope before deleting, or `rlt off --global` first."
+    )]
+    RealityStillBoundWithGlobalScope {
         reality: String,
         count: usize,
         list: String,
@@ -622,47 +642,64 @@ impl BindingsState {
     }
 }
 
-/// Resolve the target Reality name for a content command from an explicit
-/// `--reality` override, the Global Scope (`--global`), or the active Workspace
-/// Binding of `cwd`, validating that the Reality manifest exists.
+/// Selector for the Reality targeted by a content command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RealityTarget {
+    /// The current Workspace's Current Reality.
+    Workspace,
+    /// The Global Scope's Current Reality.
+    Global,
+    /// An explicit Reality name, independent of either scope.
+    Explicit(String),
+}
+
+impl RealityTarget {
+    /// Convert the mutually exclusive `--reality` / `--global` CLI flags into a selector.
+    pub fn from_cli(reality: Option<String>, global: bool) -> Self {
+        match (reality, global) {
+            (Some(name), _) => Self::Explicit(name),
+            (None, true) => Self::Global,
+            (None, false) => Self::Workspace,
+        }
+    }
+}
+
+/// Resolve the target Reality name for a content command from its [`RealityTarget`]
+/// selector, validating that the selected Reality manifest exists.
 pub fn resolve_target_reality(
     paths: &XdgPaths,
     cwd: &Path,
-    reality_override: Option<&str>,
-    global: bool,
+    target: &RealityTarget,
 ) -> Result<String> {
-    if reality_override.is_some() && global {
-        bail!("--reality and --global cannot be used together");
-    }
-
-    // Explicit overrides are Workspace-independent and work from any directory.
-    if let Some(name) = reality_override {
-        let _ = RealityManifest::load(paths, name)?;
-        return Ok(name.to_string());
-    }
-
-    if global {
-        let state = BindingsState::load(paths)?;
-        if let Some(binding) = state.global {
-            let _ = RealityManifest::load(paths, &binding.reality)?;
-            return Ok(binding.reality);
+    match target {
+        // Explicit overrides are Workspace-independent and work from any directory.
+        RealityTarget::Explicit(name) => {
+            let _ = RealityManifest::load(paths, name)?;
+            Ok(name.clone())
         }
-        bail!(
-            "no active reality in the Global Scope; run `rlt shift <reality> --global` to set the Global Scope Current Reality"
-        );
+        RealityTarget::Global => {
+            let state = BindingsState::load(paths)?;
+            if let Some(binding) = state.global {
+                let _ = RealityManifest::load(paths, &binding.reality)?;
+                return Ok(binding.reality);
+            }
+            bail!(
+                "no Current Reality is active in the Global Scope; run `rlt shift <reality> --global` to set the Global Scope Current Reality"
+            );
+        }
+        RealityTarget::Workspace => {
+            let canonical = canonicalize_workspace(cwd)?;
+            let state = BindingsState::load(paths)?;
+            if let Some((_, binding)) = state.find_for_dir(&canonical) {
+                let _ = RealityManifest::load(paths, &binding.reality)?;
+                return Ok(binding.reality.clone());
+            }
+            bail!(
+                "no Current Reality is active in current Workspace '{}'; run `rlt shift <reality>` to set the Current Reality or pass --reality <reality>",
+                canonical.display()
+            );
+        }
     }
-
-    let canonical = canonicalize_workspace(cwd)?;
-    let state = BindingsState::load(paths)?;
-    if let Some((_, binding)) = state.find_for_dir(&canonical) {
-        let _ = RealityManifest::load(paths, &binding.reality)?;
-        return Ok(binding.reality.clone());
-    }
-
-    bail!(
-        "no active reality in current Workspace '{}'; run `rlt shift <reality>` to set the Current Reality or pass --reality <reality>",
-        canonical.display()
-    )
 }
 
 /// Canonicalize a workspace directory path for binding keys.

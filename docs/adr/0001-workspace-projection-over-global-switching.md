@@ -1,10 +1,10 @@
 # Project Realities per workspace and empty global skill directories
 
-AI coding agents discover skills and rules hierarchically by merging user-global directories (`~/.agents/`, `~/.claude/`) with project-level directories (`./.agents/`, `./.claude/`). To isolate Realities across projects open at the same time in both CLI shells and GUI IDEs, `rlt` keeps global skill and rule directories empty by default (via initial adoption) and projects the active Reality as granular symlinks inside each bound workspace, hidden from Git via `.git/info/exclude`.
+AI coding agents discover skills and rules hierarchically by merging user-global directories (`~/.agents/`, `~/.claude/`) with project-level directories (`./.agents/`, `./.claude/`). To isolate Realities across projects open at the same time in both CLI shells and GUI IDEs, `rlt` keeps global skill and rule directories empty by default (via initial adoption) and projects the Current Reality as granular symlinks inside each bound Workspace, hidden from Git via `.git/info/exclude`.
 
 ## Considered Options
 
-- **Global symlink switching (`~/.agents/skills` → active Reality)**: Simple and leaves zero files inside repositories, but switches the entire machine at once—two terminals or IDE windows working on different projects collide immediately.
+- **Global symlink switching (`~/.agents/skills` → Current Reality)**: Simple and leaves zero files inside repositories, but switches the entire machine at once—two terminals or IDE windows working on different projects collide immediately.
 - **CLI process/shell-variable wrappers**: Isolates concurrent terminal sessions without touching disk, but fails completely for GUI IDEs and desktop apps (Antigravity, Cursor, Codex desktop) launched outside that shell wrapper.
 - **Per-workspace symlink projection + empty global directories (chosen)**: Works concurrently across terminals and GUI IDEs alike while leaving repository-tracked files and `.gitignore` untouched.
 

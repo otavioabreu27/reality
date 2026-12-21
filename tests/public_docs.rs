@@ -101,6 +101,8 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "Global Scope",
         "rlt shift work --global",
         "rlt install owner/repo --global",
+        "codex-override",
+        "Workspace-only",
         GLOBAL_SCOPE_SHIFT_COMMAND,
         GLOBAL_SCOPE_STATUS_COMMAND,
         GLOBAL_SCOPE_OFF_COMMAND,
@@ -285,6 +287,9 @@ fn adr_0005_records_two_scope_model_and_removed_global_commands_are_aligned() {
         "install-only",
         "ADR-0001",
         "empty",
+        "backward-compatible",
+        "collisions",
+        "Workspace-only",
     ] {
         assert!(
             adr5.contains(required),

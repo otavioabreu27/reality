@@ -1,42 +1,9 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use common::TestEnv;
+use common::{is_symlink, populate_synced_bucket, write_rule, write_skill, TestEnv};
 use predicates::prelude::*;
-
-fn write_skill(dir: &Path, name: &str, desc: &str, body: &str) -> PathBuf {
-    fs::create_dir_all(dir).expect("create skill dir");
-    let content = format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n");
-    fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-    dir.to_path_buf()
-}
-
-fn write_rule(path: &Path, content: &str) -> PathBuf {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create rule parent dir");
-    }
-    fs::write(path, content).expect("write rule file");
-    path.to_path_buf()
-}
-
-fn populate_synced_bucket(home: &Path) -> PathBuf {
-    let bucket_file = home.join(".claude/skills/synced/org-bucket/SKILL.md");
-    fs::create_dir_all(bucket_file.parent().unwrap()).expect("create synced bucket dir");
-    fs::write(
-        &bucket_file,
-        "---\nname: synced-skill\ndescription: Cloud synced\n---\n\nKeep me.\n",
-    )
-    .expect("write synced file");
-    bucket_file
-}
-
-fn is_symlink(path: &Path) -> bool {
-    path.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-}
 
 #[test]
 fn init_snapshots_pre_reality_global_adopts_into_reality_empties_globals_and_preserves_synced() {
@@ -238,8 +205,10 @@ fn shift_global_projects_with_leakage_warning_updates_prompt_and_off_global_clea
         .success()
         .stderr(
             predicate::str::contains("warning")
+                .and(predicate::str::contains("Global Scope is active"))
                 .and(predicate::str::contains("union"))
-                .and(predicate::str::contains("every workspace"))
+                .and(predicate::str::contains("every Workspace"))
+                .and(predicate::str::contains("Current Reality"))
                 .and(predicate::str::contains("rlt off --global")),
         );
 
@@ -279,6 +248,7 @@ fn shift_global_projects_with_leakage_warning_updates_prompt_and_off_global_clea
         String::from_utf8(off_global_json.get_output().stdout.clone()).expect("utf8 off json");
     let off_global_payload: serde_json::Value =
         serde_json::from_str(&raw_off).expect("valid off --global json");
+    assert_eq!(off_global_payload["scope"], "global_scope");
     assert_eq!(off_global_payload["previous_reality"], "shared");
     assert!(
         off_global_payload.get("deactivated").is_none(),

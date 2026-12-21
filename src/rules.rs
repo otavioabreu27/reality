@@ -22,7 +22,7 @@ pub enum CodexOverrideOutcome {
 }
 
 /// Synthesize a local `AGENTS.override.md` combining existing `AGENTS.md` content
-/// with active Reality Rules.
+/// with the Reality's Rules.
 ///
 /// Refuses to overwrite a Git-tracked or unmanaged `AGENTS.override.md`.
 pub fn reconcile_codex_override(

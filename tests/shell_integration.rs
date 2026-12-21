@@ -294,6 +294,14 @@ fn completion_hooks_offer_reality_names_and_omit_removed_global_commands() {
         vec!["rlt", "export", ""],
         vec!["rlt", "packages", "--reality", ""],
         vec!["rlt", "rule", "list", "--reality", ""],
+        vec!["rlt", "shift", "--global", ""],
+        vec!["rlt", "shift", "--target", "claude", ""],
+        vec!["rlt", "shift", "--target=claude", ""],
+        vec!["rlt", "shift", "--global", "--target", "claude", ""],
+        vec!["rlt", "remove", "--force", ""],
+        vec!["rlt", "export", "--output", "reality.toml", ""],
+        vec!["rlt", "--json", "shift", "--global", ""],
+        vec!["rlt", "packages", "--global", "--reality", ""],
     ] {
         let cword = words.len() - 1;
         assert_eq!(
@@ -303,6 +311,14 @@ fn completion_hooks_offer_reality_names_and_omit_removed_global_commands() {
             words
         );
     }
+
+    // A flag value position (such as --target) must not offer Reality names.
+    let target_values =
+        bash_completion_candidates(&env, &bash_path, &["rlt", "shift", "--target", ""], 3);
+    assert!(
+        target_values.iter().all(|value| !expected.contains(value)),
+        "bash must not complete Reality names for --target values: {target_values:?}"
+    );
 
     // Removed commands are not Reality-name contexts.
     let removed_global_use =
@@ -336,12 +352,16 @@ fn completion_hooks_offer_reality_names_and_omit_removed_global_commands() {
         .map(|(_, rest)| rest)
         .expect("zsh script should include the dynamic realities hook");
     assert!(
-        zsh_hook.contains("== (shift|remove|export)"),
+        zsh_hook.contains("shift|remove|export"),
         "zsh should complete Reality names for shift, remove, and export"
     );
     assert!(
-        zsh_hook.contains("== \"--reality\""),
+        zsh_hook.contains("\"--reality\""),
         "zsh should complete Reality names for --reality: {zsh_hook}"
+    );
+    assert!(
+        zsh_hook.contains("--target"),
+        "zsh should skip flag values such as --target before the positional: {zsh_hook}"
     );
     assert!(
         !zsh_hook.contains("global") && !zsh_hook.contains("use"),
@@ -380,6 +400,56 @@ fn completion_hooks_offer_reality_names_and_omit_removed_global_commands() {
         !fish_script.contains("global use"),
         "fish completions must not reference removed `global use`"
     );
+}
+
+#[test]
+fn zsh_completion_hook_recognizes_flag_before_reality_positions() {
+    if !which_exists("zsh") {
+        return;
+    }
+    let env = TestEnv::new();
+    env.rlt().args(["create", "alpha"]).assert().success();
+    let zsh_out = env
+        .rlt()
+        .args(["completions", "zsh"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let zsh_script = String::from_utf8(zsh_out.stdout).expect("utf8 zsh completions");
+    let zsh_path = env.workspaces_root.join("rlt_completion_contexts.zsh");
+    fs::write(&zsh_path, &zsh_script).unwrap();
+
+    for words in [
+        "rlt shift --global ''",
+        "rlt shift --target claude ''",
+        "rlt shift --global --target claude ''",
+        "rlt remove --force ''",
+        "rlt export --output reality.toml ''",
+        "rlt packages --reality ''",
+    ] {
+        let command = format!(
+            "compdef() {{ :; }}; source '{}'; _rlt() {{ print -l __CLAP__ }}; _rlt_reality_names() {{ print -l __REALITY__ }}; words=({}); CURRENT={}; _rlt_with_realities",
+            zsh_path.display(),
+            words,
+            words.split_whitespace().count()
+        );
+        let output = std::process::Command::new("zsh")
+            .arg("-c")
+            .arg(&command)
+            .output()
+            .expect("run zsh completion hook");
+        assert!(
+            output.status.success(),
+            "zsh completion hook failed for {words}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("__REALITY__"),
+            "zsh should complete Reality names for {words}: {stdout}"
+        );
+    }
 }
 
 #[test]

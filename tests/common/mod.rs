@@ -124,6 +124,42 @@ impl Default for TestEnv {
     }
 }
 
+/// Write a minimal valid Skill directory under `dir` and return its path.
+pub fn write_skill(dir: &Path, name: &str, desc: &str, body: &str) -> PathBuf {
+    fs::create_dir_all(dir).expect("create skill dir");
+    let content = format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n");
+    fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
+    dir.to_path_buf()
+}
+
+/// Write a Rule markdown file at `path` and return its path.
+pub fn write_rule(path: &Path, content: &str) -> PathBuf {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create rule parent dir");
+    }
+    fs::write(path, content).expect("write rule file");
+    path.to_path_buf()
+}
+
+/// Return true when `path` itself is a symbolic link.
+pub fn is_symlink(path: &Path) -> bool {
+    path.symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Seed the ignored `synced/` cloud bucket under `.claude/skills` and return its file path.
+pub fn populate_synced_bucket(home: &Path) -> PathBuf {
+    let bucket_file = home.join(".claude/skills/synced/org-bucket/SKILL.md");
+    fs::create_dir_all(bucket_file.parent().unwrap()).expect("create synced bucket dir");
+    fs::write(
+        &bucket_file,
+        "---\nname: synced-skill\ndescription: Cloud synced\n---\n\nKeep me.\n",
+    )
+    .expect("write synced file");
+    bucket_file
+}
+
 pub const CANONICAL_INSTALL_COMMAND: &str =
     "curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh";
 pub const PLANNED_REPO_URL: &str = "https://github.com/otavioabreu27/reality";
