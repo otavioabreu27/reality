@@ -9,8 +9,7 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    AgentTarget, BindingsState, EnvironmentManifest, RuleEntry, SkillEntry, WorkspaceBinding,
-    write_atomic,
+    AgentTarget, BindingsState, EnvironmentManifest, SkillEntry, WorkspaceBinding, write_atomic,
 };
 
 pub const GIT_EXCLUDE_START: &str = "# >>> ctx managed projection";
@@ -66,12 +65,11 @@ pub fn compute_desired_entries(
         }
 
         for rule in &env.rules {
-            if let Some(src) = resolve_rule_source(paths, &env.name, rule) {
-                entries.push(ProjectedEntry {
-                    rel_path: format!("{dot_dir}/rules/ctx-{}.md", rule.slug),
-                    source_path: src,
-                });
-            }
+            let src = crate::rules::resolve_rule_path(paths, &env.name, rule);
+            entries.push(ProjectedEntry {
+                rel_path: format!("{dot_dir}/rules/ctx-{}.md", rule.slug),
+                source_path: src,
+            });
         }
     }
 
@@ -86,18 +84,6 @@ fn resolve_skill_source(paths: &XdgPaths, env_name: &str, skill: &SkillEntry) ->
         crate::domain::SkillSource::Editable { path } => Some(path.clone()),
         crate::domain::SkillSource::LocalStore { .. } | crate::domain::SkillSource::Git { .. } => {
             Some(paths.env_skills_dir(env_name).join(&skill.name))
-        }
-    }
-}
-
-fn resolve_rule_source(paths: &XdgPaths, env_name: &str, rule: &RuleEntry) -> Option<PathBuf> {
-    if let Some(resolved) = &rule.resolved_path {
-        return Some(resolved.clone());
-    }
-    match &rule.source {
-        crate::domain::RuleSource::Editable { path } => Some(path.clone()),
-        crate::domain::RuleSource::Store { .. } => {
-            Some(paths.env_rules_dir(env_name).join(format!("{}.md", rule.slug)))
         }
     }
 }

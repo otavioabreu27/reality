@@ -167,7 +167,7 @@ _ctx_with_envs() {
     local prev="${COMP_WORDS[COMP_CWORD-1]}"
     if [[ "$cur" != -* ]]; then
         case "$prev" in
-            use|remove)
+            use|remove|export|--env)
                 COMPREPLY=( $(compgen -W "$(_ctx_env_names)" -- "$cur") )
                 return 0
                 ;;
@@ -190,9 +190,19 @@ _ctx_env_names() {
 }
 
 _ctx_with_envs() {
-    if (( CURRENT == 3 )) && [[ "${words[2]}" == (use|remove) ]] && [[ "${words[CURRENT]}" != -* ]]; then
-        _ctx_env_names
-        return
+    if [[ "${words[CURRENT]}" != -* ]]; then
+        if [[ "${words[CURRENT-1]}" == "--env" ]]; then
+            _ctx_env_names
+            return
+        fi
+        if (( CURRENT == 3 )) && [[ "${words[2]}" == (use|remove|export) ]]; then
+            _ctx_env_names
+            return
+        fi
+        if (( CURRENT == 4 )) && [[ "${words[2]}" == "global" && "${words[3]}" == "use" ]]; then
+            _ctx_env_names
+            return
+        fi
     fi
     _ctx "$@"
 }
@@ -216,5 +226,7 @@ function __fish_ctx_env_names
     end
 end
 
-complete -c ctx -f -n "__fish_seen_subcommand_from use remove" -a "(__fish_ctx_env_names)" -d "Environment"
+complete -c ctx -f -n "__fish_seen_subcommand_from use remove export; and not __fish_seen_subcommand_from global" -a "(__fish_ctx_env_names)" -d "Environment"
+complete -c ctx -f -n "__fish_seen_subcommand_from global; and __fish_seen_subcommand_from use" -a "(__fish_ctx_env_names)" -d "Environment"
+complete -c ctx -f -l env -a "(__fish_ctx_env_names)" -d "Environment"
 "#;

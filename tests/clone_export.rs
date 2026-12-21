@@ -463,3 +463,88 @@ origin = "{}"
         .stderr(predicate::str::contains("phantom"))
         .stderr(predicate::str::contains("does-not-exist-rule.md"));
 }
+
+#[test]
+fn create_from_file_materializes_local_store_artifacts_for_independence() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+
+    // Artifact with omitted `resolved_path` (origin points outside env dir).
+    let raw_skill = seed_skill_dir(&env.workspaces_root.join("raw-skills"), "helper", "# Helper v1\n");
+    let raw_rule = seed_rule_file(&env.workspaces_root.join("raw-rules"), "tone.md", "# Tone v1\n");
+
+    // Artifacts whose `resolved_path` points inside ANOTHER environment directory.
+    let other_skill = seed_skill_dir(&paths.env_skills_dir("other"), "sibling", "# Sibling v1\n");
+    let other_rule = seed_rule_file(&paths.env_rules_dir("other"), "other-rule.md", "# Other v1\n");
+
+    let manifest_file = env.workspaces_root.join("independent.toml");
+    fs::write(
+        &manifest_file,
+        format!(
+            r#"
+name = "template"
+created_at = "2026-01-01T00:00:00Z"
+
+[[skills]]
+name = "helper"
+[skills.source]
+kind = "local-store"
+origin = "{}"
+
+[[skills]]
+name = "sibling"
+resolved_path = "{}"
+[skills.source]
+kind = "local-store"
+origin = "{}"
+
+[[rules]]
+slug = "tone"
+[rules.source]
+kind = "store"
+origin = "{}"
+
+[[rules]]
+slug = "other-rule"
+resolved_path = "{}"
+[rules.source]
+kind = "store"
+origin = "{}"
+"#,
+            raw_skill.display(),
+            other_skill.display(),
+            other_skill.display(),
+            raw_rule.display(),
+            other_rule.display(),
+            other_rule.display(),
+        ),
+    )
+    .unwrap();
+
+    env.ctx()
+        .args(["create", "isolated", "--file", manifest_file.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let imported = EnvironmentManifest::load(&paths, "isolated").unwrap();
+    let helper_dst = paths.env_skills_dir("isolated").join("helper");
+    let sibling_dst = paths.env_skills_dir("isolated").join("sibling");
+    let tone_dst = paths.env_rules_dir("isolated").join("tone.md");
+    let other_rule_dst = paths.env_rules_dir("isolated").join("other-rule.md");
+
+    assert_eq!(imported.skills[0].resolved_path.as_deref(), Some(helper_dst.as_path()));
+    assert_eq!(imported.skills[1].resolved_path.as_deref(), Some(sibling_dst.as_path()));
+    assert_eq!(imported.rules[0].resolved_path.as_deref(), Some(tone_dst.as_path()));
+    assert_eq!(imported.rules[1].resolved_path.as_deref(), Some(other_rule_dst.as_path()));
+
+    // Remove all external/other-env originals and verify the imported env remains self-contained.
+    fs::remove_dir_all(&raw_skill).unwrap();
+    fs::remove_file(&raw_rule).unwrap();
+    fs::remove_dir_all(&other_skill).unwrap();
+    fs::remove_file(&other_rule).unwrap();
+
+    assert_eq!(fs::read_to_string(helper_dst.join("SKILL.md")).unwrap(), "# Helper v1\n");
+    assert_eq!(fs::read_to_string(sibling_dst.join("SKILL.md")).unwrap(), "# Sibling v1\n");
+    assert_eq!(fs::read_to_string(&tone_dst).unwrap(), "# Tone v1\n");
+    assert_eq!(fs::read_to_string(&other_rule_dst).unwrap(), "# Other v1\n");
+}

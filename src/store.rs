@@ -6,42 +6,13 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{
-    BindingsState, EnvironmentManifest, SkillEntry, SkillSource, canonicalize_workspace,
-};
+use crate::domain::{EnvironmentManifest, SkillEntry, SkillSource};
 
 /// Validated metadata extracted from a Skill package's `SKILL.md` frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillMetadata {
     pub name: String,
     pub description: String,
-}
-
-/// Resolve the target environment name from an explicit `--env` flag or the active
-/// Workspace Binding of `cwd`.
-pub fn resolve_target_env(
-    paths: &XdgPaths,
-    cwd: &Path,
-    env_override: Option<&str>,
-) -> Result<String> {
-    if let Some(name) = env_override {
-        // Validate that the requested environment exists.
-        let _ = EnvironmentManifest::load(paths, name)?;
-        return Ok(name.to_string());
-    }
-
-    let canonical = canonicalize_workspace(cwd)?;
-    let state = BindingsState::load(paths)?;
-    if let Some((_, binding)) = state.find_for_dir(&canonical) {
-        // Ensure the bound environment manifest still exists.
-        let _ = EnvironmentManifest::load(paths, &binding.env)?;
-        return Ok(binding.env.clone());
-    }
-
-    bail!(
-        "no active environment in current workspace '{}'; pass --env <name> or activate one with `ctx use <env>`",
-        canonical.display()
-    )
 }
 
 /// Validate a local skill directory by checking and parsing `SKILL.md` frontmatter.

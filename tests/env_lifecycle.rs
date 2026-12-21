@@ -236,6 +236,43 @@ fn off_cleans_binding_and_git_exclude_in_git_and_non_git_dirs() {
 }
 
 #[test]
+fn off_works_from_nested_subdirectory_of_bound_workspace() {
+    let env = TestEnv::new();
+    let git_ws = env.create_git_workspace("nested-off");
+    let nested = git_ws.join("packages/api/src");
+    fs::create_dir_all(&nested).unwrap();
+
+    env.ctx().args(["create", "nested-env"]).assert().success();
+    env.ctx()
+        .current_dir(&git_ws)
+        .args(["use", "nested-env"])
+        .assert()
+        .success();
+    assert!(env.read_git_exclude(&git_ws).contains(GIT_EXCLUDE_START));
+
+    // Deactivate from a deeply nested subdirectory.
+    env.ctx()
+        .current_dir(&nested)
+        .args(["off"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Deactivated 'nested-env'"));
+
+    assert!(!env.read_git_exclude(&git_ws).contains(GIT_EXCLUDE_START));
+    let status: Value = serde_json::from_slice(
+        &env.ctx()
+            .current_dir(&git_ws)
+            .args(["status", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(status["bound"], false);
+}
+
+#[test]
 fn remove_refuses_when_bound_and_force_unbinds_cleanly() {
     let env = TestEnv::new();
     let ws1 = env.create_git_workspace("bound-1");

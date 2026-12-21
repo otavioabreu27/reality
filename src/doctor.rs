@@ -7,8 +7,9 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    BindingsState, EnvironmentManifest, RuleSource, SkillSource, WorkspaceBinding,
+    AgentTarget, BindingsState, EnvironmentManifest, RuleSource, SkillSource, WorkspaceBinding,
 };
+use crate::rules::{CODEX_OVERRIDE_FILE, CODEX_OVERRIDE_HEADER};
 use crate::projection::{
     GIT_EXCLUDE_END, GIT_EXCLUDE_START, compute_desired_entries, find_git_info_exclude,
     is_git_tracked, reconcile_workspace,
@@ -292,6 +293,72 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                             "Move or remove the unmanaged file so `ctx` can project safely."
                                 .to_string(),
                         ),
+                    });
+                }
+            }
+        }
+
+        // Check opt-in `AGENTS.override.md` when `codex-override` is active and env has rules.
+        if binding.targets.contains(&AgentTarget::CodexOverride) && !env.rules.is_empty() {
+            let override_abs = ws_path.join(CODEX_OVERRIDE_FILE);
+            let path_str = override_abs.display().to_string();
+
+            if is_git_tracked(&ws_path, CODEX_OVERRIDE_FILE) {
+                findings.push(DiagnosticFinding {
+                    code: "git_tracked_collision".to_string(),
+                    status: CheckStatus::Warning,
+                    scope: scope.clone(),
+                    message: format!(
+                        "Projected path '{CODEX_OVERRIDE_FILE}' is tracked in Git and will not be overwritten"
+                    ),
+                    path: Some(path_str),
+                    hint: None,
+                });
+            } else if !override_abs.exists() {
+                if fix {
+                    needs_reconcile = true;
+                    findings.push(DiagnosticFinding {
+                        code: "missing_codex_override".to_string(),
+                        status: CheckStatus::Fixed,
+                        scope: scope.clone(),
+                        message: format!("Re-synthesized missing '{CODEX_OVERRIDE_FILE}'"),
+                        path: Some(path_str),
+                        hint: None,
+                    });
+                } else {
+                    findings.push(DiagnosticFinding {
+                        code: "missing_codex_override".to_string(),
+                        status: CheckStatus::Error,
+                        scope: scope.clone(),
+                        message: format!("Managed '{CODEX_OVERRIDE_FILE}' is missing"),
+                        path: Some(path_str),
+                        hint: Some("Run `ctx doctor --fix` to re-synthesize it.".to_string()),
+                    });
+                }
+            } else {
+                let content = fs::read_to_string(&override_abs).unwrap_or_default();
+                if !content.starts_with(CODEX_OVERRIDE_HEADER) {
+                    findings.push(DiagnosticFinding {
+                        code: "unmanaged_codex_override".to_string(),
+                        status: CheckStatus::Error,
+                        scope: scope.clone(),
+                        message: format!(
+                            "'{CODEX_OVERRIDE_FILE}' exists but is not managed by ctx"
+                        ),
+                        path: Some(path_str),
+                        hint: Some(
+                            "Move or remove the unmanaged file so `ctx` can synthesize it safely."
+                                .to_string(),
+                        ),
+                    });
+                } else {
+                    findings.push(DiagnosticFinding {
+                        code: "codex_override_ok".to_string(),
+                        status: CheckStatus::Ok,
+                        scope: scope.clone(),
+                        message: format!("Managed '{CODEX_OVERRIDE_FILE}' is healthy"),
+                        path: Some(path_str),
+                        hint: None,
                     });
                 }
             }

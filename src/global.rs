@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -161,58 +160,6 @@ pub struct GlobalRestoreReport {
     pub used_sidecar: bool,
     pub unprojected_paths: Vec<String>,
     pub restored_paths: Vec<String>,
-}
-
-/// Standard stdin/stderr interactive prompter for TTY invocations.
-pub struct TerminalPrompter;
-
-impl Prompter for TerminalPrompter {
-    fn confirm(&self, message: &str, default: bool) -> io::Result<bool> {
-        let hint = if default { "[Y/n]" } else { "[y/N]" };
-        eprint!("{message} {hint} ");
-        io::stderr().flush()?;
-
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line)?;
-        let trimmed = line.trim().to_ascii_lowercase();
-        if trimmed.is_empty() {
-            return Ok(default);
-        }
-        Ok(matches!(trimmed.as_str(), "y" | "yes"))
-    }
-
-    fn multi_select(&self, message: &str, items: &[String]) -> io::Result<Vec<usize>> {
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-        eprintln!("{message}");
-        for (idx, item) in items.iter().enumerate() {
-            eprintln!("  [{}] {}", idx + 1, item);
-        }
-        eprint!("Select items (comma-separated numbers, 'all', or empty for all): ");
-        io::stderr().flush()?;
-
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line)?;
-        let trimmed = line.trim().to_ascii_lowercase();
-        if trimmed.is_empty() || trimmed == "all" || trimmed == "*" {
-            return Ok((0..items.len()).collect());
-        }
-
-        let mut selected = Vec::new();
-        for part in trimmed.split(',') {
-            let p = part.trim();
-            if p.is_empty() {
-                continue;
-            }
-            if let Ok(n) = p.parse::<usize>() {
-                if n >= 1 && n <= items.len() && !selected.contains(&(n - 1)) {
-                    selected.push(n - 1);
-                }
-            }
-        }
-        Ok(selected)
-    }
 }
 
 /// Scan configured global Agent Target skill and rule folders for unmanaged entries,
@@ -440,7 +387,7 @@ pub fn init_global<P: Prompter>(
         import_selected_items(paths, &target_env_name, &discovery, &selected_indices, &mut warnings)?;
 
     // 3. Remove unmanaged originals from global Agent Target folders.
-    let removed_global_paths = remove_discovered_originals(&discovery)?;
+    let removed_global_paths = remove_discovered_originals(&discovery, &selected_indices)?;
 
     // 4. Reconcile any workspaces already bound to the target environment.
     let _ = reconcile_all_bound_workspaces(paths, &target_env_name)?;
@@ -527,7 +474,7 @@ pub fn adopt_global<P: Prompter>(
     let (adopted_skills, adopted_rules) =
         import_selected_items(paths, &target_env_name, &discovery, &selected_indices, &mut warnings)?;
 
-    let removed_global_paths = remove_discovered_originals(&discovery)?;
+    let removed_global_paths = remove_discovered_originals(&discovery, &selected_indices)?;
     let reconciled = reconcile_all_bound_workspaces(paths, &target_env_name)?;
 
     Ok(AdoptReport {
@@ -799,16 +746,16 @@ fn create_global_snapshot(
         Some("Automatic snapshot of global skills and rules captured before ctx init".to_string()),
     )?;
 
-    let backup_root = paths.env_dir(snapshot_name).join("snapshot-backup");
+    let raw_root = paths.env_dir(snapshot_name).join("snapshot-raw");
     let mut snap_skills = Vec::new();
     let mut snap_rules = Vec::new();
 
     for skill in &discovery.skills {
-        let backup_path = backup_root.join(&skill.original_rel_path);
-        copy_entry_deref(&skill.abs_path, &backup_path)?;
+        let raw_path = raw_root.join(&skill.original_rel_path);
+        copy_entry_deref(&skill.abs_path, &raw_path)?;
 
         let stored_path = if let Some(meta) = &skill.metadata {
-            match store_skill_dir(paths, &meta.name, &backup_path) {
+            match store_skill_dir(paths, &meta.name, &raw_path) {
                 Ok(stored) => {
                     let entry = SkillEntry {
                         name: meta.name.clone(),
@@ -826,18 +773,18 @@ fn create_global_snapshot(
                 }
                 Err(err) => {
                     warnings.push(format!(
-                        "could not cache skill '{}' in store ({err}); preserved in snapshot backup",
+                        "could not cache skill '{}' in store ({err}); preserved in snapshot raw copy",
                         skill.original_rel_path
                     ));
-                    backup_path
+                    raw_path
                 }
             }
         } else {
             warnings.push(format!(
-                "skill '{}' lacks valid SKILL.md; preserved in snapshot backup only",
+                "skill '{}' lacks valid SKILL.md; preserved in snapshot raw copy only",
                 skill.original_rel_path
             ));
-            backup_path
+            raw_path
         };
 
         snap_skills.push(SnapshotSkillEntry {
@@ -851,11 +798,11 @@ fn create_global_snapshot(
     }
 
     for rule in &discovery.rules {
-        let backup_path = backup_root.join(&rule.original_rel_path);
-        copy_entry_deref(&rule.abs_path, &backup_path)?;
+        let raw_path = raw_root.join(&rule.original_rel_path);
+        copy_entry_deref(&rule.abs_path, &raw_path)?;
 
         // Also register in manifest.rules for standard `ctx rule list --env pre-ctx-global`.
-        if let Ok(raw_bytes) = fs::read(&backup_path) {
+        if let Ok(raw_bytes) = fs::read(&raw_path) {
             let env_rule_path = paths.env_rules_dir(snapshot_name).join(format!("{}.md", rule.slug));
             if !env_rule_path.exists() {
                 let _ = write_atomic(&env_rule_path, &raw_bytes);
@@ -880,7 +827,7 @@ fn create_global_snapshot(
             original_rel_path: rule.original_rel_path.clone(),
             is_symlink: rule.is_symlink,
             link_target: rule.link_target.clone(),
-            stored_path: backup_path,
+            stored_path: raw_path,
         });
     }
 
@@ -980,15 +927,26 @@ fn import_selected_items(
     Ok((adopted_skills, adopted_rules))
 }
 
-fn remove_discovered_originals(discovery: &DiscoveryReport) -> Result<Vec<String>> {
+fn remove_discovered_originals(
+    discovery: &DiscoveryReport,
+    selected_indices: &[usize],
+) -> Result<Vec<String>> {
+    let selected: BTreeSet<usize> = selected_indices.iter().copied().collect();
     let mut removed = Vec::new();
-    for skill in &discovery.skills {
+    for (idx, skill) in discovery.skills.iter().enumerate() {
+        if !selected.contains(&idx) {
+            continue;
+        }
         if path_exists_or_symlink(&skill.abs_path) {
             remove_entry_recursive(&skill.abs_path)?;
             removed.push(skill.original_rel_path.clone());
         }
     }
-    for rule in &discovery.rules {
+    let skill_count = discovery.skills.len();
+    for (offset, rule) in discovery.rules.iter().enumerate() {
+        if !selected.contains(&(skill_count + offset)) {
+            continue;
+        }
         if path_exists_or_symlink(&rule.abs_path) {
             remove_entry_recursive(&rule.abs_path)?;
             removed.push(rule.original_rel_path.clone());
@@ -1039,7 +997,7 @@ fn remove_entry_recursive(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copy `src` to `dst`, dereferencing top-level symlinks so snapshot backups always hold real data.
+/// Copy `src` to `dst`, dereferencing top-level symlinks so snapshot raw copies always hold real data.
 fn copy_entry_deref(src: &Path, dst: &Path) -> Result<()> {
     let meta = fs::metadata(src).with_context(|| format!("failed to stat {}", src.display()))?;
     if let Some(parent) = dst.parent() {
@@ -1145,11 +1103,11 @@ mod tests {
     }
 
     impl Prompter for MockPrompter {
-        fn confirm(&self, _message: &str, _default: bool) -> io::Result<bool> {
+        fn confirm(&self, _message: &str, _default: bool) -> std::io::Result<bool> {
             Ok(self.confirm_answer)
         }
 
-        fn multi_select(&self, _message: &str, _items: &[String]) -> io::Result<Vec<usize>> {
+        fn multi_select(&self, _message: &str, _items: &[String]) -> std::io::Result<Vec<usize>> {
             Ok(self.select_indices.clone())
         }
     }
@@ -1187,14 +1145,36 @@ mod tests {
         let snap = EnvironmentManifest::load(&paths, PRE_CTX_GLOBAL_SNAPSHOT).unwrap();
         assert_eq!(snap.skills.len(), 2);
 
-        // Both originals emptied.
+        // Only the selected original is removed; unselected items MUST remain on disk.
         assert!(!s1.exists());
-        assert!(!s2.exists());
+        assert!(s2.join("SKILL.md").is_file());
 
         // Restore brings BOTH back to exact original locations.
         let restore = global_restore(&paths, None).unwrap();
         assert_eq!(restore.restored_paths.len(), 2);
         assert!(s1.join("SKILL.md").is_file());
+        assert!(s2.join("SKILL.md").is_file());
+    }
+
+    #[test]
+    fn interactive_adopt_only_removes_selected_originals() {
+        let (_tmp, paths) = setup_paths();
+        let s1 = paths.home_dir.join(".agents/skills/pick");
+        let s2 = paths.home_dir.join(".claude/skills/leave");
+        fs::create_dir_all(&s1).unwrap();
+        fs::create_dir_all(&s2).unwrap();
+        fs::write(s1.join("SKILL.md"), "---\nname: pick\ndescription: Pick\n---\n").unwrap();
+        fs::write(s2.join("SKILL.md"), "---\nname: leave\ndescription: Leave\n---\n").unwrap();
+
+        let prompter = MockPrompter {
+            confirm_answer: true,
+            select_indices: vec![0],
+        };
+
+        let report = adopt_global(&paths, None, true, &prompter).unwrap();
+        assert_eq!(report.adopted_skills, vec!["pick"]);
+        assert_eq!(report.removed_global_paths, vec![".agents/skills/pick"]);
+        assert!(!s1.exists());
         assert!(s2.join("SKILL.md").is_file());
     }
 

@@ -1,14 +1,11 @@
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{
-    BindingsState, EnvironmentManifest, RuleEntry, RuleSource, canonicalize_workspace,
-    write_atomic,
-};
+use crate::domain::{EnvironmentManifest, RuleEntry, RuleSource, write_atomic};
 use crate::projection::{Collision, is_git_tracked, reconcile_all_bound_workspaces};
 
 pub const CODEX_OVERRIDE_FILE: &str = "AGENTS.override.md";
@@ -147,25 +144,6 @@ pub fn normalize_slug(raw: &str) -> Result<String> {
     Ok(slug)
 }
 
-/// Resolve which environment a `ctx rule` command operates on.
-///
-/// Uses `--env <name>` when explicitly provided, otherwise looks up the active
-/// binding for the current working directory.
-pub fn resolve_target_env(paths: &XdgPaths, explicit_env: Option<&str>) -> Result<String> {
-    if let Some(name) = explicit_env {
-        return Ok(name.to_string());
-    }
-    let cwd = env::current_dir().context("failed to determine current directory")?;
-    let workspace = canonicalize_workspace(&cwd)?;
-    let state = BindingsState::load(paths)?;
-    match state.find_for_dir(&workspace) {
-        Some((_, binding)) => Ok(binding.env.clone()),
-        None => bail!(
-            "no active environment in current workspace; pass --env <name> or activate one with `ctx use <env>`"
-        ),
-    }
-}
-
 /// Resolve the source filesystem path for a `RuleEntry`.
 pub fn resolve_rule_path(paths: &XdgPaths, env_name: &str, rule: &RuleEntry) -> PathBuf {
     if let Some(resolved) = &rule.resolved_path {
@@ -229,7 +207,7 @@ pub fn add_rule(
         (
             RuleSource::Store {
                 origin: canonical_source,
-                content_hash: Some(fnv1a_hex(&raw_bytes)),
+                content_hash: Some(sha256_hex(&raw_bytes)),
             },
             resolved,
         )
@@ -341,11 +319,14 @@ fn extract_rule_description(content: &str) -> Option<String> {
     None
 }
 
-fn fnv1a_hex(bytes: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(digest.len() * 2 + 7);
+    s.push_str("sha256:");
+    for &b in &digest {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
     }
-    format!("fnv1a:{hash:016x}")
+    s
 }

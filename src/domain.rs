@@ -307,12 +307,60 @@ impl EnvironmentManifest {
 
         validate_imported_manifest(&imported, manifest_path)?;
 
+        let mut skills = imported.skills;
+        for skill in &mut skills {
+            if let SkillSource::LocalStore { origin, .. } = &skill.source {
+                let needs_materialize = match &skill.resolved_path {
+                    None => true,
+                    Some(resolved) => {
+                        resolved.starts_with(paths.envs_dir())
+                            && !resolved.starts_with(paths.env_dir(name))
+                    }
+                };
+                if needs_materialize {
+                    let src = skill
+                        .resolved_path
+                        .as_deref()
+                        .unwrap_or(origin.as_path());
+                    if src.exists() || is_symlink(src) {
+                        let dst = paths.env_skills_dir(name).join(&skill.name);
+                        copy_entry_recursive(src, &dst)?;
+                        skill.resolved_path = Some(dst);
+                    }
+                }
+            }
+        }
+
+        let mut rules = imported.rules;
+        for rule in &mut rules {
+            if let RuleSource::Store { origin, .. } = &rule.source {
+                let needs_materialize = match &rule.resolved_path {
+                    None => true,
+                    Some(resolved) => {
+                        resolved.starts_with(paths.envs_dir())
+                            && !resolved.starts_with(paths.env_dir(name))
+                    }
+                };
+                if needs_materialize {
+                    let src = rule
+                        .resolved_path
+                        .as_deref()
+                        .unwrap_or(origin.as_path());
+                    if src.exists() || is_symlink(src) {
+                        let dst = paths.env_rules_dir(name).join(format!("{}.md", rule.slug));
+                        copy_entry_recursive(src, &dst)?;
+                        rule.resolved_path = Some(dst);
+                    }
+                }
+            }
+        }
+
         let manifest = Self {
             name: name.to_string(),
             description: description_override.or(imported.description),
             created_at: utc_now_rfc3339(),
-            skills: imported.skills,
-            rules: imported.rules,
+            skills,
+            rules,
         };
         manifest.save(paths)?;
         Ok(manifest)
@@ -575,6 +623,31 @@ impl BindingsState {
             .filter(|(root, _)| dir == root.as_path() || dir.starts_with(root.as_path()))
             .max_by_key(|(root, _)| root.components().count())
     }
+}
+
+/// Resolve the target environment name from an explicit `--env` flag or the active
+/// Workspace Binding of `cwd`, validating that the environment manifest exists.
+pub fn resolve_target_env(
+    paths: &XdgPaths,
+    cwd: &Path,
+    env_override: Option<&str>,
+) -> Result<String> {
+    if let Some(name) = env_override {
+        let _ = EnvironmentManifest::load(paths, name)?;
+        return Ok(name.to_string());
+    }
+
+    let canonical = canonicalize_workspace(cwd)?;
+    let state = BindingsState::load(paths)?;
+    if let Some((_, binding)) = state.find_for_dir(&canonical) {
+        let _ = EnvironmentManifest::load(paths, &binding.env)?;
+        return Ok(binding.env.clone());
+    }
+
+    bail!(
+        "no active environment in current workspace '{}'; pass --env <name> or activate one with `ctx use <env>`",
+        canonical.display()
+    )
 }
 
 /// Canonicalize a workspace directory path for registry keys.

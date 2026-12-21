@@ -12,22 +12,18 @@ use crate::config::XdgPaths;
 use crate::doctor::{CheckStatus, run_doctor};
 use crate::domain::{
     AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, SkillSource,
-    WorkspaceBinding, canonicalize_workspace, write_atomic,
+    WorkspaceBinding, canonicalize_workspace, resolve_target_env, write_atomic,
 };
 use crate::git_source::{
     InstallTarget, UpdateStatus, classify_install_target, install_git_skills, resolve_git_skills,
     select_skills, short_sha, update_env_git_skills,
 };
-use crate::global::{
-    TerminalPrompter, adopt_global, global_off, global_restore, global_use, init_global,
-};
+use crate::global::{adopt_global, global_off, global_restore, global_use, init_global};
 use crate::projection::{reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace};
-use crate::rules::{add_rule, list_rules, remove_rule, resolve_target_env};
+use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{CompletionShell, DEFAULT_PROMPT_FORMAT, emit_prompt, generate_completions};
-use crate::store::{
-    install_local_skill, resolve_target_env as resolve_skill_target_env, uninstall_skill,
-};
-use crate::ui::{TerminalPrompter as GitTerminalPrompter, Ui};
+use crate::store::{install_local_skill, uninstall_skill};
+use crate::ui::{TerminalPrompter, Ui};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -215,7 +211,7 @@ pub enum GlobalCommands {
 
 #[derive(Debug, Subcommand)]
 pub enum RuleCommands {
-    /// Add a markdown rule file to an environment (stored copy by default, or live with -e).
+    /// Add a markdown rule file to an environment (stored copy by default, or editable with -e).
     Add {
         /// Path to the markdown rule file.
         path: PathBuf,
@@ -576,21 +572,25 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     let mut state = BindingsState::load(paths)?;
     let pruned = !state.prune_orphans().is_empty();
 
-    let binding = state.workspaces.remove(&workspace);
+    let matched_root = state.find_for_dir(&workspace).map(|(root, _)| root.clone());
+    let binding = matched_root
+        .as_ref()
+        .and_then(|root| state.workspaces.remove(root));
     let mut removed_paths = Vec::new();
     let mut previous_env = None;
 
-    if let Some(binding) = binding {
+    if let (Some(root), Some(binding)) = (&matched_root, binding) {
         previous_env = Some(binding.env.clone());
-        removed_paths = unproject_workspace(&workspace, &binding)?;
+        removed_paths = unproject_workspace(root, &binding)?;
         state.save(paths)?;
     } else if pruned {
         state.save(paths)?;
     }
 
+    let reported_workspace = matched_root.as_deref().unwrap_or(workspace.as_path());
     if ui.is_json() {
         let payload = serde_json::json!({
-            "workspace": workspace.display().to_string(),
+            "workspace": reported_workspace.display().to_string(),
             "deactivated": previous_env,
             "removed_paths": removed_paths,
         });
@@ -762,7 +762,8 @@ fn cmd_rule_add<U: Ui>(
     explicit_env: Option<String>,
 ) -> Result<()> {
     let started = Instant::now();
-    let env_name = resolve_target_env(paths, explicit_env.as_deref())?;
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_target_env(paths, &cwd, explicit_env.as_deref())?;
     let result = ui.with_spinner(&format!("Adding rule to '{env_name}'"), || {
         add_rule(paths, &env_name, &path, name.as_deref(), editable)
     })?;
@@ -790,7 +791,8 @@ fn cmd_rule_add<U: Ui>(
 }
 
 fn cmd_rule_list<U: Ui>(paths: &XdgPaths, ui: &U, explicit_env: Option<String>) -> Result<()> {
-    let env_name = resolve_target_env(paths, explicit_env.as_deref())?;
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_target_env(paths, &cwd, explicit_env.as_deref())?;
     let rules = list_rules(paths, &env_name)?;
 
     if ui.is_json() {
@@ -827,7 +829,8 @@ fn cmd_rule_remove<U: Ui>(
     explicit_env: Option<String>,
 ) -> Result<()> {
     let started = Instant::now();
-    let env_name = resolve_target_env(paths, explicit_env.as_deref())?;
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_target_env(paths, &cwd, explicit_env.as_deref())?;
     let result = ui.with_spinner(&format!("Removing rule '{slug}' from '{env_name}'"), || {
         remove_rule(paths, &env_name, slug)
     })?;
@@ -881,7 +884,7 @@ fn cmd_install_local<U: Ui>(
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+    let env_name = resolve_target_env(paths, &cwd, env_override)?;
 
     let mode_label = if editable { "editable" } else { "store" };
     ui.step(&format!(
@@ -974,7 +977,7 @@ fn cmd_install_git<U: Ui>(
 
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+    let env_name = resolve_target_env(paths, &cwd, env_override)?;
 
     ui.step(&format!("Resolving Git source {}", spec.url));
     let (snapshot, reused_cache) = resolve_git_skills(paths, &spec, ui)?;
@@ -990,7 +993,7 @@ fn cmd_install_git<U: Ui>(
         &spec,
         install_all,
         ui.is_interactive(),
-        &GitTerminalPrompter,
+        &TerminalPrompter,
     )?;
 
     let installed = install_git_skills(
@@ -1106,7 +1109,7 @@ fn cmd_update<U: Ui>(
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+    let env_name = resolve_target_env(paths, &cwd, env_override)?;
 
     let mut report = update_env_git_skills(paths, &env_name, skill_filter, ui)?;
 
@@ -1168,7 +1171,7 @@ fn cmd_update<U: Ui>(
 
 fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, env_override: Option<&str>) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+    let env_name = resolve_target_env(paths, &cwd, env_override)?;
     let manifest = EnvironmentManifest::load(paths, &env_name)?;
 
     let packages: Vec<PackageJson> = manifest
@@ -1232,7 +1235,7 @@ fn cmd_uninstall<U: Ui>(
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+    let env_name = resolve_target_env(paths, &cwd, env_override)?;
 
     let removed = uninstall_skill(paths, &env_name, skill_name)?;
     let reports = ui.with_spinner(

@@ -370,3 +370,68 @@ fn doctor_detects_manually_replaced_projection_and_does_not_overwrite_it() {
     );
 }
 
+#[test]
+fn doctor_audits_and_repairs_missing_codex_override() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+    let ws = env.create_git_workspace("codex-ws");
+
+    let rule_src = env.home.join("rules/codex-rule.md");
+    fs::create_dir_all(rule_src.parent().unwrap()).unwrap();
+    fs::write(&rule_src, "# Use strict types\n").unwrap();
+
+    env.ctx().args(["create", "codex-env"]).assert().success();
+    let mut manifest = EnvironmentManifest::load(&paths, "codex-env").unwrap();
+    manifest.rules.push(RuleEntry {
+        slug: "codex-rule".to_string(),
+        description: None,
+        source: RuleSource::Editable {
+            path: rule_src.clone(),
+        },
+        resolved_path: Some(rule_src),
+    });
+    manifest.save(&paths).unwrap();
+
+    env.ctx()
+        .current_dir(&ws)
+        .args(["use", "codex-env", "--target", "codex-override"])
+        .assert()
+        .success();
+
+    let override_path = ws.join("AGENTS.override.md");
+    assert!(override_path.is_file());
+
+    // Delete the synthesized override file.
+    fs::remove_file(&override_path).unwrap();
+
+    // Without --fix: doctor reports missing_codex_override error.
+    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["healthy"], false);
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "missing_codex_override" && f["status"] == "error")
+    );
+
+    // With --fix: doctor re-synthesizes AGENTS.override.md.
+    let fix_out = env
+        .ctx()
+        .args(["doctor", "--fix", "--json"])
+        .assert()
+        .success();
+    let fixed: Value = serde_json::from_slice(&fix_out.get_output().stdout).unwrap();
+    assert_eq!(fixed["healthy"], true);
+    assert!(
+        fixed["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "missing_codex_override" && f["status"] == "fixed")
+    );
+    let content = fs::read_to_string(&override_path).unwrap();
+    assert!(content.contains("Use strict types"));
+}
+
