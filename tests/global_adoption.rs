@@ -269,7 +269,24 @@ fn global_use_projects_with_leakage_warning_updates_prompt_and_global_off_cleans
         .stdout(predicate::str::contains("global:shared"));
 
     // `rlt global off` removes managed global links and returns to empty isolation.
-    env.rlt().args(["global", "off"]).assert().success();
+    let global_off_json = env
+        .rlt()
+        .args(["global", "off", "--json"])
+        .assert()
+        .success();
+    let raw_off = String::from_utf8(global_off_json.get_output().stdout.clone())
+        .expect("utf8 global off json");
+    let global_off_payload: serde_json::Value =
+        serde_json::from_str(&raw_off).expect("valid global off json");
+    assert_eq!(global_off_payload["previous_reality"], "shared");
+    assert!(
+        global_off_payload.get("deactivated").is_none(),
+        "global off JSON must not leak the avoided term: {raw_off}"
+    );
+    assert!(
+        !raw_off.to_lowercase().contains("deactivat"),
+        "global off JSON must not contain avoided 'deactivate' wording: {raw_off}"
+    );
     assert!(!env.home.join(".agents/skills/git-flow").exists());
     assert!(!env.home.join(".claude/skills/git-flow").exists());
     assert!(!env.home.join(".agents/rules/rlt-concise.md").exists());

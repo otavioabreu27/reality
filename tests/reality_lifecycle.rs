@@ -292,6 +292,43 @@ fn off_cleans_binding_and_git_exclude_in_git_and_non_git_dirs() {
 }
 
 #[test]
+fn off_json_reports_previous_reality_without_avoided_terms() {
+    let env = TestEnv::new();
+    let ws = env.create_plain_workspace("off-json");
+
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "work"])
+        .assert()
+        .success();
+
+    let output = env
+        .rlt()
+        .current_dir(&ws)
+        .args(["off", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let raw = String::from_utf8(output.stdout).expect("utf8 json output");
+    let payload: Value = serde_json::from_str(&raw).expect("valid off json");
+    assert_eq!(payload["previous_reality"], "work");
+    assert!(
+        payload.get("deactivated").is_none(),
+        "JSON output must not leak the avoided term: {raw}"
+    );
+    assert!(
+        !raw.to_lowercase().contains("deactivat"),
+        "JSON output must not contain avoided 'deactivate' wording: {raw}"
+    );
+    assert!(
+        payload["removed_paths"].is_array(),
+        "off json should report removed paths: {raw}"
+    );
+}
+
+#[test]
 fn off_works_from_nested_subdirectory_of_bound_workspace() {
     let env = TestEnv::new();
     let git_ws = env.create_git_workspace("nested-off");

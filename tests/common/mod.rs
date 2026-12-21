@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+pub mod archive;
+
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
@@ -119,4 +122,157 @@ impl Default for TestEnv {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub const CANONICAL_INSTALL_COMMAND: &str =
+    "curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh";
+pub const PLANNED_REPO_URL: &str = "https://github.com/otavioabreu27/reality";
+pub const PLANNED_PAGES_URL: &str = "https://otavioabreu27.github.io/reality/";
+pub const HOMEBREW_INSTALL_COMMAND: &str = "brew install otavioabreu27/tap/rlt";
+pub const QUICKSTART_COMMANDS: [&str; 3] = [
+    "rlt create work",
+    "rlt install owner/repo --reality work",
+    "rlt shift work",
+];
+pub const TARGETS: [&str; 4] = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+];
+pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
+pub const PAGES_WORKFLOW: &str = ".github/workflows/pages.yml";
+pub const RELEASE_WORKFLOW: &str = ".github/workflows/v-release.yml";
+pub const LEGACY_OR_UNSUPPORTED_TERMS: &[&str] = &[
+    "ctx",
+    "environment",
+    "crates.io",
+    "cargo-binstall",
+    "windows",
+];
+
+pub fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+pub fn read_at_root(file: &str) -> String {
+    let path = root().join(file);
+    fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("expected {} to exist: {err}", path.display()))
+}
+
+pub fn site_dir() -> PathBuf {
+    root().join("site")
+}
+
+pub fn read_site(file: &str) -> String {
+    let path = site_dir().join(file);
+    fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("expected {} to exist: {err}", path.display()))
+}
+
+pub fn assert_forbidden_terms_absent(file: &str, content: &str, terms: &[&str]) {
+    let lower = content.to_lowercase();
+    for term in terms {
+        assert!(
+            !lower.contains(term),
+            "{file} must not contain forbidden legacy or unsupported term '{term}'"
+        );
+    }
+}
+
+pub fn assert_no_legacy_vocabulary(file: &str, content: &str) {
+    assert_forbidden_terms_absent(file, content, LEGACY_OR_UNSUPPORTED_TERMS);
+}
+
+/// Return the block nested under a top-level YAML key, without the key line.
+pub fn top_level_block<'a>(yaml: &'a str, key: &str) -> Option<&'a str> {
+    let header = format!("{key}:");
+    let mut offset = 0;
+    let mut start = None;
+    for line in yaml.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(block_start) = start {
+            if !trimmed.is_empty() && !trimmed.starts_with(' ') && !trimmed.starts_with('#') {
+                return Some(&yaml[block_start..offset]);
+            }
+        } else if trimmed == header || trimmed.starts_with(&format!("{header} ")) {
+            start = Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    start.map(|start| &yaml[start..])
+}
+
+pub fn trigger_block(workflow: &str) -> &str {
+    top_level_block(workflow, "on").expect("workflow should declare an 'on' trigger block")
+}
+
+/// Return a job block from the workflow's `jobs:` map, without the job key line.
+pub fn job_block<'a>(workflow: &'a str, job: &str) -> Option<&'a str> {
+    let jobs = top_level_block(workflow, "jobs")?;
+    let marker = format!("  {job}:");
+    let mut offset = 0;
+    let mut start = None;
+    for line in jobs.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some(block_start) = start {
+            if line.starts_with("  ")
+                && !line.starts_with("   ")
+                && !trimmed.trim_start().starts_with('#')
+                && !trimmed.trim().is_empty()
+            {
+                return Some(&jobs[block_start..offset]);
+            }
+        } else if trimmed == marker || trimmed.starts_with(&format!("{marker} ")) {
+            start = Some(offset);
+        }
+        offset += line.len();
+    }
+    start.map(|start| &jobs[start..])
+}
+
+fn parse_permissions(block: &str) -> BTreeMap<String, String> {
+    block
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return None;
+            }
+            let (key, value) = trimmed.split_once(':')?;
+            let clean = |text: &str| text.trim().trim_matches(['"', '\'']).to_string();
+            Some((clean(key), clean(value)))
+        })
+        .collect()
+}
+
+pub fn top_level_permissions(workflow: &str) -> BTreeMap<String, String> {
+    top_level_block(workflow, "permissions")
+        .map(parse_permissions)
+        .unwrap_or_default()
+}
+
+pub fn job_permissions(job_yaml: &str) -> BTreeMap<String, String> {
+    let mut indent = None;
+    let mut block = String::new();
+    for line in job_yaml.lines() {
+        let trimmed = line.trim();
+        if indent.is_none() {
+            if trimmed == "permissions:" {
+                indent = Some(line.len() - line.trim_start().len());
+            }
+            continue;
+        }
+        let line_indent = line.len() - line.trim_start().len();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if line_indent <= indent.unwrap() {
+            break;
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    parse_permissions(&block)
 }

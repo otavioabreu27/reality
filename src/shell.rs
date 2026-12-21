@@ -167,9 +167,15 @@ _rlt_with_realities() {
     local prev="${COMP_WORDS[COMP_CWORD-1]}"
     if [[ "$cur" != -* ]]; then
         case "$prev" in
-            use|shift|remove|export|--reality)
+            shift|remove|export|--reality)
                 COMPREPLY=( $(compgen -W "$(_rlt_reality_names)" -- "$cur") )
                 return 0
+                ;;
+            use)
+                if [[ $COMP_CWORD -ge 3 && "${COMP_WORDS[COMP_CWORD-2]}" == "global" ]]; then
+                    COMPREPLY=( $(compgen -W "$(_rlt_reality_names)" -- "$cur") )
+                    return 0
+                fi
                 ;;
         esac
     fi

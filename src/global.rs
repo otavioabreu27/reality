@@ -149,7 +149,7 @@ pub struct GlobalUseReport {
 #[derive(Debug, Clone, Serialize)]
 pub struct GlobalOffReport {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub deactivated: Option<String>,
+    pub previous_reality: Option<String>,
     pub removed_paths: Vec<String>,
 }
 
@@ -605,7 +605,7 @@ pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
     let mut state = BindingsState::load(paths)?;
     let Some(binding) = state.global.take() else {
         return Ok(GlobalOffReport {
-            deactivated: None,
+            previous_reality: None,
             removed_paths: Vec::new(),
         });
     };
@@ -621,7 +621,7 @@ pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
     state.save(paths)?;
 
     Ok(GlobalOffReport {
-        deactivated: Some(binding.reality),
+        previous_reality: Some(binding.reality),
         removed_paths,
     })
 }

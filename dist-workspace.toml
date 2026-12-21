@@ -5,8 +5,12 @@ members = ["cargo:."]
 [dist]
 # Pin the cargo-dist version used by the generated release workflow.
 cargo-dist-version = "0.34.0"
-# Generate the GitHub Actions release workflow (triggered by release tags such as v0.1.0).
+# Generate the GitHub Actions release workflow (triggered only by v* release tags).
 ci = "github"
+# Restrict the generated workflow to v* tags (produces .github/workflows/v-release.yml).
+tag-namespace = "v"
+# Release CI does not run on pull requests.
+pr-run-mode = "skip"
 # Only build the Homebrew formula; the user-facing installer is install.sh served from Pages.
 installers = ["homebrew"]
 # Explicit v0.1 targets; musl targets are not part of cargo-dist's default suite.
