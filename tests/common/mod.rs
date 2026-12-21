@@ -310,6 +310,38 @@ pub const RELEASE_WORKFLOW: &str = ".github/workflows/v-release.yml";
 pub const LANDING_MOTION_SCRIPT: &str = "assets/landing-motion.js";
 pub const LANDING_DEMO_SCRIPT: &str = "assets/landing-demo.js";
 pub const MAX_LANDING_SCRIPT_BYTES: usize = 25 * 1024;
+pub const DEMO_SECTION_OPEN: &str = "<section class=\"section section--demo\" id=\"reality-shift\"";
+pub const FEATURES_OPEN: &str = "<section class=\"section section--features\" id=\"features\"";
+pub const DEMO_STATUS_ID: &str = "demo-shift-status";
+pub const LANDING_ALLOWED_HEX_COLORS: &[&str] = &[
+    "#f7f8fa", "#ffffff", "#0b0d12", "#4c5566", "#1a46ff", "#e8edff", "#d8dee8", "#0b0f16",
+    "#f1f4f8", "#a6b2c5", "#8fb0ff",
+];
+pub const DEMO_REDUCED_MOTION_SELECTORS: &[&str] = &[
+    ".landing .reality-chip",
+    ".landing .reality-workspace",
+    ".landing .shift-option",
+    ".landing .agent-chip",
+    ".landing .demo-projection",
+];
+pub const DEMO_SHIFT_REDUCED_MOTION_SELECTORS: &[&str] = &[
+    ".landing .reality-workspace.is-shifting",
+    ".landing .reality-workspace.is-shifting .reality-chip",
+    ".landing .reality-workspace.is-shifting .agent-chip",
+    ".landing .reality-workspace.is-shifting .workspace-beam",
+    ".landing .reality-workspace.is-shifting .shift-option[aria-pressed=\"true\"]",
+    ".landing .workspace-beam",
+    ".landing .workspace-unchanged",
+];
+pub const DEMO_MOTION_SCOPE_MARKERS: &[&str] = &[
+    ".reality-chip",
+    ".reality-workspace",
+    ".shift-option",
+    ".agent-chip",
+    ".demo-projection",
+    ".workspace-beam",
+    ".workspace-unchanged",
+];
 pub const LEGACY_OR_UNSUPPORTED_TERMS: &[&str] = &[
     "ctx",
     "environment",
@@ -367,6 +399,109 @@ pub fn read_site(file: &str) -> String {
     let path = site_dir().join(file);
     fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("expected {} to exist: {err}", path.display()))
+}
+
+pub fn attribute_values<'a>(html: &'a str, attribute: &str) -> Vec<&'a str> {
+    let needle = format!("{attribute}=\"");
+    let mut values = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find(&needle) {
+        let after = &rest[start + needle.len()..];
+        if let Some(end) = after.find('"') {
+            values.push(&after[..end]);
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+    values
+}
+
+pub fn assert_local_asset_exists(base_dir: &Path, page: &str, reference: &str) {
+    let trimmed = reference.trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("mailto:")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("//")
+    {
+        return;
+    }
+    let without_suffix = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_start_matches("./")
+        .trim_start_matches('/');
+    let asset = base_dir.join(without_suffix);
+    let resolved = if asset.is_dir() {
+        asset.join("index.html")
+    } else {
+        asset
+    };
+    assert!(
+        resolved.is_file(),
+        "{page} references local asset '{reference}', but {} does not exist",
+        resolved.display()
+    );
+}
+
+pub fn demo_slice(landing: &str) -> &str {
+    let start = landing.find(DEMO_SECTION_OPEN).unwrap_or_else(|| {
+        panic!("site/index.html must include the demo section: {DEMO_SECTION_OPEN}")
+    });
+    let after = &landing[start..];
+    let end = after
+        .find(FEATURES_OPEN)
+        .unwrap_or_else(|| panic!("the demo section must sit before the features section"));
+    &after[..end]
+}
+
+pub fn demo_workspaces(demo: &str) -> (&str, &str) {
+    let acme = between(demo, "data-workspace=\"acme\"", "class=\"isolation-cue\"");
+    let side = between(demo, "data-workspace=\"side\"", "class=\"benefit-strip\"");
+    (acme, side)
+}
+
+pub fn hex_colors(css: &str) -> Vec<String> {
+    let bytes = css.as_bytes();
+    let mut colors = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'#' {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && bytes[index].is_ascii_hexdigit() {
+                index += 1;
+            }
+            let len = index - start;
+            if len == 4 || len == 7 || len == 9 {
+                colors.push(css[start..index].to_ascii_lowercase());
+            }
+        } else {
+            index += 1;
+        }
+    }
+    colors
+}
+
+pub fn reduced_motion_block(styles: &str) -> &str {
+    let start = styles
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("the stylesheet must have a reduced-motion block");
+    &styles[start..]
+}
+
+pub fn assert_reduced_motion_disables(styles: &str, selectors: &[&str]) {
+    let reduced_block = reduced_motion_block(styles);
+    for selector in selectors {
+        assert!(
+            reduced_block.contains(selector),
+            "the reduced-motion block must disable motion for '{selector}'"
+        );
+    }
 }
 
 pub fn assert_forbidden_terms_absent(file: &str, content: &str, terms: &[&str]) {

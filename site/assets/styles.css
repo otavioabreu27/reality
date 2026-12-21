@@ -845,7 +845,7 @@ h2 {
 }
 
 .landing .reality-workspace.is-shifting {
-  animation: shift-card-highlight 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: shift-glow 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .landing .reality-workspace.is-shifting .workspace-beam {
@@ -869,7 +869,7 @@ h2 {
 }
 
 .landing .reality-workspace.is-shifting .shift-option[aria-pressed="true"] {
-  animation: shift-control-focus 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: shift-glow 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes shift-beam {
@@ -888,7 +888,7 @@ h2 {
   }
 }
 
-@keyframes shift-card-highlight {
+@keyframes shift-glow {
   0% {
     box-shadow: 0 0 0 0 var(--shift-glow);
   }
@@ -925,20 +925,6 @@ h2 {
   to {
     opacity: 1;
     translate: 0 0;
-  }
-}
-
-@keyframes shift-control-focus {
-  0% {
-    box-shadow: 0 0 0 0 var(--shift-glow);
-  }
-
-  35% {
-    box-shadow: 0 0 0 4px var(--shift-glow);
-  }
-
-  100% {
-    box-shadow: 0 0 0 0 var(--shift-glow);
   }
 }
 
@@ -1017,18 +1003,6 @@ h2 {
 .landing .reality-chip__icon svg {
   width: 100%;
   height: 100%;
-}
-
-.landing .reality-chip--work {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.landing .reality-chip--personal {
-  border-color: var(--terminal);
-  background: var(--terminal);
-  color: var(--terminal-ink);
 }
 
 .landing .agent-sees {
@@ -1293,12 +1267,16 @@ h2 {
   color: #ffffff;
 }
 
+/* Reality identity pairing shared by the Current Reality chip and the
+   selected shift control so each palette stays defined in one place. */
+.landing .reality-chip--work,
 .landing .shift-option[data-reality="work"][aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--accent);
   color: #ffffff;
 }
 
+.landing .reality-chip--personal,
 .landing .shift-option[data-reality="personal"][aria-pressed="true"] {
   border-color: var(--terminal);
   background: var(--terminal);
@@ -1840,13 +1818,6 @@ h2 {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
-  }
-
-  .landing *,
-  .landing *::before,
-  .landing *::after {
-    animation: none !important;
-    transition: none !important;
   }
 
   .button--primary:hover {

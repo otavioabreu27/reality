@@ -1,109 +1,22 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use common::{
     assert_contains_all, assert_forbidden_terms_absent, assert_in_order,
-    assert_landing_script_clean, between, job_block, job_permissions, read_at_root, read_site,
-    site_dir, top_level_permissions, trigger_block, CANONICAL_INSTALL_COMMAND,
+    assert_landing_script_clean, assert_local_asset_exists, assert_reduced_motion_disables,
+    attribute_values, between, demo_slice, demo_workspaces, hex_colors, job_block, job_permissions,
+    read_at_root, read_site, reduced_motion_block, site_dir, top_level_permissions, trigger_block,
+    CANONICAL_INSTALL_COMMAND, DEMO_MOTION_SCOPE_MARKERS, DEMO_REDUCED_MOTION_SELECTORS,
+    DEMO_SECTION_OPEN, DEMO_SHIFT_REDUCED_MOTION_SELECTORS, DEMO_STATUS_ID, FEATURES_OPEN,
     GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND,
-    LANDING_DEMO_SCRIPT, LANDING_MOTION_SCRIPT, LEGACY_MANIFEST_IMPORT_PHRASES,
-    LEGACY_OR_UNSUPPORTED_TERMS, MANIFEST_ALIAS_FLAG, MANIFEST_CREATE_DISCOVERY_COMMAND,
-    MANIFEST_CREATE_FROM_FILE_COMMAND_HTML, MANIFEST_EXPORT_WORK_COMMAND, MANIFEST_REPLACE_COMMAND,
-    MANIFEST_REPLACE_SHIFT_COMMAND, MANIFEST_SHIFT_COMMAND, MAX_LANDING_SCRIPT_BYTES,
-    PAGES_WORKFLOW, PLANNED_REPO_URL, QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
+    LANDING_ALLOWED_HEX_COLORS, LANDING_DEMO_SCRIPT, LANDING_MOTION_SCRIPT,
+    LEGACY_MANIFEST_IMPORT_PHRASES, LEGACY_OR_UNSUPPORTED_TERMS, MANIFEST_ALIAS_FLAG,
+    MANIFEST_CREATE_DISCOVERY_COMMAND, MANIFEST_CREATE_FROM_FILE_COMMAND_HTML,
+    MANIFEST_EXPORT_WORK_COMMAND, MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND,
+    MANIFEST_SHIFT_COMMAND, MAX_LANDING_SCRIPT_BYTES, PAGES_WORKFLOW, PLANNED_REPO_URL,
+    QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
 };
-
-const DEMO_SECTION_OPEN: &str = "<section class=\"section section--demo\" id=\"reality-shift\"";
-const FEATURES_OPEN: &str = "<section class=\"section section--features\" id=\"features\"";
-const DEMO_STATUS_ID: &str = "demo-shift-status";
-
-fn assert_local_asset_exists(base_dir: &Path, page: &str, reference: &str) {
-    let trimmed = reference.trim_matches(|c| c == '"' || c == '\'');
-    if trimmed.is_empty()
-        || trimmed.starts_with('#')
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("mailto:")
-        || trimmed.starts_with("data:")
-        || trimmed.starts_with("//")
-    {
-        return;
-    }
-    let without_suffix = trimmed
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim_start_matches("./")
-        .trim_start_matches('/');
-    let asset = base_dir.join(without_suffix);
-    let resolved = if asset.is_dir() {
-        asset.join("index.html")
-    } else {
-        asset
-    };
-    assert!(
-        resolved.is_file(),
-        "{page} references local asset '{reference}', but {} does not exist",
-        resolved.display()
-    );
-}
-
-fn attribute_values<'a>(html: &'a str, attribute: &str) -> Vec<&'a str> {
-    let needle = format!("{attribute}=\"");
-    let mut values = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find(&needle) {
-        let after = &rest[start + needle.len()..];
-        if let Some(end) = after.find('"') {
-            values.push(&after[..end]);
-            rest = &after[end + 1..];
-        } else {
-            break;
-        }
-    }
-    values
-}
-
-fn demo_slice<'a>(landing: &'a str) -> &'a str {
-    let start = landing.find(DEMO_SECTION_OPEN).unwrap_or_else(|| {
-        panic!("site/index.html must include the demo section: {DEMO_SECTION_OPEN}")
-    });
-    let after = &landing[start..];
-    let end = after
-        .find(FEATURES_OPEN)
-        .unwrap_or_else(|| panic!("the demo section must sit before the features section"));
-    &after[..end]
-}
-
-fn demo_projects(demo: &str) -> (&str, &str) {
-    let acme = between(demo, "data-workspace=\"acme\"", "class=\"isolation-cue\"");
-    let side = between(demo, "data-workspace=\"side\"", "class=\"benefit-strip\"");
-    (acme, side)
-}
-
-fn hex_colors(css: &str) -> Vec<String> {
-    let bytes = css.as_bytes();
-    let mut colors = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'#' {
-            let start = index;
-            index += 1;
-            while index < bytes.len() && bytes[index].is_ascii_hexdigit() {
-                index += 1;
-            }
-            let len = index - start;
-            if len == 4 || len == 7 || len == 9 {
-                colors.push(css[start..index].to_ascii_lowercase());
-            }
-        } else {
-            index += 1;
-        }
-    }
-    colors
-}
 
 #[test]
 fn landing_page_is_self_contained_with_canonical_install_command() {
@@ -865,25 +778,39 @@ fn landing_only_motion_styles_are_scoped_to_the_landing_body_class() {
         "landing primary buttons may opt into the box-shadow hover transition: {landing_button_rule}"
     );
 
-    let reduced_start = styles
-        .rfind("@media (prefers-reduced-motion: reduce)")
-        .expect("the stylesheet must have a reduced-motion block");
-    let reduced_block = &styles[reduced_start..];
-    let reduced_markers = [
+    let reduced_block = reduced_motion_block(&styles);
+    assert!(
+        !reduced_block.contains(".landing *"),
+        "reduced-motion overrides must be scoped to landing elements, not applied with `.landing *`"
+    );
+    for preserved in [
+        ".button--primary:hover",
+        ".landing .hero-field__fallback",
+        ".landing .shift-mark__ghost",
+        ".landing .logo-mark__ghost",
+        ".landing .terminal-caret",
+        ".motion-enhanced .landing [data-reveal]:not(.is-revealed)",
+        ".motion-enhanced .landing [data-reveal].is-revealed",
+        ".landing .feature-card:hover",
+        ".landing .step:hover",
+        ".landing .wordmark:hover .logo-mark__ghost",
+    ] {
+        assert!(
+            reduced_block.contains(preserved),
+            "reduced-motion must preserve the existing landing rule '{preserved}'"
+        );
+    }
+    let mut reduced_markers = vec![
         ".hero-field__fallback",
         ".shift-mark__ghost",
         ".logo-mark__ghost",
         ".terminal-caret",
-        ".reality-chip",
-        ".reality-workspace",
-        ".shift-option",
-        ".agent-chip",
-        ".demo-projection",
         "[data-reveal]",
         ".feature-card:hover",
         ".step:hover",
         ".wordmark:hover .logo-mark__ghost",
     ];
+    reduced_markers.extend(DEMO_MOTION_SCOPE_MARKERS);
     for line in reduced_block.lines() {
         let trimmed = line.trim();
         if !(trimmed.ends_with('{') || trimmed.ends_with(',')) {
@@ -1166,7 +1093,7 @@ fn demo_section_sits_between_hero_and_features_with_benefit_led_copy() {
 }
 
 #[test]
-fn projects_start_in_work_and_personal_with_agent_sees_panels() {
+fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
     let landing = read_site("index.html");
     let demo = demo_slice(&landing);
 
@@ -1178,117 +1105,74 @@ fn projects_start_in_work_and_personal_with_agent_sees_panels() {
         demo.contains("<article class=\"reality-workspace\" data-workspace=\"side\" data-reality=\"personal\" aria-labelledby=\"side-project-title\">"),
         "Side Project must start in the personal Reality"
     );
+    assert_eq!(
+        demo.matches("data-workspace=").count(),
+        2,
+        "only the two Workspace cards should carry data-workspace; shift controls derive it from their card"
+    );
 
-    let (acme, side) = demo_projects(demo);
+    let (acme, side) = demo_workspaces(demo);
 
-    for (project, slice, title_id, reality, other, other_id) in [
-        (
-            "Acme Web",
-            acme,
-            "acme-web-title",
-            "work",
-            "personal",
-            "side",
-        ),
+    for (name, slice, slug, title_id, reality) in [
+        ("Acme Web", acme, "acme", "acme-web-title", "work"),
         (
             "Side Project",
             side,
+            "side",
             "side-project-title",
             "personal",
-            "work",
-            "acme",
         ),
     ] {
         assert!(
-            slice.contains(&format!("id=\"{title_id}\">{project}</h3>")),
-            "{project} must render its concrete project name as a heading"
+            slice.contains(&format!("id=\"{title_id}\">{name}</h3>")),
+            "{name} must render its concrete name as a heading"
         );
         assert!(
             slice.contains("class=\"workspace-kind\">Workspace</span>"),
-            "{project} must carry an accessible Workspace label"
+            "{name} must carry an accessible Workspace label"
         );
         assert!(
             slice.contains("data-current-reality>")
                 && slice.contains(&format!("data-reality-name>{reality}</span>"))
                 && slice.contains(">Current Reality</span>"),
-            "{project} must render its initial Current Reality as DOM text"
+            "{name} must render its initial Current Reality as DOM text"
         );
         assert!(
             slice.contains(&format!("reality-chip reality-chip--{reality}")),
-            "{project} must render its Current Reality identity chip"
+            "{name} must render its Current Reality identity chip"
         );
         assert!(
             slice.contains(&format!(
-                "<section class=\"agent-sees\" data-agent-sees aria-labelledby=\"{}-agent-sees-title\">",
-                if title_id == "acme-web-title" {
-                    "acme"
-                } else {
-                    "side"
-                }
+                "<section class=\"agent-sees\" aria-labelledby=\"{slug}-agent-sees-title\">"
             )),
-            "{project} must expose a prominent accessible Agent sees panel"
+            "{name} must expose a prominent accessible Agent sees panel"
         );
         assert!(
             slice.contains(">Agent sees</h4>"),
-            "{project} Agent sees panel must have a visible heading"
+            "{name} Agent sees panel must have a visible heading"
         );
         assert!(
             slice.contains("data-agent-chips") && slice.contains("data-target-badges"),
-            "{project} Agent sees panel must expose chip and target hooks"
+            "{name} Agent sees panel must expose chip and target hooks"
         );
         assert_eq!(
             slice.matches("class=\"target-badge\"").count(),
             2,
-            "{project} must show .agents and .claude target badges once each"
+            "{name} must show .agents and .claude target badges once each"
         );
         assert!(
-            slice.contains("<span class=\"target-badge\"><code>.agents</code></span>")
-                && slice.contains("<span class=\"target-badge\"><code>.claude</code></span>"),
-            "{project} must render .agents and .claude target badges as text"
+            slice.contains("<li class=\"target-badge\"><code>.agents</code></li>")
+                && slice.contains("<li class=\"target-badge\"><code>.claude</code></li>"),
+            "{name} must render .agents and .claude target badges as text"
         );
         assert_eq!(
             slice.matches("<details").count(),
             1,
-            "{project} must keep one collapsed Projection details disclosure"
+            "{name} must keep one collapsed Projection details disclosure"
         );
         assert!(
-            slice.contains("<details class=\"projection-details\" data-projection-details>"),
-            "{project} details must start collapsed and expose a hook"
-        );
-        assert!(
-            slice.contains(&format!(
-                "aria-label=\"Shift {project} to {reality}\" aria-pressed=\"true\""
-            )) && slice.contains(&format!(
-                "aria-label=\"Shift {project} to {other}\" aria-pressed=\"false\""
-            )),
-            "{project} shift controls must expose selected and unselected labels"
-        );
-        assert!(
-            slice.contains(&format!(
-                "data-workspace=\"{}\" data-reality=\"{reality}\"",
-                if title_id == "acme-web-title" {
-                    "acme"
-                } else {
-                    "side"
-                }
-            )) && slice.contains(&format!(
-                "data-workspace=\"{}\" data-reality=\"{other}\"",
-                if title_id == "acme-web-title" {
-                    "acme"
-                } else {
-                    "side"
-                }
-            )),
-            "{project} shift controls must target its own Workspace for both Realities"
-        );
-        assert!(
-            !slice.contains(&format!("data-workspace=\"{other_id}\"")),
-            "{project} card must not carry controls for the other project"
-        );
-        assert!(
-            slice.contains("class=\"shift-option__icon\"")
-                && slice.matches("class=\"shift-option__icon\"").count() == 2,
-            "{project} shift options must include distinct Reality icons"
+            slice.contains("<details class=\"projection-details\">"),
+            "{name} details must expose the Projection disclosure"
         );
     }
 
@@ -1361,12 +1245,12 @@ fn projects_start_in_work_and_personal_with_agent_sees_panels() {
     assert!(
         acme.matches("data-workspace-projections").count() == 1
             && side.matches("data-workspace-projections").count() == 1,
-        "each project must expose a single Projection container hook"
+        "each Workspace must expose a single Projection container hook"
     );
     assert_eq!(
         demo.matches("class=\"demo-projection\"").count(),
         2,
-        "static demo markup should render only one initial Projection per project"
+        "static demo markup should render only one initial Projection per Workspace"
     );
     assert!(
         acme.contains("<div class=\"demo-projection\" data-projection=\"work\">")
@@ -1378,22 +1262,17 @@ fn projects_start_in_work_and_personal_with_agent_sees_panels() {
             && !side.contains("data-projection=\"work\""),
         "Side Project must statically render its initial personal Projection only"
     );
-    assert!(
-        !demo.contains("data-projection=\"work\" hidden")
-            && !demo.contains("data-projection=\"personal\" hidden"),
-        "the static demo must not rely on hidden alternate Projections"
-    );
 
-    for project in [acme, side] {
+    for workspace in [acme, side] {
         assert_eq!(
-            project.matches("<code>.agents/</code>").count(),
+            workspace.matches("<code>.agents/</code>").count(),
             1,
-            "each project should project into .agents/ once for its initial Reality"
+            "each Workspace should project into .agents/ once for its initial Reality"
         );
         assert_eq!(
-            project.matches("<code>.claude/</code>").count(),
+            workspace.matches("<code>.claude/</code>").count(),
             1,
-            "each project should project into .claude/ once for its initial Reality"
+            "each Workspace should project into .claude/ once for its initial Reality"
         );
     }
 
@@ -1461,16 +1340,17 @@ fn projects_start_in_work_and_personal_with_agent_sees_panels() {
 fn demo_controls_terminal_and_live_status_are_accessible() {
     let landing = read_site("index.html");
     let demo = demo_slice(&landing);
-    let (acme, side) = demo_projects(demo);
+    let (acme, side) = demo_workspaces(demo);
 
     assert!(
-        demo.contains("class=\"shift-demo\" data-shift-demo data-demo-targets=\"agents, claude\""),
-        "the demo root must expose the shared CLI target names for the terminal"
+        demo.contains("class=\"shift-demo\" data-shift-demo")
+            && !demo.contains("data-demo-targets"),
+        "the demo root must keep the shift hook while JS owns the Agent Target list"
     );
     assert_eq!(
         demo.matches("data-shift-control").count(),
         4,
-        "each project needs a work and personal shift control"
+        "each Workspace needs a work and personal shift control"
     );
     assert_eq!(
         demo.matches("<button class=\"shift-option shift-option--")
@@ -1491,36 +1371,36 @@ fn demo_controls_terminal_and_live_status_are_accessible() {
     assert_eq!(
         demo.matches("aria-pressed=\"true\"").count(),
         2,
-        "each project should expose exactly one selected shift control"
+        "each Workspace should expose exactly one selected shift control"
     );
     assert_eq!(
         demo.matches("aria-pressed=\"false\"").count(),
         2,
-        "each project should expose one unselected shift control"
+        "each Workspace should expose one unselected shift control"
     );
 
-    for (project, workspace, id, initial, other) in [
-        ("Acme Web", acme, "acme", "work", "personal"),
-        ("Side Project", side, "side", "personal", "work"),
+    for (name, workspace, initial, other) in [
+        ("Acme Web", acme, "work", "personal"),
+        ("Side Project", side, "personal", "work"),
     ] {
         assert!(
-            workspace.contains("<fieldset class=\"shift-controls\" data-shift-group>")
+            workspace.contains("<fieldset class=\"shift-controls\">")
                 && workspace.contains(&format!(
-                    "<legend class=\"shift-legend\">Shift {project}</legend>"
+                    "<legend class=\"shift-legend\">Shift {name}</legend>"
                 )),
-            "{project} shift controls must be grouped with an accessible legend"
+            "{name} shift controls must be grouped with an accessible legend"
         );
         assert!(
             workspace.contains(&format!(
-                "data-workspace=\"{id}\" data-reality=\"{initial}\" aria-label=\"Shift {project} to {initial}\" aria-pressed=\"true\""
+                "data-reality=\"{initial}\" aria-label=\"Shift {name} to {initial}\" aria-pressed=\"true\""
             )),
-            "{project} must mark {initial} as the selected shift control"
+            "{name} must mark {initial} as the selected shift control"
         );
         assert!(
             workspace.contains(&format!(
-                "data-workspace=\"{id}\" data-reality=\"{other}\" aria-label=\"Shift {project} to {other}\" aria-pressed=\"false\""
+                "data-reality=\"{other}\" aria-label=\"Shift {name} to {other}\" aria-pressed=\"false\""
             )),
-            "{project} must mark {other} as unselected"
+            "{name} must mark {other} as unselected"
         );
     }
 
@@ -1531,9 +1411,7 @@ fn demo_controls_terminal_and_live_status_are_accessible() {
         "the demo must include a polite live status region with meaningful initial text"
     );
     assert!(
-        demo.contains("data-demo-terminal")
-            && demo.contains("role=\"region\"")
-            && demo.contains("aria-label=\"Reality Shift demo terminal\"")
+        demo.contains("<div class=\"demo-terminal\" role=\"region\" aria-label=\"Reality Shift demo terminal\">")
             && demo.contains("data-demo-log"),
         "the demo must include an accessible secondary terminal log"
     );
@@ -1545,11 +1423,7 @@ fn demo_controls_terminal_and_live_status_are_accessible() {
     assert!(
         demo.contains("<span class=\"demo-terminal__workspace\">Acme Web</span>")
             && demo.contains("<span class=\"demo-terminal__workspace\">Side Project</span>"),
-        "terminal entries must carry concrete project labels"
-    );
-    assert!(
-        !demo.contains("onclick"),
-        "the demo must not use inline event handlers"
+        "terminal entries must carry concrete Workspace labels"
     );
     assert_in_order(
         "Reality Shift demo terminal",
@@ -1585,7 +1459,6 @@ fn demo_shows_isolation_cue_and_benefit_strip() {
         "the isolation cue",
         cue,
         &[
-            "data-isolation-cue",
             "role=\"note\"",
             "href=\"#icon-lock\"",
             "Separate Workspaces",
@@ -1636,7 +1509,7 @@ fn reality_identities_use_brand_palette_and_distinct_icons() {
         ],
     );
 
-    let (acme, side) = demo_projects(demo);
+    let (acme, side) = demo_workspaces(demo);
     assert!(
         acme.contains("reality-chip reality-chip--work")
             && acme.contains("data-reality-name>work</span>")
@@ -1649,26 +1522,31 @@ fn reality_identities_use_brand_palette_and_distinct_icons() {
             && side.contains("href=\"#icon-moon\""),
         "Side Project's personal identity must use the moon icon and a visible label"
     );
-    for project in [acme, side] {
+    for workspace in [acme, side] {
         assert!(
-            project.contains("shift-option--work")
-                && project.contains("shift-option--personal")
-                && project.contains("href=\"#icon-briefcase\"")
-                && project.contains("href=\"#icon-moon\""),
+            workspace.contains("shift-option--work")
+                && workspace.contains("shift-option--personal")
+                && workspace.contains("href=\"#icon-briefcase\"")
+                && workspace.contains("href=\"#icon-moon\""),
             "shift controls must show distinct icons and labels for both Realities"
         );
     }
 
-    let work_chip = between(&styles, ".landing .reality-chip--work {", "}");
+    let work_identity = between(&styles, ".landing .reality-chip--work,", "}");
     assert!(
-        work_chip.contains("background: var(--accent)") && work_chip.contains("color: #ffffff"),
-        "work Current Reality chip must use solid brand blue: {work_chip}"
+        work_identity
+            .contains(".landing .shift-option[data-reality=\"work\"][aria-pressed=\"true\"]")
+            && work_identity.contains("background: var(--accent)")
+            && work_identity.contains("color: #ffffff"),
+        "work identity colors must be shared by the Current Reality chip and selected shift option: {work_identity}"
     );
-    let personal_chip = between(&styles, ".landing .reality-chip--personal {", "}");
+    let personal_identity = between(&styles, ".landing .reality-chip--personal,", "}");
     assert!(
-        personal_chip.contains("background: var(--terminal)")
-            && personal_chip.contains("color: var(--terminal-ink)"),
-        "personal Current Reality chip must use dark terminal styling with light details: {personal_chip}"
+        personal_identity.contains(
+            ".landing .shift-option[data-reality=\"personal\"][aria-pressed=\"true\"]"
+        ) && personal_identity.contains("background: var(--terminal)")
+            && personal_identity.contains("color: var(--terminal-ink)"),
+        "personal identity colors must be shared by the Current Reality chip and selected shift option: {personal_identity}"
     );
     let work_card = between(
         &styles,
@@ -1677,7 +1555,7 @@ fn reality_identities_use_brand_palette_and_distinct_icons() {
     );
     assert!(
         work_card.contains("var(--accent)"),
-        "work project card must carry the brand blue identity: {work_card}"
+        "work Workspace card must carry the brand blue identity: {work_card}"
     );
     let personal_card = between(
         &styles,
@@ -1686,35 +1564,11 @@ fn reality_identities_use_brand_palette_and_distinct_icons() {
     );
     assert!(
         personal_card.contains("var(--ink)"),
-        "personal project card must carry the dark ink identity: {personal_card}"
+        "personal Workspace card must carry the dark ink identity: {personal_card}"
     );
-    let work_option = between(
-        &styles,
-        ".landing .shift-option[data-reality=\"work\"][aria-pressed=\"true\"] {",
-        "}",
-    );
-    assert!(
-        work_option.contains("background: var(--accent)"),
-        "selected work shift option must use solid brand blue: {work_option}"
-    );
-    let personal_option = between(
-        &styles,
-        ".landing .shift-option[data-reality=\"personal\"][aria-pressed=\"true\"] {",
-        "}",
-    );
-    assert!(
-        personal_option.contains("background: var(--terminal)")
-            && personal_option.contains("color: var(--terminal-ink)"),
-        "selected personal shift option must use dark terminal styling: {personal_option}"
-    );
-
-    let allowed = [
-        "#f7f8fa", "#ffffff", "#0b0d12", "#4c5566", "#1a46ff", "#e8edff", "#d8dee8", "#0b0f16",
-        "#f1f4f8", "#a6b2c5", "#8fb0ff",
-    ];
     for color in hex_colors(&styles) {
         assert!(
-            allowed.contains(&color.as_str()),
+            LANDING_ALLOWED_HEX_COLORS.contains(&color.as_str()),
             "the landing stylesheet must not introduce new palette color '{color}'"
         );
     }
@@ -1728,67 +1582,47 @@ fn reality_identities_use_brand_palette_and_distinct_icons() {
 fn demo_static_markup_is_meaningful_without_javascript() {
     let landing = read_site("index.html");
     let demo = demo_slice(&landing);
-    let (acme, side) = demo_projects(demo);
 
-    for (project, slice, reality) in [
-        ("Acme Web", acme, "work"),
-        ("Side Project", side, "personal"),
-    ] {
-        for required in [
-            ">Agent sees</h4>",
-            "data-agent-chips",
-            "<span class=\"agent-chip__kind\">Skill</span>",
-            "<span class=\"agent-chip__kind\">Rule</span>",
-            "<span class=\"target-badge\"><code>.agents</code></span>",
-            "<span class=\"target-badge\"><code>.claude</code></span>",
-            "<details class=\"projection-details\" data-projection-details>",
-            "<summary class=\"projection-details__summary\">Projection paths</summary>",
-            "class=\"projection-entry\"",
-            "data-workspace-projections",
-        ] {
-            assert!(
-                slice.contains(required),
-                "{project} static no-JS state must include '{required}'"
-            );
-        }
-        assert!(
-            slice.contains(&format!("data-reality=\"{reality}\"")),
-            "{project} static no-JS state must start in {reality}"
-        );
-    }
-
+    // Initial Workspace and Agent sees content is asserted by
+    // demo_workspaces_start_in_work_and_personal_with_agent_sees_panels; this
+    // test guards the no-JS-specific fallback guarantees.
     assert_eq!(
         demo.matches("<details").count(),
         2,
-        "each project should ship one details disclosure"
+        "each Workspace should ship one details disclosure"
     );
     assert!(
-        !demo.contains("<details open")
-            && !demo.contains("data-projection-details open")
-            && !demo.contains("open=\"\""),
+        !demo.contains("<details open") && !demo.contains("open=\"\""),
         "Projection details must be collapsed in the initial no-JS state"
     );
     assert!(
-        demo.contains("class=\"benefit-strip\""),
-        "the benefit strip must be present without JavaScript"
-    );
-    assert_eq!(
-        demo.matches("class=\"demo-terminal__entry\"").count(),
-        2,
-        "initial terminal entries must be readable without JavaScript"
-    );
-    assert!(
-        demo.contains("Acme Web is work. Side Project is personal."),
-        "initial live status text must be meaningful without JavaScript"
+        !demo.contains("data-projection=\"work\" hidden")
+            && !demo.contains("data-projection=\"personal\" hidden"),
+        "the static demo must not rely on hidden alternate Projections"
     );
     assert!(
         !demo.contains("onclick") && !demo.contains("<script"),
         "static demo markup must not depend on inline scripts"
     );
+    for removed_hook in [
+        "data-shift-beam",
+        "data-isolation-cue",
+        "data-agent-sees",
+        "data-projection-details",
+        "data-demo-targets",
+        "data-demo-terminal",
+        "data-shift-group",
+        "data-kind",
+    ] {
+        assert!(
+            !demo.contains(removed_hook),
+            "the demo must not carry unused data hook '{removed_hook}'"
+        );
+    }
 }
 
 #[test]
-fn demo_script_rebuilds_agent_data_from_shared_source_on_clicks() {
+fn demo_script_owns_shared_data_and_handles_shift_clicks() {
     let js = read_site(LANDING_DEMO_SCRIPT);
     let landing = read_site("index.html");
 
@@ -1804,11 +1638,11 @@ fn demo_script_rebuilds_agent_data_from_shared_source_on_clicks() {
             "data-current-reality",
             "data-reality-name",
             "data-agent-chips",
+            "data-target-badges",
             "data-workspace-projections",
             "data-projection",
             "data-demo-log",
             "data-demo-status",
-            "data-demo-targets",
             "aria-pressed",
             "addEventListener(\"click\"",
             "rlt shift ",
@@ -1818,6 +1652,8 @@ fn demo_script_rebuilds_agent_data_from_shared_source_on_clicks() {
             "/rules/",
             "\"Acme Web\"",
             "\"Side Project\"",
+            "\"work\"",
+            "\"personal\"",
             "\"code-review\"",
             "\"deploy\"",
             "\"release-checklist\"",
@@ -1831,23 +1667,23 @@ fn demo_script_rebuilds_agent_data_from_shared_source_on_clicks() {
             "\"Rule\"",
             "stays ",
             "(unchanged)",
-            "prefers-reduced-motion: reduce",
-            "animationend",
-            "animationName",
-            "shift-card-highlight",
-            "is-shifting",
-            "data-workspace-unchanged",
-            "data-unchanged-reality",
-            "offsetWidth",
         ],
     );
     assert!(
-        !js.contains("agents, claude"),
-        "the demo script must read target names from landing data instead of duplicating them"
+        !landing.contains("data-demo-targets") && !js.contains("data-demo-targets"),
+        "the Agent Target list must live in landing-demo.js rather than a markup data attribute"
+    );
+    assert!(
+        js.contains("\"agents\"") && js.contains("\"claude\""),
+        "the demo script must own the shared Agent Target list"
+    );
+    assert!(
+        js.matches("initialReality").count() >= 3,
+        "the demo script must define initialReality for each Workspace and initialize runtime state from it"
     );
     assert!(
         !js.contains("Workspace A") && !js.contains("Workspace B"),
-        "the demo script must use concrete project names instead of Workspace A/B"
+        "the demo script must use concrete Workspace names instead of Workspace A/B"
     );
     assert!(
         !js.contains("data-shift-field") && !js.contains("requestAnimationFrame"),
@@ -1860,6 +1696,20 @@ fn demo_script_rebuilds_agent_data_from_shared_source_on_clicks() {
     assert!(
         landing.contains(&format!("id=\"{DEMO_STATUS_ID}\"")),
         "the demo status live region must keep its stable id"
+    );
+}
+
+#[test]
+fn demo_script_treats_activating_the_current_reality_as_a_noop() {
+    let js = read_site(LANDING_DEMO_SCRIPT);
+    assert!(
+        js.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("if (")
+                && trimmed.contains("state[id] === reality")
+                && trimmed.ends_with("return;")
+        }),
+        "the demo script must short-circuit when the requested Reality is already current"
     );
 }
 
@@ -1925,7 +1775,7 @@ fn demo_styles_are_responsive_branded_and_reduced_motion_aware() {
         workspace_rule.contains("background: var(--surface)")
             && workspace_rule.contains("border-top: 4px solid var(--ink)")
             && workspace_rule.contains("min-width: 0"),
-        "project cards must stay light, branded, and shrink-safe: {workspace_rule}"
+        "Workspace cards must stay light, branded, and shrink-safe: {workspace_rule}"
     );
     let agent_sees_rule = between(&styles, ".landing .agent-sees {", "}");
     assert!(
@@ -1962,7 +1812,7 @@ fn demo_styles_are_responsive_branded_and_reduced_motion_aware() {
     let cue_rule = between(&styles, ".landing .isolation-cue {", "}");
     assert!(
         cue_rule.contains("width:") && cue_rule.contains("text-align: center"),
-        "the isolation cue must render as a visible divider between project cards: {cue_rule}"
+        "the isolation cue must render as a visible divider between Workspace cards: {cue_rule}"
     );
 
     let responsive = between(
@@ -1973,7 +1823,7 @@ fn demo_styles_are_responsive_branded_and_reduced_motion_aware() {
     let grid_rule = between(responsive, ".landing .workspace-grid {", "}");
     assert!(
         grid_rule.contains("grid-template-columns: minmax(0, 1fr)"),
-        "project cards must stack on narrow screens: {grid_rule}"
+        "Workspace cards must stack on narrow screens: {grid_rule}"
     );
     let cue_responsive = between(responsive, ".landing .isolation-cue {", "}");
     assert!(
@@ -1996,46 +1846,28 @@ fn demo_styles_are_responsive_branded_and_reduced_motion_aware() {
         "the terminal must adapt its layout at mobile widths"
     );
 
-    let reduced_start = styles
-        .rfind("@media (prefers-reduced-motion: reduce)")
-        .expect("the stylesheet must keep its reduced-motion block");
-    let reduced_block = &styles[reduced_start..];
-    for required in [
-        ".landing .shift-option",
-        ".landing .reality-chip",
-        ".landing .reality-workspace",
-        ".landing .agent-chip",
-        ".landing .demo-projection",
-        ".landing .reality-workspace.is-shifting",
-        ".landing .workspace-beam",
-        ".landing .workspace-unchanged",
-    ] {
-        assert!(
-            reduced_block.contains(required),
-            "the reduced-motion block must disable demo motion for '{required}'"
-        );
-    }
+    assert_reduced_motion_disables(&styles, DEMO_REDUCED_MOTION_SELECTORS);
 }
 
 #[test]
-fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
+fn shift_motion_isolates_the_shifted_workspace_and_marks_the_untouched_one() {
     let landing = read_site("index.html");
     let demo = demo_slice(&landing);
     let styles = read_site("assets/styles.css");
     let js = read_site(LANDING_DEMO_SCRIPT);
-    let (acme, side) = demo_projects(demo);
+    let (acme, side) = demo_workspaces(demo);
 
-    for (project, slice, reality) in [
+    for (name, slice, reality) in [
         ("Acme Web", acme, "work"),
         ("Side Project", side, "personal"),
     ] {
         assert!(
-            slice.contains("class=\"workspace-beam\" data-shift-beam aria-hidden=\"true\""),
-            "{project} must include a decorative beam hook for the shift highlight"
+            slice.contains("class=\"workspace-beam\" aria-hidden=\"true\""),
+            "{name} must include a decorative beam element for the shift highlight"
         );
         assert!(
             slice.contains("class=\"workspace-unchanged\" data-workspace-unchanged hidden"),
-            "{project} must ship a hidden discrete Unchanged cue that JS can reveal"
+            "{name} must ship a hidden discrete Unchanged cue that JS can reveal"
         );
         assert!(
             slice.contains("<span class=\"workspace-unchanged__label\">Unchanged</span>")
@@ -2043,11 +1875,11 @@ fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
                     "<span class=\"workspace-unchanged__detail\">stays on <span data-unchanged-reality>"
                 )
                 && slice.contains("</span></span>"),
-            "{project} unchanged cue must be readable without relying on color"
+            "{name} unchanged cue must be readable without relying on color"
         );
         assert!(
             slice.contains(&format!("data-unchanged-reality>{reality}</span></span>")),
-            "{project} unchanged cue must name its initial Reality '{reality}'"
+            "{name} unchanged cue must name its initial Reality '{reality}'"
         );
     }
 
@@ -2065,16 +1897,13 @@ fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
             ".landing .workspace-beam {",
             ".landing .workspace-unchanged {",
             ".landing .workspace-unchanged[hidden] {",
-            "@keyframes shift-card-highlight",
+            "@keyframes shift-glow",
             "@keyframes shift-beam",
             "@keyframes shift-identity-in",
             "@keyframes shift-chip-in",
-            "@keyframes shift-control-focus",
-            "animation: shift-card-highlight 420ms",
             "animation: shift-beam 420ms",
             "animation: shift-identity-in 400ms",
             "animation: shift-chip-in 350ms",
-            "animation: shift-control-focus 420ms",
             "animation-delay: 25ms",
             "animation-delay: 50ms",
             "--shift-color: var(--accent)",
@@ -2083,11 +1912,25 @@ fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
             "rgba(11, 13, 18, 0.26)",
         ],
     );
+    let card_glow_rule = between(&styles, ".landing .reality-workspace.is-shifting {", "}");
+    assert!(
+        card_glow_rule.contains("animation: shift-glow 420ms"),
+        "the shifted Workspace card must use the shared glow keyframes: {card_glow_rule}"
+    );
+    let option_glow_rule = between(
+        &styles,
+        ".landing .reality-workspace.is-shifting .shift-option[aria-pressed=\"true\"] {",
+        "}",
+    );
+    assert!(
+        option_glow_rule.contains("animation: shift-glow 420ms"),
+        "the selected shift control must share the glow keyframes: {option_glow_rule}"
+    );
 
     let workspace_rule = between(&styles, ".landing .reality-workspace {", "}");
     assert!(
         workspace_rule.contains("position: relative"),
-        "project cards must anchor their beam and unchanged cue: {workspace_rule}"
+        "Workspace cards must anchor their beam and unchanged cue: {workspace_rule}"
     );
     let beam_rule = between(&styles, ".landing .workspace-beam {", "}");
     assert!(
@@ -2108,11 +1951,10 @@ fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
     );
 
     for (rule, max_ms) in [
-        ("animation: shift-card-highlight 420ms", 450u32),
+        ("animation: shift-glow 420ms", 450u32),
         ("animation: shift-beam 420ms", 450),
         ("animation: shift-identity-in 400ms", 450),
         ("animation: shift-chip-in 350ms", 450),
-        ("animation: shift-control-focus 420ms", 450),
     ] {
         let ms: u32 = rule
             .split_whitespace()
@@ -2124,24 +1966,7 @@ fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
         );
     }
 
-    let reduced_start = styles
-        .rfind("@media (prefers-reduced-motion: reduce)")
-        .expect("the stylesheet must keep its reduced-motion block");
-    let reduced_block = &styles[reduced_start..];
-    for required in [
-        ".landing .reality-workspace.is-shifting",
-        ".landing .reality-workspace.is-shifting .reality-chip",
-        ".landing .reality-workspace.is-shifting .agent-chip",
-        ".landing .reality-workspace.is-shifting .workspace-beam",
-        ".landing .reality-workspace.is-shifting .shift-option[aria-pressed=\"true\"]",
-        ".landing .workspace-beam",
-        ".landing .workspace-unchanged",
-    ] {
-        assert!(
-            reduced_block.contains(required),
-            "reduced motion must disable the shift highlight for '{required}'"
-        );
-    }
+    assert_reduced_motion_disables(&styles, DEMO_SHIFT_REDUCED_MOTION_SELECTORS);
 
     assert_contains_all(
         "site/assets/landing-demo.js",
@@ -2151,7 +1976,7 @@ fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
             "matchMedia",
             "animationend",
             "animationName",
-            "shift-card-highlight",
+            "shift-glow",
             "is-shifting",
             "data-workspace-unchanged",
             "data-unchanged-reality",

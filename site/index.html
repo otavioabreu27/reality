@@ -109,10 +109,10 @@
           <h2 id="reality-shift-title">Your agent sees only this project&rsquo;s Skills and Rules.</h2>
           <p>Every Workspace has its own Reality, so shifting one project changes only what its agent knows. No Skills or Rules leak in from other projects, no Git changes are made, and other Workspaces stay untouched.</p>
         </div>
-        <div class="shift-demo" data-shift-demo data-demo-targets="agents, claude">
+        <div class="shift-demo" data-shift-demo>
           <div class="workspace-grid">
             <article class="reality-workspace" data-workspace="acme" data-reality="work" aria-labelledby="acme-web-title">
-              <span class="workspace-beam" data-shift-beam aria-hidden="true"></span>
+              <span class="workspace-beam" aria-hidden="true"></span>
               <p class="workspace-unchanged" data-workspace-unchanged hidden>
                 <span class="workspace-unchanged__label">Unchanged</span>
                 <span class="workspace-unchanged__detail">stays on <span data-unchanged-reality>work</span></span>
@@ -130,29 +130,29 @@
                   </span>
                 </p>
               </header>
-              <section class="agent-sees" data-agent-sees aria-labelledby="acme-agent-sees-title">
+              <section class="agent-sees" aria-labelledby="acme-agent-sees-title">
                 <div class="agent-sees__head">
                   <h4 class="agent-sees__title" id="acme-agent-sees-title">Agent sees</h4>
                   <ul class="target-badges" data-target-badges aria-label="Agent Targets">
-                    <li><span class="target-badge"><code>.agents</code></span></li>
-                    <li><span class="target-badge"><code>.claude</code></span></li>
+                    <li class="target-badge"><code>.agents</code></li>
+                    <li class="target-badge"><code>.claude</code></li>
                   </ul>
                 </div>
                 <ul class="agent-sees__chips" data-agent-chips>
-                  <li class="agent-chip agent-chip--skill" data-kind="skill">
+                  <li class="agent-chip agent-chip--skill">
                     <span class="agent-chip__kind">Skill</span>
                     <code class="agent-chip__name">code-review</code>
                   </li>
-                  <li class="agent-chip agent-chip--skill" data-kind="skill">
+                  <li class="agent-chip agent-chip--skill">
                     <span class="agent-chip__kind">Skill</span>
                     <code class="agent-chip__name">deploy</code>
                   </li>
-                  <li class="agent-chip agent-chip--rule" data-kind="rule">
+                  <li class="agent-chip agent-chip--rule">
                     <span class="agent-chip__kind">Rule</span>
                     <code class="agent-chip__name">release-checklist</code>
                   </li>
                 </ul>
-                <details class="projection-details" data-projection-details>
+                <details class="projection-details">
                   <summary class="projection-details__summary">Projection paths</summary>
                   <div class="workspace-projections" data-workspace-projections>
                     <div class="demo-projection" data-projection="work">
@@ -176,28 +176,28 @@
                   </div>
                 </details>
               </section>
-              <fieldset class="shift-controls" data-shift-group>
+              <fieldset class="shift-controls">
                 <legend class="shift-legend">Shift Acme Web</legend>
                 <div class="shift-options">
-                  <button class="shift-option shift-option--work" type="button" data-shift-control data-workspace="acme" data-reality="work" aria-label="Shift Acme Web to work" aria-pressed="true">
+                  <button class="shift-option shift-option--work" type="button" data-shift-control data-reality="work" aria-label="Shift Acme Web to work" aria-pressed="true">
                     <span class="shift-option__icon" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><use href="#icon-briefcase"></use></svg></span>
                     <span class="shift-option__name">work</span>
                   </button>
-                  <button class="shift-option shift-option--personal" type="button" data-shift-control data-workspace="acme" data-reality="personal" aria-label="Shift Acme Web to personal" aria-pressed="false">
+                  <button class="shift-option shift-option--personal" type="button" data-shift-control data-reality="personal" aria-label="Shift Acme Web to personal" aria-pressed="false">
                     <span class="shift-option__icon" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><use href="#icon-moon"></use></svg></span>
                     <span class="shift-option__name">personal</span>
                   </button>
                 </div>
               </fieldset>
             </article>
-            <div class="isolation-cue" data-isolation-cue role="note">
+            <div class="isolation-cue" role="note">
               <span class="isolation-cue__line" aria-hidden="true"></span>
               <span class="isolation-cue__lock" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><use href="#icon-lock"></use></svg></span>
               <p class="isolation-cue__text"><strong>Separate Workspaces</strong> <span>No shared Skills or Rules</span></p>
               <span class="isolation-cue__line" aria-hidden="true"></span>
             </div>
             <article class="reality-workspace" data-workspace="side" data-reality="personal" aria-labelledby="side-project-title">
-              <span class="workspace-beam" data-shift-beam aria-hidden="true"></span>
+              <span class="workspace-beam" aria-hidden="true"></span>
               <p class="workspace-unchanged" data-workspace-unchanged hidden>
                 <span class="workspace-unchanged__label">Unchanged</span>
                 <span class="workspace-unchanged__detail">stays on <span data-unchanged-reality>personal</span></span>
@@ -215,25 +215,25 @@
                   </span>
                 </p>
               </header>
-              <section class="agent-sees" data-agent-sees aria-labelledby="side-agent-sees-title">
+              <section class="agent-sees" aria-labelledby="side-agent-sees-title">
                 <div class="agent-sees__head">
                   <h4 class="agent-sees__title" id="side-agent-sees-title">Agent sees</h4>
                   <ul class="target-badges" data-target-badges aria-label="Agent Targets">
-                    <li><span class="target-badge"><code>.agents</code></span></li>
-                    <li><span class="target-badge"><code>.claude</code></span></li>
+                    <li class="target-badge"><code>.agents</code></li>
+                    <li class="target-badge"><code>.claude</code></li>
                   </ul>
                 </div>
                 <ul class="agent-sees__chips" data-agent-chips>
-                  <li class="agent-chip agent-chip--skill" data-kind="skill">
+                  <li class="agent-chip agent-chip--skill">
                     <span class="agent-chip__kind">Skill</span>
                     <code class="agent-chip__name">frontend-design</code>
                   </li>
-                  <li class="agent-chip agent-chip--rule" data-kind="rule">
+                  <li class="agent-chip agent-chip--rule">
                     <span class="agent-chip__kind">Rule</span>
                     <code class="agent-chip__name">writing-voice</code>
                   </li>
                 </ul>
-                <details class="projection-details" data-projection-details>
+                <details class="projection-details">
                   <summary class="projection-details__summary">Projection paths</summary>
                   <div class="workspace-projections" data-workspace-projections>
                     <div class="demo-projection" data-projection="personal">
@@ -255,14 +255,14 @@
                   </div>
                 </details>
               </section>
-              <fieldset class="shift-controls" data-shift-group>
+              <fieldset class="shift-controls">
                 <legend class="shift-legend">Shift Side Project</legend>
                 <div class="shift-options">
-                  <button class="shift-option shift-option--work" type="button" data-shift-control data-workspace="side" data-reality="work" aria-label="Shift Side Project to work" aria-pressed="false">
+                  <button class="shift-option shift-option--work" type="button" data-shift-control data-reality="work" aria-label="Shift Side Project to work" aria-pressed="false">
                     <span class="shift-option__icon" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><use href="#icon-briefcase"></use></svg></span>
                     <span class="shift-option__name">work</span>
                   </button>
-                  <button class="shift-option shift-option--personal" type="button" data-shift-control data-workspace="side" data-reality="personal" aria-label="Shift Side Project to personal" aria-pressed="true">
+                  <button class="shift-option shift-option--personal" type="button" data-shift-control data-reality="personal" aria-label="Shift Side Project to personal" aria-pressed="true">
                     <span class="shift-option__icon" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><use href="#icon-moon"></use></svg></span>
                     <span class="shift-option__name">personal</span>
                   </button>
@@ -285,7 +285,7 @@
             </li>
           </ul>
           <div class="demo-console">
-            <div class="demo-terminal" data-demo-terminal role="region" aria-label="Reality Shift demo terminal">
+            <div class="demo-terminal" role="region" aria-label="Reality Shift demo terminal">
               <div class="terminal-top demo-terminal__top">
                 <span class="terminal-label">Reality Shift log</span>
               </div>
