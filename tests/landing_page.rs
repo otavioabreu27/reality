@@ -1831,6 +1831,14 @@ fn demo_script_rebuilds_agent_data_from_shared_source_on_clicks() {
             "\"Rule\"",
             "stays ",
             "(unchanged)",
+            "prefers-reduced-motion: reduce",
+            "animationend",
+            "animationName",
+            "shift-card-highlight",
+            "is-shifting",
+            "data-workspace-unchanged",
+            "data-unchanged-reality",
+            "offsetWidth",
         ],
     );
     assert!(
@@ -1998,10 +2006,170 @@ fn demo_styles_are_responsive_branded_and_reduced_motion_aware() {
         ".landing .reality-workspace",
         ".landing .agent-chip",
         ".landing .demo-projection",
+        ".landing .reality-workspace.is-shifting",
+        ".landing .workspace-beam",
+        ".landing .workspace-unchanged",
     ] {
         assert!(
             reduced_block.contains(required),
             "the reduced-motion block must disable demo motion for '{required}'"
         );
     }
+}
+
+#[test]
+fn shift_motion_isolates_the_shifted_project_and_marks_the_untouched_one() {
+    let landing = read_site("index.html");
+    let demo = demo_slice(&landing);
+    let styles = read_site("assets/styles.css");
+    let js = read_site(LANDING_DEMO_SCRIPT);
+    let (acme, side) = demo_projects(demo);
+
+    for (project, slice, reality) in [
+        ("Acme Web", acme, "work"),
+        ("Side Project", side, "personal"),
+    ] {
+        assert!(
+            slice.contains("class=\"workspace-beam\" data-shift-beam aria-hidden=\"true\""),
+            "{project} must include a decorative beam hook for the shift highlight"
+        );
+        assert!(
+            slice.contains("class=\"workspace-unchanged\" data-workspace-unchanged hidden"),
+            "{project} must ship a hidden discrete Unchanged cue that JS can reveal"
+        );
+        assert!(
+            slice.contains("<span class=\"workspace-unchanged__label\">Unchanged</span>")
+                && slice.contains(
+                    "<span class=\"workspace-unchanged__detail\">stays on <span data-unchanged-reality>"
+                )
+                && slice.contains("</span></span>"),
+            "{project} unchanged cue must be readable without relying on color"
+        );
+        assert!(
+            slice.contains(&format!("data-unchanged-reality>{reality}</span></span>")),
+            "{project} unchanged cue must name its initial Reality '{reality}'"
+        );
+    }
+
+    assert_contains_all(
+        "site/assets/styles.css",
+        &styles,
+        &[
+            ".landing .reality-workspace.is-shifting {",
+            ".landing .reality-workspace.is-shifting .reality-chip {",
+            ".landing .reality-workspace.is-shifting .agent-chip {",
+            ".landing .reality-workspace.is-shifting .agent-chip:nth-child(2)",
+            ".landing .reality-workspace.is-shifting .agent-chip:nth-child(3)",
+            ".landing .reality-workspace.is-shifting .workspace-beam {",
+            ".landing .reality-workspace.is-shifting .shift-option[aria-pressed=\"true\"] {",
+            ".landing .workspace-beam {",
+            ".landing .workspace-unchanged {",
+            ".landing .workspace-unchanged[hidden] {",
+            "@keyframes shift-card-highlight",
+            "@keyframes shift-beam",
+            "@keyframes shift-identity-in",
+            "@keyframes shift-chip-in",
+            "@keyframes shift-control-focus",
+            "animation: shift-card-highlight 420ms",
+            "animation: shift-beam 420ms",
+            "animation: shift-identity-in 400ms",
+            "animation: shift-chip-in 350ms",
+            "animation: shift-control-focus 420ms",
+            "animation-delay: 25ms",
+            "animation-delay: 50ms",
+            "--shift-color: var(--accent)",
+            "--shift-color: var(--ink)",
+            "rgba(26, 70, 255, 0.3)",
+            "rgba(11, 13, 18, 0.26)",
+        ],
+    );
+
+    let workspace_rule = between(&styles, ".landing .reality-workspace {", "}");
+    assert!(
+        workspace_rule.contains("position: relative"),
+        "project cards must anchor their beam and unchanged cue: {workspace_rule}"
+    );
+    let beam_rule = between(&styles, ".landing .workspace-beam {", "}");
+    assert!(
+        beam_rule.contains("position: absolute")
+            && beam_rule.contains("pointer-events: none")
+            && beam_rule.contains("opacity: 0"),
+        "the beam must be decorative, anchored, and hidden until a shift: {beam_rule}"
+    );
+    let unchanged_rule = between(&styles, ".landing .workspace-unchanged {", "}");
+    assert!(
+        unchanged_rule.contains("position: absolute") && unchanged_rule.contains("background:"),
+        "the unchanged cue must be anchored without shifting the untouched card layout: {unchanged_rule}"
+    );
+    let chips_rule = between(&styles, ".landing .agent-sees__chips {", "}");
+    assert!(
+        chips_rule.contains("min-height:"),
+        "the Agent sees chip area must reserve a stable height so the untouched card does not reflow: {chips_rule}"
+    );
+
+    for (rule, max_ms) in [
+        ("animation: shift-card-highlight 420ms", 450u32),
+        ("animation: shift-beam 420ms", 450),
+        ("animation: shift-identity-in 400ms", 450),
+        ("animation: shift-chip-in 350ms", 450),
+        ("animation: shift-control-focus 420ms", 450),
+    ] {
+        let ms: u32 = rule
+            .split_whitespace()
+            .find_map(|part| part.strip_suffix("ms").and_then(|value| value.parse().ok()))
+            .expect("duration in ms");
+        assert!(
+            (350..=max_ms).contains(&ms),
+            "shift motion duration must stay within 350-450ms: {rule}"
+        );
+    }
+
+    let reduced_start = styles
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("the stylesheet must keep its reduced-motion block");
+    let reduced_block = &styles[reduced_start..];
+    for required in [
+        ".landing .reality-workspace.is-shifting",
+        ".landing .reality-workspace.is-shifting .reality-chip",
+        ".landing .reality-workspace.is-shifting .agent-chip",
+        ".landing .reality-workspace.is-shifting .workspace-beam",
+        ".landing .reality-workspace.is-shifting .shift-option[aria-pressed=\"true\"]",
+        ".landing .workspace-beam",
+        ".landing .workspace-unchanged",
+    ] {
+        assert!(
+            reduced_block.contains(required),
+            "reduced motion must disable the shift highlight for '{required}'"
+        );
+    }
+
+    assert_contains_all(
+        "site/assets/landing-demo.js",
+        &js,
+        &[
+            "prefers-reduced-motion: reduce",
+            "matchMedia",
+            "animationend",
+            "animationName",
+            "shift-card-highlight",
+            "is-shifting",
+            "data-workspace-unchanged",
+            "data-unchanged-reality",
+            "offsetWidth",
+            "hidden = false",
+            "hidden = true",
+        ],
+    );
+    assert!(
+        !js.contains("setTimeout")
+            && !js.contains("setInterval")
+            && !js.contains("requestAnimationFrame"),
+        "the demo shift motion must be event-driven without timers or frame loops"
+    );
+    assert!(
+        !js.to_lowercase().contains("scroll")
+            && !js.to_lowercase().contains("wheel")
+            && !js.to_lowercase().contains("preventdefault"),
+        "the demo must not hijack scrolling or intercept wheel/touch defaults"
+    );
 }

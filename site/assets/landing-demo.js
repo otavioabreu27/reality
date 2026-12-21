@@ -23,12 +23,24 @@
     acme: { name: "Acme Web", initialReality: "work" },
     side: { name: "Side Project", initialReality: "personal" },
   };
+  const reduceQuery =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : { matches: false };
+
+  const onMediaChange = (query, handler) => {
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", handler);
+    } else if (typeof query.addListener === "function") {
+      query.addListener(handler);
+    }
+  };
 
   // Reality Shift demo: progressive enhancement for the two concrete project
   // mockups. The markup ships each project's initial Reality, Agent sees chips,
   // Projection details, and terminal entries so the section stays readable
-  // without JavaScript. Every update is driven by an explicit click; there are
-  // no timers or automatic rotations.
+  // without JavaScript. Every update is driven by an explicit click or key
+  // activation; there are no timers or automatic rotations.
   const initShiftDemo = () => {
     const demo = doc.querySelector("[data-shift-demo]");
     if (!demo) return;
@@ -138,6 +150,8 @@
           control.getAttribute("data-reality") === reality ? "true" : "false"
         );
       });
+      const cueReality = workspace.querySelector("[data-unchanged-reality]");
+      if (cueReality) cueReality.textContent = data.name;
       state[id] = reality;
     };
 
@@ -168,9 +182,31 @@
       }
     };
 
+    const clearShiftMotion = () => {
+      Object.keys(workspaces).forEach((key) => {
+        workspaces[key].classList.remove("is-shifting");
+      });
+    };
+
     const shiftWorkspace = (id, reality) => {
-      applyWorkspaceState(id, reality);
+      const workspace = workspaces[id];
       const other = Object.keys(workspaces).find((key) => key !== id);
+      clearShiftMotion();
+      applyWorkspaceState(id, reality);
+
+      const otherCue = workspaces[other].querySelector(
+        "[data-workspace-unchanged]"
+      );
+      if (otherCue) {
+        const otherReality = otherCue.querySelector(
+          "[data-unchanged-reality]"
+        );
+        if (otherReality) otherReality.textContent = state[other];
+        otherCue.hidden = false;
+      }
+      const targetCue = workspace.querySelector("[data-workspace-unchanged]");
+      if (targetCue) targetCue.hidden = true;
+
       appendTerminalEntry(id, reality);
       status.textContent =
         WORKSPACES[id].name +
@@ -181,7 +217,27 @@
         " stays " +
         state[other] +
         " (unchanged).";
+
+      if (!reduceQuery.matches) {
+        // Force a style flush so repeated shifts restart the CSS animations.
+        void workspace.offsetWidth;
+        workspace.classList.add("is-shifting");
+      }
     };
+
+    Object.keys(workspaces).forEach((id) => {
+      const workspace = workspaces[id];
+      workspace.addEventListener("animationend", (event) => {
+        if (event.target !== workspace) return;
+        if (event.animationName !== "shift-card-highlight") return;
+        workspace.classList.remove("is-shifting");
+      });
+    });
+
+    onMediaChange(reduceQuery, () => {
+      if (!reduceQuery.matches) return;
+      clearShiftMotion();
+    });
 
     demo.addEventListener("click", (event) => {
       const control = event.target.closest("[data-shift-control]");
