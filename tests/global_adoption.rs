@@ -1,42 +1,9 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use common::TestEnv;
+use common::{is_symlink, populate_synced_bucket, write_rule, write_skill, TestEnv};
 use predicates::prelude::*;
-
-fn write_skill(dir: &Path, name: &str, desc: &str, body: &str) -> PathBuf {
-    fs::create_dir_all(dir).expect("create skill dir");
-    let content = format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n");
-    fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-    dir.to_path_buf()
-}
-
-fn write_rule(path: &Path, content: &str) -> PathBuf {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create rule parent dir");
-    }
-    fs::write(path, content).expect("write rule file");
-    path.to_path_buf()
-}
-
-fn populate_synced_bucket(home: &Path) -> PathBuf {
-    let bucket_file = home.join(".claude/skills/synced/org-bucket/SKILL.md");
-    fs::create_dir_all(bucket_file.parent().unwrap()).expect("create synced bucket dir");
-    fs::write(
-        &bucket_file,
-        "---\nname: synced-skill\ndescription: Cloud synced\n---\n\nKeep me.\n",
-    )
-    .expect("write synced file");
-    bucket_file
-}
-
-fn is_symlink(path: &Path) -> bool {
-    path.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-}
 
 #[test]
 fn init_snapshots_pre_reality_global_adopts_into_reality_empties_globals_and_preserves_synced() {
@@ -210,7 +177,7 @@ fn adopt_sweeps_new_unmanaged_global_artifacts_reconciles_workspace_and_preserve
 }
 
 #[test]
-fn global_use_projects_with_leakage_warning_updates_prompt_and_global_off_cleans_up() {
+fn shift_global_projects_with_leakage_warning_updates_prompt_and_off_global_cleans_up() {
     let env = TestEnv::new();
     let outside = env.create_plain_workspace("outside");
     let synced_file = populate_synced_bucket(&env.home);
@@ -231,28 +198,31 @@ fn global_use_projects_with_leakage_warning_updates_prompt_and_global_off_cleans
         .assert()
         .success();
 
-    // Explicitly project `shared` globally.
+    // Explicitly shift the Global Scope to `shared`.
     env.rlt()
-        .args(["global", "use", "shared"])
+        .args(["shift", "shared", "--global"])
         .assert()
         .success()
         .stderr(
             predicate::str::contains("warning")
+                .and(predicate::str::contains("Global Scope is active"))
                 .and(predicate::str::contains("union"))
-                .and(predicate::str::contains("every workspace")),
+                .and(predicate::str::contains("every Workspace"))
+                .and(predicate::str::contains("Current Reality"))
+                .and(predicate::str::contains("rlt off --global")),
         );
 
     // JSON output exposes the renamed `reality` field and no legacy `env` field.
-    let global_use_json = env
+    let shift_global_json = env
         .rlt()
-        .args(["global", "use", "shared", "--json"])
+        .args(["shift", "shared", "--global", "--json"])
         .assert()
         .success();
-    let global_use_payload: serde_json::Value =
-        serde_json::from_slice(&global_use_json.get_output().stdout)
-            .expect("valid global use json");
-    assert_eq!(global_use_payload["reality"], "shared");
-    assert!(global_use_payload.get("env").is_none());
+    let shift_global_payload: serde_json::Value =
+        serde_json::from_slice(&shift_global_json.get_output().stdout)
+            .expect("valid shift --global json");
+    assert_eq!(shift_global_payload["reality"], "shared");
+    assert!(shift_global_payload.get("env").is_none());
 
     // Symlinks are projected into both global Agent Target folders.
     assert!(is_symlink(&env.home.join(".agents/skills/git-flow")));
@@ -268,24 +238,25 @@ fn global_use_projects_with_leakage_warning_updates_prompt_and_global_off_cleans
         .success()
         .stdout(predicate::str::contains("global:shared"));
 
-    // `rlt global off` removes managed global links and returns to empty isolation.
-    let global_off_json = env
+    // `rlt off --global` removes managed global links and returns to empty isolation.
+    let off_global_json = env
         .rlt()
-        .args(["global", "off", "--json"])
+        .args(["off", "--global", "--json"])
         .assert()
         .success();
-    let raw_off = String::from_utf8(global_off_json.get_output().stdout.clone())
-        .expect("utf8 global off json");
-    let global_off_payload: serde_json::Value =
-        serde_json::from_str(&raw_off).expect("valid global off json");
-    assert_eq!(global_off_payload["previous_reality"], "shared");
+    let raw_off =
+        String::from_utf8(off_global_json.get_output().stdout.clone()).expect("utf8 off json");
+    let off_global_payload: serde_json::Value =
+        serde_json::from_str(&raw_off).expect("valid off --global json");
+    assert_eq!(off_global_payload["scope"], "global_scope");
+    assert_eq!(off_global_payload["previous_reality"], "shared");
     assert!(
-        global_off_payload.get("deactivated").is_none(),
-        "global off JSON must not leak the avoided term: {raw_off}"
+        off_global_payload.get("deactivated").is_none(),
+        "off --global JSON must not leak the avoided term: {raw_off}"
     );
     assert!(
         !raw_off.to_lowercase().contains("deactivat"),
-        "global off JSON must not contain avoided 'deactivate' wording: {raw_off}"
+        "off --global JSON must not contain avoided 'deactivate' wording: {raw_off}"
     );
     assert!(!env.home.join(".agents/skills/git-flow").exists());
     assert!(!env.home.join(".claude/skills/git-flow").exists());
@@ -334,7 +305,10 @@ fn global_restore_unprojects_managed_links_and_restores_exact_real_files() {
     assert!(!env.home.join(".claude/rules/Team Style.md").exists());
 
     // 2. Project the Reality globally with managed symlinks.
-    env.rlt().args(["global", "use", "work"]).assert().success();
+    env.rlt()
+        .args(["shift", "work", "--global"])
+        .assert()
+        .success();
     assert!(is_symlink(&env.home.join(".agents/skills/alpha")));
     assert!(is_symlink(
         &env.home.join(".claude/rules/rlt-team-style.md")

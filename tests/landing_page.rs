@@ -4,9 +4,11 @@ use std::fs;
 use std::path::Path;
 
 use common::{
-    assert_forbidden_terms_absent, job_block, job_permissions, read_at_root, read_site, site_dir,
-    top_level_permissions, trigger_block, CANONICAL_INSTALL_COMMAND, LEGACY_OR_UNSUPPORTED_TERMS,
-    PAGES_WORKFLOW, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
+    assert_forbidden_terms_absent, assert_in_order, job_block, job_permissions, read_at_root,
+    read_site, site_dir, top_level_permissions, trigger_block, CANONICAL_INSTALL_COMMAND,
+    GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND,
+    LEGACY_OR_UNSUPPORTED_TERMS, PAGES_WORKFLOW, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
+    REMOVED_GLOBAL_COMMANDS,
 };
 
 fn assert_local_asset_exists(base_dir: &Path, page: &str, reference: &str) {
@@ -104,6 +106,7 @@ fn landing_page_uses_reality_vocabulary_and_real_commands() {
         "{env}",
         "env.toml",
     ]);
+    forbidden.extend(REMOVED_GLOBAL_COMMANDS);
     assert_forbidden_terms_absent("site/index.html", &html, &forbidden);
 
     for required in [
@@ -114,9 +117,17 @@ fn landing_page_uses_reality_vocabulary_and_real_commands() {
         "Rule",
         "Projection",
         "Adoption",
+        "Current Reality",
+        "Global Scope",
         QUICKSTART_COMMANDS[0],
         QUICKSTART_COMMANDS[1],
         QUICKSTART_COMMANDS[2],
+        "rlt shift work --global",
+        GLOBAL_SCOPE_STATUS_COMMAND,
+        GLOBAL_SCOPE_OFF_COMMAND,
+        GLOBAL_SCOPE_RESTORE_COMMAND,
+        "--reality",
+        "--global",
         "MIT OR Apache-2.0",
         "LICENSE-MIT",
         "LICENSE-APACHE",
@@ -127,6 +138,15 @@ fn landing_page_uses_reality_vocabulary_and_real_commands() {
             "site/index.html must contain '{required}'"
         );
     }
+    assert_in_order(
+        "site/index.html",
+        &html,
+        &[
+            QUICKSTART_COMMANDS[0],
+            QUICKSTART_COMMANDS[1],
+            QUICKSTART_COMMANDS[2],
+        ],
+    );
 }
 
 #[test]
@@ -293,7 +313,12 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
     let html = read_site("getting-started/index.html");
     let mut forbidden: Vec<&str> = LEGACY_OR_UNSUPPORTED_TERMS.to_vec();
     forbidden.extend(["rlt use", "--env", "{env}", "env.toml"]);
+    forbidden.extend(REMOVED_GLOBAL_COMMANDS);
     assert_forbidden_terms_absent("site/getting-started/index.html", &html, &forbidden);
+    assert!(
+        !html.contains("--reality work"),
+        "the getting-started guide should omit --reality from normal examples once shifted"
+    );
 
     for required in [
         "Reality",
@@ -305,21 +330,34 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "Rule",
         "Projection",
         "Binding",
+        "Current Reality",
+        "Global Scope",
         "rlt --version",
         "rlt create work",
-        "rlt install ./skills/my-skill --reality work",
-        "rlt install anthropics/skills@frontend-design --reality work",
-        "rlt install mattpocock/skills@code-review --reality work",
-        "rlt install owner/repo@skill-one,skill-two#v1.2.0 --reality work",
-        "rlt packages --reality work",
         "rlt shift work",
         "rlt status",
         "rlt off",
-        "rlt update --reality work",
-        "rlt uninstall my-skill --reality work",
-        "rlt install --editable ./skills/my-skill --reality work",
-        "SKILL.md",
+        "rlt install ./skills/my-skill",
+        "rlt install anthropics/skills@frontend-design",
+        "rlt install mattpocock/skills@code-review",
+        "rlt install owner/repo@skill-one,skill-two#v1.2.0",
+        "rlt packages",
+        "rlt update",
+        "rlt update my-skill",
+        "rlt uninstall my-skill",
+        "rlt install --editable ./skills/my-skill",
         "rlt rule add",
+        "rlt rule list",
+        "rlt packages --reality personal",
+        "--reality",
+        "rlt shift work --global",
+        "rlt packages --global",
+        "codex-override",
+        "Workspace-only",
+        GLOBAL_SCOPE_STATUS_COMMAND,
+        GLOBAL_SCOPE_OFF_COMMAND,
+        GLOBAL_SCOPE_RESTORE_COMMAND,
+        "SKILL.md",
         "brew install otavioabreu27/tap/rlt",
     ] {
         assert!(
@@ -327,16 +365,27 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
             "site/getting-started/index.html must contain '{required}'"
         );
     }
+    assert_in_order(
+        "site/getting-started/index.html",
+        &html,
+        &[
+            "rlt create work",
+            "rlt shift work",
+            "rlt install ./skills/my-skill",
+        ],
+    );
 
-    for anchor in [
+    let anchors = [
         "install",
         "create-reality",
-        "install-skills",
         "shift",
+        "install-skills",
         "update-remove",
         "editable",
+        "global-scope",
         "next-steps",
-    ] {
+    ];
+    for anchor in anchors {
         assert!(
             html.contains(&format!("href=\"#{anchor}\"")),
             "the guide TOC should link to '#{anchor}'"
@@ -346,6 +395,24 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
             "the guide should define section id '{anchor}'"
         );
     }
+    let toc_order: Vec<String> = anchors
+        .iter()
+        .map(|anchor| format!("href=\"#{anchor}\""))
+        .collect();
+    assert_in_order(
+        "site/getting-started/index.html",
+        &html,
+        &toc_order.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let section_order: Vec<String> = anchors
+        .iter()
+        .map(|anchor| format!("id=\"{anchor}\""))
+        .collect();
+    assert_in_order(
+        "site/getting-started/index.html",
+        &html,
+        &section_order.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
 }
 
 #[test]

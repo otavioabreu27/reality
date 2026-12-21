@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Getting started — Reality (rlt)</title>
-  <meta name="description" content="A step-by-step guide to managing a project's Skills with Reality (rlt): install rlt, create a Reality, install Skills, shift your Workspace, and update, remove, or author Skills.">
+  <meta name="description" content="A step-by-step guide to managing a project's Skills with Reality (rlt): install rlt, create a Reality, shift your Workspace into it, install Skills into the Current Reality, update, remove, or author Skills, and opt into the Global Scope.">
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="../assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
@@ -50,7 +50,7 @@
     <div class="container docs-hero">
       <p class="eyebrow">Getting started</p>
       <h1 id="guide-title">Manage your project&rsquo;s Skills.</h1>
-      <p class="lede">Reality gives every project its own isolated set of <strong>Skills</strong> and optional <strong>Rules</strong>. In this guide you will create a <strong>Reality</strong>, install Skills into it, shift your <strong>Workspace</strong> into that Reality, and keep its Skills up to date.</p>
+      <p class="lede">Reality gives every project its own isolated set of <strong>Skills</strong> and optional <strong>Rules</strong>. In this guide you will create a <strong>Reality</strong>, shift your <strong>Workspace</strong> into it, install Skills into its <strong>Current Reality</strong>, keep them up to date, and opt into the <strong>Global Scope</strong> when you need machine-wide Skills and Rules.</p>
     </div>
 
     <div class="container docs-layout">
@@ -60,10 +60,11 @@
           <ol>
             <li><a href="#install">Install rlt</a></li>
             <li><a href="#create-reality">Create a Reality</a></li>
-            <li><a href="#install-skills">Install Skills</a></li>
             <li><a href="#shift">Shift and inspect</a></li>
+            <li><a href="#install-skills">Install Skills</a></li>
             <li><a href="#update-remove">Update and remove</a></li>
             <li><a href="#editable">Editable Skills</a></li>
+            <li><a href="#global-scope">Global Scope</a></li>
             <li><a href="#next-steps">Next steps</a></li>
           </ol>
         </nav>
@@ -163,113 +164,11 @@
 <span class="prompt" aria-hidden="true">$</span> rlt create work</code></pre>
           </figure>
 
-          <p><code>rlt list</code> shows every managed Reality with its Skill, Rule, and bound Workspace counts. Creating a Reality does not modify the project directory; the next steps install Skills into <code>work</code> and then project them into the Workspace.</p>
-        </section>
-
-        <section class="docs-section" id="install-skills" aria-labelledby="install-skills-title">
-          <p class="docs-kicker">03</p>
-          <h2 id="install-skills-title">Install Skills</h2>
-          <p>Reality installs Skills into a Reality, not directly into your project folder. The <code>--reality work</code> flag targets the Reality you just created; once a Workspace is bound to a Reality, you can omit <code>--reality</code> and commands target the active Reality.</p>
-
-          <h3>From a local directory</h3>
-          <p>A local Skill is a directory containing a <code>SKILL.md</code> file with required <code>name</code> and <code>description</code> frontmatter:</p>
-
-          <figure class="code-card">
-            <div class="code-card__bar">
-              <span class="code-card__label">skills/my-skill/SKILL.md</span>
-            </div>
-            <pre class="code-card__pre"><code>---
-name: my-skill
-description: Example Skill for the getting-started guide
----
-# My Skill
-
-Instructions the agent should follow.</code></pre>
-          </figure>
-
-          <p>Install the folder into <code>work</code>:</p>
-          <figure class="code-card">
-            <div class="code-card__bar">
-              <span class="code-card__label">Terminal — install a local Skill</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-install-local" data-copy-text="rlt install ./skills/my-skill --reality work" aria-label="Copy local Skill install command">
-                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
-                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
-                <span class="copy-button-label">Copy</span>
-              </button>
-            </div>
-            <pre class="code-card__pre"><code id="cmd-install-local"><span class="prompt" aria-hidden="true">$</span> rlt install ./skills/my-skill --reality work</code></pre>
-          </figure>
-
-          <p>Reality stores a copy of the Skill in the shared <strong>Skill Store</strong> and records it in <code>work</code>. Editing the source folder later does not change this stored copy; use an <strong>Editable Skill</strong> when you are iterating on a Skill.</p>
-
-          <h3>From Git or GitHub</h3>
-          <p>Install a Skill directly from a repository. For example, Anthropic&rsquo;s public <a href="https://github.com/anthropics/skills">Skills repository</a> includes the <code>frontend-design</code> Skill:</p>
-
-          <figure class="code-card">
-            <div class="code-card__bar">
-              <span class="code-card__label">Terminal — install Anthropic&rsquo;s frontend-design</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-install-git" data-copy-text="rlt install anthropics/skills@frontend-design --reality work" aria-label="Copy Anthropic frontend-design install command">
-                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
-                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
-                <span class="copy-button-label">Copy</span>
-              </button>
-            </div>
-            <pre class="code-card__pre"><code id="cmd-install-git"><span class="prompt" aria-hidden="true">$</span> rlt install anthropics/skills@frontend-design --reality work</code></pre>
-          </figure>
-
-          <p>Matt Pocock&rsquo;s <a href="https://github.com/mattpocock/skills">Skills repository</a> works the same way — for example, its <code>code-review</code> Skill:</p>
-
-          <figure class="code-card">
-            <div class="code-card__bar">
-              <span class="code-card__label">Terminal — install Matt Pocock&rsquo;s code-review</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-install-matt" data-copy-text="rlt install mattpocock/skills@code-review --reality work" aria-label="Copy Matt Pocock code-review install command">
-                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
-                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
-                <span class="copy-button-label">Copy</span>
-              </button>
-            </div>
-            <pre class="code-card__pre"><code id="cmd-install-matt"><span class="prompt" aria-hidden="true">$</span> rlt install mattpocock/skills@code-review --reality work</code></pre>
-          </figure>
-
-          <p>Both repositories contain multiple Skills, so <code>@&lt;skill&gt;</code> chooses which one to install. The general form is <code>owner/repo[@skill1,skill2][#ref]</code>: omit <code>@skill</code> for a single-Skill repository, choose several with a comma-separated list, install all with <code>--all</code>, and add <code>#</code> to pin a tag, branch, or commit. In an interactive terminal, omitting <code>@skill</code> when several Skills are found opens a selector.</p>
-
-          <figure class="code-card">
-            <div class="code-card__bar">
-              <span class="code-card__label">Terminal — select and pin Skills</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-install-multi" data-copy-text="rlt install owner/repo@skill-one,skill-two#v1.2.0 --reality work" aria-label="Copy multi-Skill install command">
-                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
-                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
-                <span class="copy-button-label">Copy</span>
-              </button>
-            </div>
-            <pre class="code-card__pre"><code id="cmd-install-multi"><span class="prompt" aria-hidden="true">$</span> rlt install owner/repo@skill-one,skill-two#v1.2.0 --reality work</code></pre>
-          </figure>
-
-          <h3>Check installed Skills</h3>
-          <p>List the Skills in <code>work</code>:</p>
-          <figure class="code-card">
-            <div class="code-card__bar">
-              <span class="code-card__label">Terminal</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-packages" data-copy-text="rlt packages --reality work" aria-label="Copy packages command">
-                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
-                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
-                <span class="copy-button-label">Copy</span>
-              </button>
-            </div>
-            <pre class="code-card__pre"><code id="cmd-packages"><span class="prompt" aria-hidden="true">$</span> rlt packages --reality work</code></pre>
-          </figure>
-
-          <figure class="output-card">
-            <p class="output-card__label">Example output</p>
-            <pre><code>my-skill        [store]             Example Skill for the getting-started guide
-frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual design when building new UI</code></pre>
-          </figure>
-
-          <p>The source tag is <code>[store]</code> for a cached copy, <code>[git@&lt;commit&gt;]</code> for a Git-backed Skill, and <code>[editable]</code> for an Editable Skill.</p>
+          <p><code>rlt list</code> shows every managed Reality with its Skill, Rule, and bound Workspace counts. Creating a Reality does not modify the project directory and does not set the Workspace&rsquo;s <strong>Current Reality</strong>; the next step shifts the Workspace into <code>work</code>.</p>
         </section>
 
         <section class="docs-section" id="shift" aria-labelledby="shift-title">
-          <p class="docs-kicker">04</p>
+          <p class="docs-kicker">03</p>
           <h2 id="shift-title">Shift and inspect</h2>
           <p>A <strong>Reality Shift</strong> binds the current Workspace to a Reality and projects that Reality&rsquo;s Skills and Rules into the project. Run it from your project directory:</p>
 
@@ -285,6 +184,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             <pre class="code-card__pre"><code id="cmd-shift"><span class="prompt" aria-hidden="true">$</span> rlt shift work</code></pre>
           </figure>
 
+          <p>After the shift, <code>work</code> is the Workspace&rsquo;s <strong>Current Reality</strong>. Content commands run in this Workspace or any subdirectory target <code>work</code> automatically, so you do not need to pass <code>--reality</code>.</p>
           <p>By default, Reality projects into <code>.agents</code>-compatible agents and Claude Code:</p>
           <ul>
             <li><code>.agents/skills/&lt;skill&gt;</code> and <code>.claude/skills/&lt;skill&gt;</code> symlinks for every installed Skill.</li>
@@ -292,8 +192,8 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
           </ul>
           <p>Projected paths are local symlinks hidden from Git through <code>.git/info/exclude</code>, so <code>git status</code> stays clean and repository-tracked files remain untouched. Other Workspaces open at the same time keep their own active Realities. Pass <code>--target</code> to override Agent Targets for this Workspace; possible values are <code>agents</code>, <code>claude</code>, and the opt-in <code>codex-override</code>.</p>
 
-          <h3>Inspect the active Reality</h3>
-          <p>Run <code>rlt status</code> to see the active Reality, Agent Targets, and projected paths:</p>
+          <h3>Inspect the Current Reality</h3>
+          <p>Run <code>rlt status</code> to see the Current Reality, Agent Targets, and projected paths:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal</span>
@@ -318,6 +218,21 @@ Projected:
 
           <p><code>rlt status --json</code> returns the same information as structured data for scripts.</p>
 
+          <h3>Override the Current Reality</h3>
+          <p>To target a Reality other than the Workspace&rsquo;s Current Reality without shifting, pass <code>--reality &lt;name&gt;</code> to a content command. For example, this lists the Skills in <code>personal</code> without changing the Workspace:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — explicit Reality override</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-reality-override" data-copy-text="rlt packages --reality personal" aria-label="Copy Reality override command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-reality-override"><span class="prompt" aria-hidden="true">$</span> rlt packages --reality personal</code></pre>
+          </figure>
+          <p><code>--reality</code> is an optional explicit override for content commands; it conflicts with <code>--global</code>, so each command targets exactly one scope or Reality.</p>
+
           <h3>Shift between Realities</h3>
           <p>For a different context, create and populate another Reality (for example <code>personal</code>), then run <code>rlt shift personal</code> from this Workspace. Reality removes the previous Projection and projects only the Skills and Rules of <code>personal</code>. Shift back with <code>rlt shift work</code>.</p>
           <p>To detach the Workspace completely, run:</p>
@@ -335,6 +250,110 @@ Projected:
           <p><code>rlt off</code> removes the active Binding and all managed projected paths and Git exclusion entries; the project returns to having no Skills or Rules projected by Reality.</p>
         </section>
 
+        <section class="docs-section" id="install-skills" aria-labelledby="install-skills-title">
+          <p class="docs-kicker">04</p>
+          <h2 id="install-skills-title">Install Skills</h2>
+          <p>Reality installs Skills into a Reality, not directly into your project folder. Because the Workspace is shifted to <code>work</code>, content commands target its <strong>Current Reality</strong> automatically; omit <code>--reality</code> in normal commands. Each mutation also refreshes the Workspace Projection.</p>
+
+          <h3>From a local directory</h3>
+          <p>A local Skill is a directory containing a <code>SKILL.md</code> file with required <code>name</code> and <code>description</code> frontmatter:</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">skills/my-skill/SKILL.md</span>
+            </div>
+            <pre class="code-card__pre"><code>---
+name: my-skill
+description: Example Skill for the getting-started guide
+---
+# My Skill
+
+Instructions the agent should follow.</code></pre>
+          </figure>
+
+          <p>Install the folder into the Current Reality (<code>work</code>):</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — install a local Skill</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-local" data-copy-text="rlt install ./skills/my-skill" aria-label="Copy local Skill install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-install-local"><span class="prompt" aria-hidden="true">$</span> rlt install ./skills/my-skill</code></pre>
+          </figure>
+
+          <p>Reality stores a copy of the Skill in the shared <strong>Skill Store</strong> and records it in <code>work</code>. Editing the source folder later does not change this stored copy; use an <strong>Editable Skill</strong> when you are iterating on a Skill.</p>
+
+          <h3>From Git or GitHub</h3>
+          <p>Install a Skill directly from a repository. For example, Anthropic&rsquo;s public <a href="https://github.com/anthropics/skills">Skills repository</a> includes the <code>frontend-design</code> Skill:</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — install Anthropic&rsquo;s frontend-design</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-git" data-copy-text="rlt install anthropics/skills@frontend-design" aria-label="Copy Anthropic frontend-design install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-install-git"><span class="prompt" aria-hidden="true">$</span> rlt install anthropics/skills@frontend-design</code></pre>
+          </figure>
+
+          <p>Matt Pocock&rsquo;s <a href="https://github.com/mattpocock/skills">Skills repository</a> works the same way — for example, its <code>code-review</code> Skill:</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — install Matt Pocock&rsquo;s code-review</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-matt" data-copy-text="rlt install mattpocock/skills@code-review" aria-label="Copy Matt Pocock code-review install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-install-matt"><span class="prompt" aria-hidden="true">$</span> rlt install mattpocock/skills@code-review</code></pre>
+          </figure>
+
+          <p>Both repositories contain multiple Skills, so <code>@&lt;skill&gt;</code> chooses which one to install. The general form is <code>owner/repo[@skill1,skill2][#ref]</code>: omit <code>@skill</code> for a single-Skill repository, choose several with a comma-separated list, install all with <code>--all</code>, and add <code>#</code> to pin a tag, branch, or commit. In an interactive terminal, omitting <code>@skill</code> when several Skills are found opens a selector.</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — select and pin Skills</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-multi" data-copy-text="rlt install owner/repo@skill-one,skill-two#v1.2.0" aria-label="Copy multi-Skill install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-install-multi"><span class="prompt" aria-hidden="true">$</span> rlt install owner/repo@skill-one,skill-two#v1.2.0</code></pre>
+          </figure>
+
+          <p>These commands install into <code>work</code>, the Current Reality, and project the new Skills into your Workspace immediately.</p>
+
+          <h3>Check installed Skills</h3>
+          <p>List the Skills in the Current Reality (<code>work</code>):</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-packages" data-copy-text="rlt packages" aria-label="Copy packages command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-packages"><span class="prompt" aria-hidden="true">$</span> rlt packages</code></pre>
+          </figure>
+
+          <figure class="output-card">
+            <p class="output-card__label">Example output</p>
+            <pre><code>my-skill        [store]             Example Skill for the getting-started guide
+frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual design when building new UI</code></pre>
+          </figure>
+
+          <p>The source tag is <code>[store]</code> for a cached copy, <code>[git@&lt;commit&gt;]</code> for a Git-backed Skill, and <code>[editable]</code> for an Editable Skill.</p>
+        </section>
+
         <section class="docs-section" id="update-remove" aria-labelledby="update-remove-title">
           <p class="docs-kicker">05</p>
           <h2 id="update-remove-title">Update and remove Skills</h2>
@@ -344,31 +363,31 @@ Projected:
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — update Git-backed Skills</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-update" data-copy-text="rlt update --reality work&#10;rlt update my-skill --reality work" aria-label="Copy update commands">
+              <button class="copy-button" type="button" data-copy-target="cmd-update" data-copy-text="rlt update&#10;rlt update my-skill" aria-label="Copy update commands">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
               </button>
             </div>
-            <pre class="code-card__pre"><code id="cmd-update"><span class="prompt" aria-hidden="true">$</span> rlt update --reality work
-<span class="prompt" aria-hidden="true">$</span> rlt update my-skill --reality work</code></pre>
+            <pre class="code-card__pre"><code id="cmd-update"><span class="prompt" aria-hidden="true">$</span> rlt update
+<span class="prompt" aria-hidden="true">$</span> rlt update my-skill</code></pre>
           </figure>
-          <p>The first command refreshes every Git-backed Skill in <code>work</code>; the second refreshes only <code>my-skill</code>. Both refresh every Workspace bound to the Reality. Stored local copies and Editable Skills are not fetched from upstream; when no Git-backed Skills are installed, <code>rlt update</code> reports that and exits successfully.</p>
+          <p>The first command refreshes every Git-backed Skill in the Current Reality (<code>work</code>); the second refreshes only <code>my-skill</code>. Both refresh every Workspace bound to the Reality. Stored local copies and Editable Skills are not fetched from upstream; when no Git-backed Skills are installed, <code>rlt update</code> reports that and exits successfully.</p>
 
           <h3>Remove a Skill</h3>
           <p>Uninstall a Skill from a Reality when it no longer belongs in the project&rsquo;s context:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — uninstall a Skill</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-uninstall" data-copy-text="rlt uninstall my-skill --reality work" aria-label="Copy uninstall command">
+              <button class="copy-button" type="button" data-copy-target="cmd-uninstall" data-copy-text="rlt uninstall my-skill" aria-label="Copy uninstall command">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
               </button>
             </div>
-            <pre class="code-card__pre"><code id="cmd-uninstall"><span class="prompt" aria-hidden="true">$</span> rlt uninstall my-skill --reality work</code></pre>
+            <pre class="code-card__pre"><code id="cmd-uninstall"><span class="prompt" aria-hidden="true">$</span> rlt uninstall my-skill</code></pre>
           </figure>
-          <p>Reality removes the Skill from <code>work</code> and cleans up its projected symlinks in every bound Workspace. Cached revisions in the Skill Store remain available to other Realities.</p>
+          <p>Reality removes the Skill from the Current Reality (<code>work</code>) and cleans up its projected symlinks in every bound Workspace. Cached revisions in the Skill Store remain available to other Realities.</p>
         </section>
 
         <section class="docs-section" id="editable" aria-labelledby="editable-title">
@@ -379,28 +398,118 @@ Projected:
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — link an Editable Skill</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-editable" data-copy-text="rlt install --editable ./skills/my-skill --reality work" aria-label="Copy editable install command">
+              <button class="copy-button" type="button" data-copy-target="cmd-editable" data-copy-text="rlt install --editable ./skills/my-skill" aria-label="Copy editable install command">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
               </button>
             </div>
-            <pre class="code-card__pre"><code id="cmd-editable"><span class="prompt" aria-hidden="true">$</span> rlt install --editable ./skills/my-skill --reality work</code></pre>
+            <pre class="code-card__pre"><code id="cmd-editable"><span class="prompt" aria-hidden="true">$</span> rlt install --editable ./skills/my-skill</code></pre>
           </figure>
 
           <p>If <code>my-skill</code> was already installed as a stored copy, the <code>--editable</code> command replaces that entry with a direct link to the authoring directory. Save changes in <code>./skills/my-skill</code> and they take effect immediately in every Workspace bound to <code>work</code> — no reinstall or update required.</p>
-          <p>Check the source tag with <code>rlt packages --reality work</code>; Editable Skills show <code>[editable]</code>. Editable mode is for local directories only; Git/GitHub installs remain cached <code>[store]</code> entries.</p>
+          <p>Check the source tag with <code>rlt packages</code>; Editable Skills show <code>[editable]</code>. Editable mode is for local directories only; Git/GitHub installs remain cached <code>[store]</code> entries.</p>
+        </section>
+
+        <section class="docs-section" id="global-scope" aria-labelledby="global-scope-title">
+          <p class="docs-kicker">07</p>
+          <h2 id="global-scope-title">Use the Global Scope</h2>
+          <p>The <strong>Global Scope</strong> is the explicit machine-global scope for one Reality. It starts unset, and global <strong>Agent Target</strong> directories (<code>~/.agents/</code> and <code>~/.claude/</code>) stay empty by default, so Reality never leaks Skills or Rules into every Workspace on its own.</p>
+          <p>Opt in deliberately from any directory with <code>rlt shift &lt;reality&gt; --global</code>. For example, to project <code>work</code> into the global Agent Target directories:</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — opt into the Global Scope</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-global-shift" data-copy-text="rlt shift work --global" aria-label="Copy Global Scope shift command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-global-shift"><span class="prompt" aria-hidden="true">$</span> rlt shift work --global</code></pre>
+          </figure>
+
+          <p>A global shift projects that Reality&rsquo;s Skills and Rules into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace&rsquo;s Current Reality. As with a Workspace shift, pass <code>--target</code> to choose applicable global Agent Targets explicitly (<code>agents</code> or <code>claude</code>); <code>codex-override</code> is Workspace-only.</p>
+          <p>While the Global Scope is active, content commands with <code>--global</code> target its Current Reality instead of the Workspace&rsquo;s Current Reality:</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — Global Scope content commands</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-global-content" data-copy-text="rlt install ./skills/my-skill --global&#10;rlt update --global&#10;rlt packages --global&#10;rlt rule list --global" aria-label="Copy Global Scope content commands">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-global-content"><span class="prompt" aria-hidden="true">$</span> rlt install ./skills/my-skill --global
+<span class="prompt" aria-hidden="true">$</span> rlt update --global
+<span class="prompt" aria-hidden="true">$</span> rlt packages --global
+<span class="prompt" aria-hidden="true">$</span> rlt rule list --global</code></pre>
+          </figure>
+
+          <p><code>--global</code> cannot be combined with <code>--reality</code>. If the Global Scope is unset, these commands fail with guidance to run <code>rlt shift &lt;reality&gt; --global</code> instead of falling back to the Workspace Current Reality.</p>
+
+          <h3>Inspect and clear the Global Scope</h3>
+          <p>Inspect the Global Scope with <code>rlt status --global</code>; add <code>--json</code> for scripts:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — inspect the Global Scope</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-global-status" data-copy-text="rlt status --global" aria-label="Copy Global Scope status command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-global-status"><span class="prompt" aria-hidden="true">$</span> rlt status --global</code></pre>
+          </figure>
+
+          <figure class="output-card">
+            <p class="output-card__label">Example output</p>
+            <pre><code>Scope:       Global Scope
+Status:      active
+Reality:     work
+Targets:     agents, claude
+Projected:
+  - .agents/skills/my-skill
+  - .claude/skills/my-skill</code></pre>
+          </figure>
+
+          <p>Return to strict per-Workspace isolation with <code>rlt off --global</code>. It removes every managed global projected link and leaves the Global Scope unset; running it again when the Global Scope is already unset is a safe no-op.</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — clear the Global Scope</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-global-off" data-copy-text="rlt off --global" aria-label="Copy Global Scope off command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-global-off"><span class="prompt" aria-hidden="true">$</span> rlt off --global</code></pre>
+          </figure>
+
+          <p>If you used <code>rlt init</code> to adopt existing global Skills and Rules, restore the real global files from the <code>pre-reality-global</code> snapshot (or a named snapshot) with <code>rlt global restore</code>. It unprojects managed Global Scope links first and remains the rollback path for Adoption, separately from the <code>--global</code> scope selector.</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — restore the global snapshot</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-global-restore" data-copy-text="rlt global restore" aria-label="Copy Global Scope restore command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-global-restore"><span class="prompt" aria-hidden="true">$</span> rlt global restore</code></pre>
+          </figure>
         </section>
 
         <section class="docs-section" id="next-steps" aria-labelledby="next-steps-title">
-          <p class="docs-kicker">07</p>
+          <p class="docs-kicker">08</p>
           <h2 id="next-steps-title">Next steps</h2>
           <p>You now have a project-specific Reality with its own Skills. From here:</p>
 
           <div class="docs-next-grid">
             <article class="docs-next-card">
               <h3>Add Rules</h3>
-              <p>Rules are persistent Markdown instructions bound to a Reality and projected as <code>rlt-&lt;slug&gt;.md</code>. Add one with <code>rlt rule add ./rules/style.md --reality work</code> and inspect them with <code>rlt rule list --reality work</code>.</p>
+              <p>Rules are persistent Markdown instructions bound to a Reality and projected as <code>rlt-&lt;slug&gt;.md</code>. Add one to the Current Reality with <code>rlt rule add ./rules/style.md</code> and inspect them with <code>rlt rule list</code>.</p>
             </article>
             <article class="docs-next-card">
               <h3>Share a Reality</h3>
@@ -408,7 +517,7 @@ Projected:
             </article>
             <article class="docs-next-card">
               <h3>Onboard existing Skills</h3>
-              <p>If global Agent Target folders already contain unmanaged Skills or Rules, <code>rlt init</code> snapshots them into <code>pre-reality-global</code> and adopts them; <code>rlt adopt</code> sweeps up later additions. <code>rlt global use</code>, <code>rlt global off</code>, and <code>rlt global restore</code> manage explicit machine-global scope.</p>
+              <p>If global Agent Target folders already contain unmanaged Skills or Rules, <code>rlt init</code> snapshots them into <code>pre-reality-global</code> and adopts them; <code>rlt adopt</code> sweeps up later additions. <code>rlt global restore</code> restores the snapshot; see <a href="#global-scope">Global Scope</a> above for opting into machine-wide projection with <code>--global</code>.</p>
             </article>
             <article class="docs-next-card">
               <h3>Check health and shell integration</h3>

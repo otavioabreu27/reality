@@ -10,6 +10,7 @@ use crate::config::{Config, XdgPaths};
 use crate::domain::{
     utc_now_rfc3339, validate_reality_name, write_atomic, AgentTarget, BindingsState,
     GlobalBinding, RealityManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
+    GLOBAL_SCOPE_JSON_ID,
 };
 use crate::projection::{compute_desired_entries, reconcile_all_bound_workspaces};
 use crate::rules::{add_rule, normalize_slug};
@@ -25,8 +26,8 @@ pub const GLOBAL_SNAPSHOT_FILE: &str = "global-snapshot.toml";
 /// Default Reality name used by `rlt init --yes` when `--into` is omitted.
 pub const DEFAULT_INIT_REALITY: &str = "default";
 
-/// Explicit warning emitted whenever `rlt global use <reality>` projects a Reality globally.
-pub const GLOBAL_LEAKAGE_WARNING: &str = "global scope is active: AI coding agents union global skills and rules with every workspace's active reality. Use `rlt global off` to return to strict per-workspace isolation.";
+/// Explicit warning emitted whenever `rlt shift <reality> --global` projects a Reality globally.
+pub const GLOBAL_LEAKAGE_WARNING: &str = "Global Scope is active: AI coding agents union global Skills and Rules with every Workspace's Current Reality. Use `rlt off --global` to return to strict per-Workspace isolation.";
 
 /// A discovered unmanaged Skill entry inside a global Agent Target directory.
 #[derive(Debug, Clone)]
@@ -135,9 +136,10 @@ pub struct AdoptReport {
     pub warnings: Vec<String>,
 }
 
-/// Outcome of `rlt global use <reality>`.
+/// Outcome of `rlt shift <reality> --global`.
 #[derive(Debug, Clone, Serialize)]
-pub struct GlobalUseReport {
+pub struct GlobalShiftReport {
+    pub scope: String,
     pub reality: String,
     pub targets: Vec<String>,
     pub projected_paths: Vec<String>,
@@ -145,9 +147,10 @@ pub struct GlobalUseReport {
     pub warning: String,
 }
 
-/// Outcome of `rlt global off`.
+/// Outcome of `rlt off --global`.
 #[derive(Debug, Clone, Serialize)]
 pub struct GlobalOffReport {
+    pub scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_reality: Option<String>,
     pub removed_paths: Vec<String>,
@@ -507,21 +510,76 @@ pub fn adopt_global<P: Prompter>(
     })
 }
 
-/// Explicitly project `<reality_name>` into global Agent Target folders (`~/.agents/`, `~/.claude/`),
-/// update `state.global`, and return a leakage warning.
-pub fn global_use(paths: &XdgPaths, reality_name: &str) -> Result<GlobalUseReport> {
+/// Outcome of re-projecting the Global Scope Projection after content mutations.
+#[derive(Debug, Clone, Default)]
+pub struct GlobalRefreshReport {
+    pub refreshed: bool,
+    pub collisions: Vec<String>,
+}
+
+/// Re-project the Global Scope Projection when its Current Reality is `reality_name`.
+///
+/// Returns a report with `refreshed = false` when the Global Scope is unset or bound
+/// to a different Reality, leaving it untouched.
+pub fn reconcile_global_projection(
+    paths: &XdgPaths,
+    reality_name: &str,
+) -> Result<GlobalRefreshReport> {
+    let mut state = BindingsState::load(paths)?;
+    let Some(binding) = state.global.clone() else {
+        return Ok(GlobalRefreshReport::default());
+    };
+    if binding.reality != reality_name {
+        return Ok(GlobalRefreshReport::default());
+    }
+
+    let reality = RealityManifest::load(paths, reality_name)?;
+    let config = paths.load_config()?;
+    let (_projected_paths, collisions) =
+        project_global_reality(paths, &config, &reality, &binding.targets, &mut state)?;
+    state.save(paths)?;
+
+    Ok(GlobalRefreshReport {
+        refreshed: true,
+        collisions,
+    })
+}
+
+/// Explicitly shift the Global Scope to `<reality_name>`: project it into global
+/// Agent Target folders (`~/.agents/`, `~/.claude/`), update `state.global`, and
+/// return the leakage warning.
+pub fn global_shift(
+    paths: &XdgPaths,
+    reality_name: &str,
+    target_overrides: &[AgentTarget],
+) -> Result<GlobalShiftReport> {
     let reality = RealityManifest::load(paths, reality_name)?;
     let config = paths.load_config()?;
     let mut state = BindingsState::load(paths)?;
 
-    let targets: Vec<AgentTarget> = config
-        .default_targets
-        .iter()
-        .copied()
-        .filter(|t| paths.global_agent_dir(*t).is_some())
-        .collect();
+    let targets = resolve_global_targets(paths, &config, target_overrides)?;
+    let (projected_paths, collisions) =
+        project_global_reality(paths, &config, &reality, &targets, &mut state)?;
+    state.save(paths)?;
 
-    let desired = compute_desired_entries(paths, &reality, &targets);
+    Ok(GlobalShiftReport {
+        scope: GLOBAL_SCOPE_JSON_ID.to_string(),
+        reality: reality.name,
+        targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
+        projected_paths,
+        collisions,
+        warning: GLOBAL_LEAKAGE_WARNING.to_string(),
+    })
+}
+
+fn project_global_reality(
+    paths: &XdgPaths,
+    config: &Config,
+    reality: &RealityManifest,
+    targets: &[AgentTarget],
+    state: &mut BindingsState,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let desired = compute_desired_entries(paths, reality, targets);
     let desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
     let prev_managed: BTreeSet<String> = state
         .global
@@ -585,29 +643,49 @@ pub fn global_use(paths: &XdgPaths, reality_name: &str) -> Result<GlobalUseRepor
 
     state.global = Some(GlobalBinding {
         reality: reality.name.clone(),
-        targets: targets.clone(),
+        targets: targets.to_vec(),
         projected_paths: projected_paths.clone(),
+        collisions: collisions.clone(),
     });
-    state.save(paths)?;
 
-    Ok(GlobalUseReport {
-        reality: reality.name,
-        targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
-        projected_paths,
-        collisions,
-        warning: GLOBAL_LEAKAGE_WARNING.to_string(),
-    })
+    Ok((projected_paths, collisions))
 }
 
-/// Remove the managed global Projection and clear `state.global`, returning global folders
-/// to empty strict-isolation mode (leaving `synced/` untouched).
-pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
-    let mut state = BindingsState::load(paths)?;
+fn resolve_global_targets(
+    paths: &XdgPaths,
+    config: &Config,
+    target_overrides: &[AgentTarget],
+) -> Result<Vec<AgentTarget>> {
+    if target_overrides.is_empty() {
+        return Ok(config
+            .default_targets
+            .iter()
+            .copied()
+            .filter(|t| paths.global_agent_dir(*t).is_some())
+            .collect());
+    }
+
+    for target in target_overrides {
+        if paths.global_agent_dir(*target).is_none() {
+            bail!(
+                "agent target '{}' is Workspace-only and not supported by the Global Scope; use --target agents or --target claude",
+                target.as_str()
+            );
+        }
+    }
+    Ok(target_overrides.to_vec())
+}
+
+/// Remove managed Global Scope projection links and clear `state.global`.
+///
+/// Returns the previous Reality name and the removed projected paths when a Global
+/// Scope Binding was present; leaves global folders to strict isolation (`synced/` untouched).
+pub fn clear_global_scope_binding(
+    paths: &XdgPaths,
+    state: &mut BindingsState,
+) -> Result<Option<(String, Vec<String>)>> {
     let Some(binding) = state.global.take() else {
-        return Ok(GlobalOffReport {
-            previous_reality: None,
-            removed_paths: Vec::new(),
-        });
+        return Ok(None);
     };
 
     let mut removed_paths = Vec::new();
@@ -618,10 +696,27 @@ pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
         }
     }
 
+    Ok(Some((binding.reality, removed_paths)))
+}
+
+/// Remove the managed global Projection and clear `state.global`, returning global folders
+/// to empty strict-isolation mode (leaving `synced/` untouched).
+pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
+    let mut state = BindingsState::load(paths)?;
+    let Some((previous_reality, removed_paths)) = clear_global_scope_binding(paths, &mut state)?
+    else {
+        return Ok(GlobalOffReport {
+            scope: GLOBAL_SCOPE_JSON_ID.to_string(),
+            previous_reality: None,
+            removed_paths: Vec::new(),
+        });
+    };
+
     state.save(paths)?;
 
     Ok(GlobalOffReport {
-        previous_reality: Some(binding.reality),
+        scope: GLOBAL_SCOPE_JSON_ID.to_string(),
+        previous_reality: Some(previous_reality),
         removed_paths,
     })
 }

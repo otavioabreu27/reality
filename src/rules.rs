@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
 use crate::domain::{write_atomic, RealityManifest, RuleEntry, RuleSource};
+use crate::global::reconcile_global_projection;
 use crate::projection::{is_git_tracked, reconcile_all_bound_workspaces, Collision};
 
 pub const CODEX_OVERRIDE_FILE: &str = "AGENTS.override.md";
@@ -21,7 +22,7 @@ pub enum CodexOverrideOutcome {
 }
 
 /// Synthesize a local `AGENTS.override.md` combining existing `AGENTS.md` content
-/// with active Reality Rules.
+/// with the Reality's Rules.
 ///
 /// Refuses to overwrite a Git-tracked or unmanaged `AGENTS.override.md`.
 pub fn reconcile_codex_override(
@@ -94,6 +95,8 @@ pub struct RuleAddResult {
     pub entry: RuleEntry,
     pub replaced: bool,
     pub reconciled_workspaces: usize,
+    pub reconciled_global: bool,
+    pub global_collisions: Vec<String>,
 }
 
 /// Result of removing a rule from a Reality.
@@ -101,6 +104,8 @@ pub struct RuleAddResult {
 pub struct RuleRemoveResult {
     pub entry: RuleEntry,
     pub reconciled_workspaces: usize,
+    pub reconciled_global: bool,
+    pub global_collisions: Vec<String>,
 }
 
 /// Normalize a raw rule name or filename stem into a safe, lowercase slug.
@@ -241,11 +246,14 @@ pub fn add_rule(
 
     manifest.save(paths)?;
     let reconciled = reconcile_all_bound_workspaces(paths, reality_name)?;
+    let global = reconcile_global_projection(paths, reality_name)?;
 
     Ok(RuleAddResult {
         entry,
         replaced,
         reconciled_workspaces: reconciled.len(),
+        reconciled_global: global.refreshed,
+        global_collisions: global.collisions,
     })
 }
 
@@ -286,10 +294,13 @@ pub fn remove_rule(
     }
 
     let reconciled = reconcile_all_bound_workspaces(paths, reality_name)?;
+    let global = reconcile_global_projection(paths, reality_name)?;
 
     Ok(RuleRemoveResult {
         entry,
         reconciled_workspaces: reconciled.len(),
+        reconciled_global: global.refreshed,
+        global_collisions: global.collisions,
     })
 }
 

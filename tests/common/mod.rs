@@ -124,6 +124,42 @@ impl Default for TestEnv {
     }
 }
 
+/// Write a minimal valid Skill directory under `dir` and return its path.
+pub fn write_skill(dir: &Path, name: &str, desc: &str, body: &str) -> PathBuf {
+    fs::create_dir_all(dir).expect("create skill dir");
+    let content = format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n");
+    fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
+    dir.to_path_buf()
+}
+
+/// Write a Rule markdown file at `path` and return its path.
+pub fn write_rule(path: &Path, content: &str) -> PathBuf {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create rule parent dir");
+    }
+    fs::write(path, content).expect("write rule file");
+    path.to_path_buf()
+}
+
+/// Return true when `path` itself is a symbolic link.
+pub fn is_symlink(path: &Path) -> bool {
+    path.symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Seed the ignored `synced/` cloud bucket under `.claude/skills` and return its file path.
+pub fn populate_synced_bucket(home: &Path) -> PathBuf {
+    let bucket_file = home.join(".claude/skills/synced/org-bucket/SKILL.md");
+    fs::create_dir_all(bucket_file.parent().unwrap()).expect("create synced bucket dir");
+    fs::write(
+        &bucket_file,
+        "---\nname: synced-skill\ndescription: Cloud synced\n---\n\nKeep me.\n",
+    )
+    .expect("write synced file");
+    bucket_file
+}
+
 pub const CANONICAL_INSTALL_COMMAND: &str =
     "curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh";
 pub const PLANNED_REPO_URL: &str = "https://github.com/otavioabreu27/reality";
@@ -131,9 +167,14 @@ pub const PLANNED_PAGES_URL: &str = "https://otavioabreu27.github.io/reality/";
 pub const HOMEBREW_INSTALL_COMMAND: &str = "brew install otavioabreu27/tap/rlt";
 pub const QUICKSTART_COMMANDS: [&str; 3] = [
     "rlt create work",
-    "rlt install owner/repo --reality work",
     "rlt shift work",
+    "rlt install owner/repo",
 ];
+pub const GLOBAL_SCOPE_SHIFT_COMMAND: &str = "rlt shift <reality> --global";
+pub const GLOBAL_SCOPE_STATUS_COMMAND: &str = "rlt status --global";
+pub const GLOBAL_SCOPE_OFF_COMMAND: &str = "rlt off --global";
+pub const GLOBAL_SCOPE_RESTORE_COMMAND: &str = "rlt global restore";
+pub const REMOVED_GLOBAL_COMMANDS: [&str; 2] = ["rlt global use", "rlt global off"];
 pub const TARGETS: [&str; 4] = [
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
@@ -178,6 +219,16 @@ pub fn assert_forbidden_terms_absent(file: &str, content: &str, terms: &[&str]) 
             !lower.contains(term),
             "{file} must not contain forbidden legacy or unsupported term '{term}'"
         );
+    }
+}
+
+pub fn assert_in_order(file: &str, content: &str, needles: &[&str]) {
+    let mut offset = 0;
+    for needle in needles {
+        let Some(found) = content[offset..].find(needle) else {
+            panic!("{file} must contain '{needle}' after the preceding required text");
+        };
+        offset += found + needle.len();
     }
 }
 
