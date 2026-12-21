@@ -3,30 +3,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, XdgPaths};
 use crate::domain::{
-    AgentTarget, BindingsState, EnvironmentManifest, GlobalBinding, RuleEntry, RuleSource,
-    SkillEntry, SkillSource, utc_now_rfc3339, validate_env_name, write_atomic,
+    utc_now_rfc3339, validate_reality_name, write_atomic, AgentTarget, BindingsState,
+    GlobalBinding, RealityManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
 };
 use crate::projection::{compute_desired_entries, reconcile_all_bound_workspaces};
 use crate::rules::{add_rule, normalize_slug};
-use crate::store::{SkillMetadata, store_skill_dir, validate_skill_dir};
+use crate::store::{store_skill_dir, validate_skill_dir, SkillMetadata};
 use crate::ui::Prompter;
 
-/// Default snapshot environment name created automatically by `ctx init`.
-pub const PRE_CTX_GLOBAL_SNAPSHOT: &str = "pre-ctx-global";
+/// Default snapshot Reality name created automatically by `rlt init`.
+pub const PRE_REALITY_GLOBAL_SNAPSHOT: &str = "pre-reality-global";
 
-/// Sidecar metadata filename stored inside a snapshot environment directory.
+/// Sidecar metadata filename stored inside a snapshot Reality directory.
 pub const GLOBAL_SNAPSHOT_FILE: &str = "global-snapshot.toml";
 
-/// Default environment name used by `ctx init --yes` when `--into` is omitted.
-pub const DEFAULT_INIT_ENV: &str = "default";
+/// Default Reality name used by `rlt init --yes` when `--into` is omitted.
+pub const DEFAULT_INIT_REALITY: &str = "default";
 
-/// Explicit warning emitted whenever `ctx global use <env>` activates global scope.
-pub const GLOBAL_LEAKAGE_WARNING: &str = "global scope is active: AI coding agents union global skills and rules with every workspace's active environment. Use `ctx global off` to return to strict per-workspace isolation.";
+/// Explicit warning emitted whenever `rlt global use <reality>` projects a Reality globally.
+pub const GLOBAL_LEAKAGE_WARNING: &str = "global scope is active: AI coding agents union global skills and rules with every workspace's active reality. Use `rlt global off` to return to strict per-workspace isolation.";
 
 /// A discovered unmanaged Skill entry inside a global Agent Target directory.
 #[derive(Debug, Clone)]
@@ -106,14 +106,14 @@ pub struct SnapshotRuleEntry {
     pub stored_path: PathBuf,
 }
 
-/// Outcome of `ctx init`.
+/// Outcome of `rlt init`.
 #[derive(Debug, Clone, Serialize)]
 pub struct InitReport {
     pub already_clean: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot_env: Option<String>,
+    pub snapshot_reality: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_env: Option<String>,
+    pub target_reality: Option<String>,
     pub adopted_skills: Vec<String>,
     pub adopted_rules: Vec<String>,
     pub removed_global_paths: Vec<String>,
@@ -121,12 +121,12 @@ pub struct InitReport {
     pub warnings: Vec<String>,
 }
 
-/// Outcome of `ctx adopt`.
+/// Outcome of `rlt adopt`.
 #[derive(Debug, Clone, Serialize)]
 pub struct AdoptReport {
     pub nothing_to_adopt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_env: Option<String>,
+    pub target_reality: Option<String>,
     pub adopted_skills: Vec<String>,
     pub adopted_rules: Vec<String>,
     pub removed_global_paths: Vec<String>,
@@ -135,17 +135,17 @@ pub struct AdoptReport {
     pub warnings: Vec<String>,
 }
 
-/// Outcome of `ctx global use <env>`.
+/// Outcome of `rlt global use <reality>`.
 #[derive(Debug, Clone, Serialize)]
 pub struct GlobalUseReport {
-    pub env: String,
+    pub reality: String,
     pub targets: Vec<String>,
     pub projected_paths: Vec<String>,
     pub collisions: Vec<String>,
     pub warning: String,
 }
 
-/// Outcome of `ctx global off`.
+/// Outcome of `rlt global off`.
 #[derive(Debug, Clone, Serialize)]
 pub struct GlobalOffReport {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,7 +153,7 @@ pub struct GlobalOffReport {
     pub removed_paths: Vec<String>,
 }
 
-/// Outcome of `ctx global restore [snapshot]`.
+/// Outcome of `rlt global restore [snapshot]`.
 #[derive(Debug, Clone, Serialize)]
 pub struct GlobalRestoreReport {
     pub snapshot: String,
@@ -301,7 +301,7 @@ pub fn discover_global_unmanaged(
 }
 
 /// Onboard this machine: snapshot all unmanaged global Skills and Rules into
-/// `pre-ctx-global`, import them into the target environment, and empty global folders
+/// `pre-reality-global`, import them into the target Reality, and empty global folders
 /// (never touching `ignored_global_patterns` such as `synced/`).
 pub fn init_global<P: Prompter>(
     paths: &XdgPaths,
@@ -318,8 +318,8 @@ pub fn init_global<P: Prompter>(
     if discovery.is_empty() {
         return Ok(InitReport {
             already_clean: true,
-            snapshot_env: None,
-            target_env: into.map(str::to_string),
+            snapshot_reality: None,
+            target_reality: into.map(str::to_string),
             adopted_skills: Vec::new(),
             adopted_rules: Vec::new(),
             removed_global_paths: Vec::new(),
@@ -328,20 +328,20 @@ pub fn init_global<P: Prompter>(
         });
     }
 
-    // Determine target environment name.
-    let target_env_name = if let Some(name) = into {
-        validate_env_name(name)?;
+    // Determine target Reality name.
+    let target_reality_name = if let Some(name) = into {
+        validate_reality_name(name)?;
         name.to_string()
     } else if yes {
-        DEFAULT_INIT_ENV.to_string()
+        DEFAULT_INIT_REALITY.to_string()
     } else if interactive {
         let proceed = prompter
             .confirm(
                 &format!(
                     "Found {} unmanaged global item(s). Snapshot into '{}' and move into '{}'?",
                     discovery.total_items(),
-                    PRE_CTX_GLOBAL_SNAPSHOT,
-                    DEFAULT_INIT_ENV
+                    PRE_REALITY_GLOBAL_SNAPSHOT,
+                    DEFAULT_INIT_REALITY
                 ),
                 true,
             )
@@ -349,20 +349,20 @@ pub fn init_global<P: Prompter>(
         if !proceed {
             bail!("aborted by user; no global files were modified");
         }
-        DEFAULT_INIT_ENV.to_string()
+        DEFAULT_INIT_REALITY.to_string()
     } else {
         bail!(
-            "found {} unmanaged global item(s); pass --into <env> or --yes in non-interactive mode",
+            "found {} unmanaged global item(s); pass --into <reality> or --yes in non-interactive mode",
             discovery.total_items()
         );
     };
 
-    // Determine which discovered items to import into `target_env_name`
-    // (the `pre-ctx-global` snapshot ALWAYS captures ALL discovered items before removal).
+    // Determine which discovered items to import into `target_reality_name`
+    // (the `pre-reality-global` snapshot ALWAYS captures ALL discovered items before removal).
     let selected_indices: Vec<usize> = if interactive && into.is_none() && !yes {
         let labels = format_discovery_labels(&discovery);
         prompter
-            .multi_select("Select items to adopt into the initial environment:", &labels)
+            .multi_select("Select items to adopt into the initial reality:", &labels)
             .context("failed to read multi-select prompt")?
     } else {
         (0..discovery.total_items()).collect()
@@ -370,32 +370,45 @@ pub fn init_global<P: Prompter>(
 
     let mut warnings = Vec::new();
 
-    // 1. Create `pre-ctx-global` snapshot BEFORE removing any global files.
-    let snapshot_env = if !paths.env_manifest_file(PRE_CTX_GLOBAL_SNAPSHOT).exists() {
-        create_global_snapshot(paths, PRE_CTX_GLOBAL_SNAPSHOT, &discovery, &mut warnings)?;
-        Some(PRE_CTX_GLOBAL_SNAPSHOT.to_string())
+    // 1. Create `pre-reality-global` snapshot BEFORE removing any global files.
+    let snapshot_reality = if !paths
+        .reality_manifest_file(PRE_REALITY_GLOBAL_SNAPSHOT)
+        .exists()
+    {
+        create_global_snapshot(
+            paths,
+            PRE_REALITY_GLOBAL_SNAPSHOT,
+            &discovery,
+            &mut warnings,
+        )?;
+        Some(PRE_REALITY_GLOBAL_SNAPSHOT.to_string())
     } else {
         warnings.push(format!(
-            "snapshot environment '{PRE_CTX_GLOBAL_SNAPSHOT}' already exists; preserving original snapshot"
+            "snapshot reality '{PRE_REALITY_GLOBAL_SNAPSHOT}' already exists; preserving original snapshot"
         ));
         None
     };
 
-    // 2. Ensure target environment exists and import selected items.
-    ensure_env_exists(paths, &target_env_name, Some("Initial adopted environment"))?;
-    let (adopted_skills, adopted_rules) =
-        import_selected_items(paths, &target_env_name, &discovery, &selected_indices, &mut warnings)?;
+    // 2. Ensure target Reality exists and import selected items.
+    ensure_reality_exists(paths, &target_reality_name, Some("Initial adopted reality"))?;
+    let (adopted_skills, adopted_rules) = import_selected_items(
+        paths,
+        &target_reality_name,
+        &discovery,
+        &selected_indices,
+        &mut warnings,
+    )?;
 
     // 3. Remove unmanaged originals from global Agent Target folders.
     let removed_global_paths = remove_discovered_originals(&discovery, &selected_indices)?;
 
-    // 4. Reconcile any workspaces already bound to the target environment.
-    let _ = reconcile_all_bound_workspaces(paths, &target_env_name)?;
+    // 4. Reconcile any workspaces already bound to the target Reality.
+    let _ = reconcile_all_bound_workspaces(paths, &target_reality_name)?;
 
     Ok(InitReport {
         already_clean: false,
-        snapshot_env,
-        target_env: Some(target_env_name),
+        snapshot_reality,
+        target_reality: Some(target_reality_name),
         adopted_skills,
         adopted_rules,
         removed_global_paths,
@@ -405,7 +418,7 @@ pub fn init_global<P: Prompter>(
 }
 
 /// Sweep newly dropped unmanaged Skills and Rules from global Agent Target folders
-/// into the chosen Environment, leaving `ignored_global_patterns` (e.g. `synced/`) untouched.
+/// into the chosen Reality, leaving `ignored_global_patterns` (e.g. `synced/`) untouched.
 pub fn adopt_global<P: Prompter>(
     paths: &XdgPaths,
     into: Option<&str>,
@@ -420,7 +433,7 @@ pub fn adopt_global<P: Prompter>(
     if discovery.is_empty() {
         return Ok(AdoptReport {
             nothing_to_adopt: true,
-            target_env: into.map(str::to_string),
+            target_reality: into.map(str::to_string),
             adopted_skills: Vec::new(),
             adopted_rules: Vec::new(),
             removed_global_paths: Vec::new(),
@@ -430,16 +443,16 @@ pub fn adopt_global<P: Prompter>(
         });
     }
 
-    let target_env_name = if let Some(name) = into {
-        validate_env_name(name)?;
+    let target_reality_name = if let Some(name) = into {
+        validate_reality_name(name)?;
         name.to_string()
     } else if interactive {
-        let envs = EnvironmentManifest::list_names(paths)?;
-        let candidate = envs
+        let realities = RealityManifest::list_names(paths)?;
+        let candidate = realities
             .iter()
-            .find(|n| *n != PRE_CTX_GLOBAL_SNAPSHOT)
+            .find(|n| *n != PRE_REALITY_GLOBAL_SNAPSHOT)
             .cloned()
-            .unwrap_or_else(|| DEFAULT_INIT_ENV.to_string());
+            .unwrap_or_else(|| DEFAULT_INIT_REALITY.to_string());
         let proceed = prompter
             .confirm(
                 &format!(
@@ -455,7 +468,7 @@ pub fn adopt_global<P: Prompter>(
         candidate
     } else {
         bail!(
-            "found {} unmanaged global item(s); pass --into <env> in non-interactive mode",
+            "found {} unmanaged global item(s); pass --into <reality> in non-interactive mode",
             discovery.total_items()
         );
     };
@@ -470,16 +483,21 @@ pub fn adopt_global<P: Prompter>(
     };
 
     let mut warnings = Vec::new();
-    ensure_env_exists(paths, &target_env_name, None)?;
-    let (adopted_skills, adopted_rules) =
-        import_selected_items(paths, &target_env_name, &discovery, &selected_indices, &mut warnings)?;
+    ensure_reality_exists(paths, &target_reality_name, None)?;
+    let (adopted_skills, adopted_rules) = import_selected_items(
+        paths,
+        &target_reality_name,
+        &discovery,
+        &selected_indices,
+        &mut warnings,
+    )?;
 
     let removed_global_paths = remove_discovered_originals(&discovery, &selected_indices)?;
-    let reconciled = reconcile_all_bound_workspaces(paths, &target_env_name)?;
+    let reconciled = reconcile_all_bound_workspaces(paths, &target_reality_name)?;
 
     Ok(AdoptReport {
         nothing_to_adopt: false,
-        target_env: Some(target_env_name),
+        target_reality: Some(target_reality_name),
         adopted_skills,
         adopted_rules,
         removed_global_paths,
@@ -489,10 +507,10 @@ pub fn adopt_global<P: Prompter>(
     })
 }
 
-/// Explicitly project `<env_name>` into global Agent Target folders (`~/.agents/`, `~/.claude/`),
+/// Explicitly project `<reality_name>` into global Agent Target folders (`~/.agents/`, `~/.claude/`),
 /// update `state.global`, and return a leakage warning.
-pub fn global_use(paths: &XdgPaths, env_name: &str) -> Result<GlobalUseReport> {
-    let env = EnvironmentManifest::load(paths, env_name)?;
+pub fn global_use(paths: &XdgPaths, reality_name: &str) -> Result<GlobalUseReport> {
+    let reality = RealityManifest::load(paths, reality_name)?;
     let config = paths.load_config()?;
     let mut state = BindingsState::load(paths)?;
 
@@ -503,7 +521,7 @@ pub fn global_use(paths: &XdgPaths, env_name: &str) -> Result<GlobalUseReport> {
         .filter(|t| paths.global_agent_dir(*t).is_some())
         .collect();
 
-    let desired = compute_desired_entries(paths, &env, &targets);
+    let desired = compute_desired_entries(paths, &reality, &targets);
     let desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
     let prev_managed: BTreeSet<String> = state
         .global
@@ -524,7 +542,10 @@ pub fn global_use(paths: &XdgPaths, env_name: &str) -> Result<GlobalUseReport> {
     let mut collisions = Vec::new();
     for entry in desired {
         if config.is_ignored_global_entry(Path::new(&entry.rel_path)) {
-            collisions.push(format!("{}: matches ignored_global_patterns", entry.rel_path));
+            collisions.push(format!(
+                "{}: matches ignored_global_patterns",
+                entry.rel_path
+            ));
             continue;
         }
         let abs = paths.home_dir.join(&entry.rel_path);
@@ -563,14 +584,14 @@ pub fn global_use(paths: &XdgPaths, env_name: &str) -> Result<GlobalUseReport> {
     }
 
     state.global = Some(GlobalBinding {
-        env: env.name.clone(),
+        reality: reality.name.clone(),
         targets: targets.clone(),
         projected_paths: projected_paths.clone(),
     });
     state.save(paths)?;
 
     Ok(GlobalUseReport {
-        env: env.name,
+        reality: reality.name,
         targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
         projected_paths,
         collisions,
@@ -600,24 +621,24 @@ pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
     state.save(paths)?;
 
     Ok(GlobalOffReport {
-        deactivated: Some(binding.env),
+        deactivated: Some(binding.reality),
         removed_paths,
     })
 }
 
 /// Unproject any managed global links and restore real global Skill folders and Rule files
-/// from `snapshot_name` (defaulting to `pre-ctx-global`).
+/// from `snapshot_name` (defaulting to `pre-reality-global`).
 pub fn global_restore(
     paths: &XdgPaths,
     snapshot_name: Option<&str>,
 ) -> Result<GlobalRestoreReport> {
-    let snapshot = snapshot_name.unwrap_or(PRE_CTX_GLOBAL_SNAPSHOT);
-    let sidecar_path = paths.env_dir(snapshot).join(GLOBAL_SNAPSHOT_FILE);
+    let snapshot = snapshot_name.unwrap_or(PRE_REALITY_GLOBAL_SNAPSHOT);
+    let sidecar_path = paths.reality_dir(snapshot).join(GLOBAL_SNAPSHOT_FILE);
     let has_sidecar = sidecar_path.is_file();
-    let has_manifest = paths.env_manifest_file(snapshot).is_file();
+    let has_manifest = paths.reality_manifest_file(snapshot).is_file();
 
     if !has_sidecar && !has_manifest {
-        bail!("snapshot environment '{snapshot}' does not exist");
+        bail!("snapshot reality '{snapshot}' does not exist");
     }
 
     // 1. Unproject any active managed global links first.
@@ -625,10 +646,18 @@ pub fn global_restore(
     let mut restored_paths = Vec::new();
 
     if has_sidecar {
-        let raw = fs::read_to_string(&sidecar_path)
-            .with_context(|| format!("failed to read snapshot metadata {}", sidecar_path.display()))?;
-        let meta: GlobalSnapshot = toml::from_str(&raw)
-            .with_context(|| format!("failed to parse snapshot metadata {}", sidecar_path.display()))?;
+        let raw = fs::read_to_string(&sidecar_path).with_context(|| {
+            format!(
+                "failed to read snapshot metadata {}",
+                sidecar_path.display()
+            )
+        })?;
+        let meta: GlobalSnapshot = toml::from_str(&raw).with_context(|| {
+            format!(
+                "failed to parse snapshot metadata {}",
+                sidecar_path.display()
+            )
+        })?;
 
         for skill in meta.skills {
             let dst = paths.home_dir.join(&skill.original_rel_path);
@@ -682,9 +711,9 @@ pub fn global_restore(
         });
     }
 
-    // Fallback: restore real copies from a regular EnvironmentManifest (no sidecar).
+    // Fallback: restore real copies from a regular RealityManifest (no sidecar).
     let config = paths.load_config()?;
-    let env = EnvironmentManifest::load(paths, snapshot)?;
+    let reality = RealityManifest::load(paths, snapshot)?;
     for target in &config.default_targets {
         let Some(dot_dir) = target.dot_dir() else {
             continue;
@@ -692,11 +721,11 @@ pub fn global_restore(
         let Some(global_dir) = paths.global_agent_dir(*target) else {
             continue;
         };
-        for skill in &env.skills {
+        for skill in &reality.skills {
             let src = skill
                 .resolved_path
                 .clone()
-                .unwrap_or_else(|| paths.env_skills_dir(&env.name).join(&skill.name));
+                .unwrap_or_else(|| paths.reality_skills_dir(&reality.name).join(&skill.name));
             if !src.exists() {
                 continue;
             }
@@ -708,11 +737,12 @@ pub fn global_restore(
             copy_entry_recursive(&src, &dst)?;
             restored_paths.push(rel);
         }
-        for rule in &env.rules {
-            let src = rule
-                .resolved_path
-                .clone()
-                .unwrap_or_else(|| paths.env_rules_dir(&env.name).join(format!("{}.md", rule.slug)));
+        for rule in &reality.rules {
+            let src = rule.resolved_path.clone().unwrap_or_else(|| {
+                paths
+                    .reality_rules_dir(&reality.name)
+                    .join(format!("{}.md", rule.slug))
+            });
             if !src.exists() {
                 continue;
             }
@@ -740,13 +770,13 @@ fn create_global_snapshot(
     discovery: &DiscoveryReport,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
-    let mut manifest = EnvironmentManifest::create_empty(
+    let mut manifest = RealityManifest::create_empty(
         paths,
         snapshot_name,
-        Some("Automatic snapshot of global skills and rules captured before ctx init".to_string()),
+        Some("Automatic snapshot of global skills and rules captured before rlt init".to_string()),
     )?;
 
-    let raw_root = paths.env_dir(snapshot_name).join("snapshot-raw");
+    let raw_root = paths.reality_dir(snapshot_name).join("snapshot-raw");
     let mut snap_skills = Vec::new();
     let mut snap_rules = Vec::new();
 
@@ -801,11 +831,13 @@ fn create_global_snapshot(
         let raw_path = raw_root.join(&rule.original_rel_path);
         copy_entry_deref(&rule.abs_path, &raw_path)?;
 
-        // Also register in manifest.rules for standard `ctx rule list --env pre-ctx-global`.
+        // Also register in manifest.rules for standard `rlt rule list --reality pre-reality-global`.
         if let Ok(raw_bytes) = fs::read(&raw_path) {
-            let env_rule_path = paths.env_rules_dir(snapshot_name).join(format!("{}.md", rule.slug));
-            if !env_rule_path.exists() {
-                let _ = write_atomic(&env_rule_path, &raw_bytes);
+            let reality_rule_path = paths
+                .reality_rules_dir(snapshot_name)
+                .join(format!("{}.md", rule.slug));
+            if !reality_rule_path.exists() {
+                let _ = write_atomic(&reality_rule_path, &raw_bytes);
             }
             if !manifest.rules.iter().any(|r| r.slug == rule.slug) {
                 manifest.rules.push(RuleEntry {
@@ -815,7 +847,7 @@ fn create_global_snapshot(
                         origin: paths.home_dir.join(&rule.original_rel_path),
                         content_hash: None,
                     },
-                    resolved_path: Some(env_rule_path),
+                    resolved_path: Some(reality_rule_path),
                 });
             }
         }
@@ -842,28 +874,28 @@ fn create_global_snapshot(
         rules: snap_rules,
     };
     let raw = toml::to_string_pretty(&snapshot).context("failed to serialize global snapshot")?;
-    let sidecar_path = paths.env_dir(snapshot_name).join(GLOBAL_SNAPSHOT_FILE);
+    let sidecar_path = paths.reality_dir(snapshot_name).join(GLOBAL_SNAPSHOT_FILE);
     write_atomic(&sidecar_path, raw.as_bytes())?;
 
     Ok(())
 }
 
-fn ensure_env_exists(paths: &XdgPaths, name: &str, description: Option<&str>) -> Result<()> {
-    if !paths.env_manifest_file(name).exists() {
-        EnvironmentManifest::create_empty(paths, name, description.map(str::to_string))?;
+fn ensure_reality_exists(paths: &XdgPaths, name: &str, description: Option<&str>) -> Result<()> {
+    if !paths.reality_manifest_file(name).exists() {
+        RealityManifest::create_empty(paths, name, description.map(str::to_string))?;
     }
     Ok(())
 }
 
 fn import_selected_items(
     paths: &XdgPaths,
-    target_env: &str,
+    target_reality: &str,
     discovery: &DiscoveryReport,
     selected_indices: &[usize],
     warnings: &mut Vec<String>,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let selected: BTreeSet<usize> = selected_indices.iter().copied().collect();
-    let mut manifest = EnvironmentManifest::load(paths, target_env)?;
+    let mut manifest = RealityManifest::load(paths, target_reality)?;
     let mut adopted_skills = Vec::new();
     let mut adopted_rules = Vec::new();
 
@@ -873,7 +905,7 @@ fn import_selected_items(
         }
         let Some(meta) = &skill.metadata else {
             warnings.push(format!(
-                "skipped importing '{}' into '{target_env}' (missing or invalid SKILL.md)",
+                "skipped importing '{}' into '{target_reality}' (missing or invalid SKILL.md)",
                 skill.original_rel_path
             ));
             continue;
@@ -907,7 +939,13 @@ fn import_selected_items(
         if !selected.contains(&(skill_count + offset)) {
             continue;
         }
-        match add_rule(paths, target_env, &rule.abs_path, Some(&rule.slug), false) {
+        match add_rule(
+            paths,
+            target_reality,
+            &rule.abs_path,
+            Some(&rule.slug),
+            false,
+        ) {
             Ok(res) => {
                 if !adopted_rules.contains(&res.entry.slug) {
                     adopted_rules.push(res.entry.slug);
@@ -915,7 +953,7 @@ fn import_selected_items(
             }
             Err(err) => {
                 warnings.push(format!(
-                    "skipped importing rule '{}' into '{target_env}': {err}",
+                    "skipped importing rule '{}' into '{target_reality}': {err}",
                     rule.original_rel_path
                 ));
             }
@@ -986,8 +1024,8 @@ fn remove_managed_symlink(path: &Path) -> Result<bool> {
 }
 
 fn remove_entry_recursive(path: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(path)
-        .with_context(|| format!("failed to stat {}", path.display()))?;
+    let meta =
+        fs::symlink_metadata(path).with_context(|| format!("failed to stat {}", path.display()))?;
     if meta.file_type().is_symlink() || meta.is_file() {
         fs::remove_file(path).with_context(|| format!("failed to remove {}", path.display()))?;
     } else if meta.is_dir() {
@@ -1021,8 +1059,8 @@ fn copy_entry_deref(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn copy_entry_recursive(src: &Path, dst: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(src)
-        .with_context(|| format!("failed to stat {}", src.display()))?;
+    let meta =
+        fs::symlink_metadata(src).with_context(|| format!("failed to stat {}", src.display()))?;
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
@@ -1054,16 +1092,13 @@ fn create_or_replace_symlink(src: &Path, dst: &Path) -> Result<()> {
     let parent = dst
         .parent()
         .with_context(|| format!("destination has no parent: {}", dst.display()))?;
-    let file_name = dst
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("link");
+    let file_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("link");
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    let tmp_link = parent.join(format!(".{file_name}.ctx-tmp.{pid}.{nanos}"));
+    let tmp_link = parent.join(format!(".{file_name}.rlt-tmp.{pid}.{nanos}"));
 
     std::os::unix::fs::symlink(src, &tmp_link).with_context(|| {
         format!(
@@ -1129,8 +1164,16 @@ mod tests {
         let s2 = paths.home_dir.join(".claude/skills/two");
         fs::create_dir_all(&s1).unwrap();
         fs::create_dir_all(&s2).unwrap();
-        fs::write(s1.join("SKILL.md"), "---\nname: one\ndescription: First\n---\n\nOne\n").unwrap();
-        fs::write(s2.join("SKILL.md"), "---\nname: two\ndescription: Second\n---\n\nTwo\n").unwrap();
+        fs::write(
+            s1.join("SKILL.md"),
+            "---\nname: one\ndescription: First\n---\n\nOne\n",
+        )
+        .unwrap();
+        fs::write(
+            s2.join("SKILL.md"),
+            "---\nname: two\ndescription: Second\n---\n\nTwo\n",
+        )
+        .unwrap();
 
         let prompter = MockPrompter {
             confirm_answer: true,
@@ -1138,11 +1181,14 @@ mod tests {
         };
 
         let report = init_global(&paths, None, false, true, &prompter).unwrap();
-        assert_eq!(report.snapshot_env.as_deref(), Some(PRE_CTX_GLOBAL_SNAPSHOT));
+        assert_eq!(
+            report.snapshot_reality.as_deref(),
+            Some(PRE_REALITY_GLOBAL_SNAPSHOT)
+        );
         assert_eq!(report.adopted_skills, vec!["one"]);
 
         // Snapshot MUST contain both skills even though only index 0 was selected for `default`.
-        let snap = EnvironmentManifest::load(&paths, PRE_CTX_GLOBAL_SNAPSHOT).unwrap();
+        let snap = RealityManifest::load(&paths, PRE_REALITY_GLOBAL_SNAPSHOT).unwrap();
         assert_eq!(snap.skills.len(), 2);
 
         // Only the selected original is removed; unselected items MUST remain on disk.
@@ -1163,8 +1209,16 @@ mod tests {
         let s2 = paths.home_dir.join(".claude/skills/leave");
         fs::create_dir_all(&s1).unwrap();
         fs::create_dir_all(&s2).unwrap();
-        fs::write(s1.join("SKILL.md"), "---\nname: pick\ndescription: Pick\n---\n").unwrap();
-        fs::write(s2.join("SKILL.md"), "---\nname: leave\ndescription: Leave\n---\n").unwrap();
+        fs::write(
+            s1.join("SKILL.md"),
+            "---\nname: pick\ndescription: Pick\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            s2.join("SKILL.md"),
+            "---\nname: leave\ndescription: Leave\n---\n",
+        )
+        .unwrap();
 
         let prompter = MockPrompter {
             confirm_answer: true,
@@ -1183,7 +1237,11 @@ mod tests {
         let (_tmp, paths) = setup_paths();
         let s1 = paths.home_dir.join(".agents/skills/keep");
         fs::create_dir_all(&s1).unwrap();
-        fs::write(s1.join("SKILL.md"), "---\nname: keep\ndescription: Keep\n---\n").unwrap();
+        fs::write(
+            s1.join("SKILL.md"),
+            "---\nname: keep\ndescription: Keep\n---\n",
+        )
+        .unwrap();
 
         let prompter = MockPrompter {
             confirm_answer: false,

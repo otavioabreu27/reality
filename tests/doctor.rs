@@ -4,12 +4,10 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use common::TestEnv;
-use ctx::config::XdgPaths;
-use ctx::domain::{
-    EnvironmentManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
-};
-use ctx::projection::{GIT_EXCLUDE_END, GIT_EXCLUDE_START, reconcile_all_bound_workspaces};
 use predicates::prelude::*;
+use reality::config::XdgPaths;
+use reality::domain::{RealityManifest, RuleEntry, RuleSource, SkillEntry, SkillSource};
+use reality::projection::{reconcile_all_bound_workspaces, GIT_EXCLUDE_END, GIT_EXCLUDE_START};
 use serde_json::Value;
 
 fn xdg_paths(env: &TestEnv) -> XdgPaths {
@@ -25,35 +23,35 @@ fn orphan_workspace_is_pruned_on_list_and_does_not_block_remove() {
     let env = TestEnv::new();
     let ws = env.create_git_workspace("ephemeral-ws");
 
-    env.ctx().args(["create", "temp"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "temp"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "temp"])
+        .args(["shift", "temp"])
         .assert()
         .success();
 
-    // Simulate user deleting the workspace outside ctx.
+    // Simulate user deleting the workspace outside rlt.
     fs::remove_dir_all(&ws).unwrap();
 
-    // `ctx list` prunes stale binding so count drops to 0.
-    let list_out = env.ctx().args(["list", "--json"]).assert().success();
+    // `rlt list` prunes stale binding so count drops to 0.
+    let list_out = env.rlt().args(["list", "--json"]).assert().success();
     let envs: Vec<Value> = serde_json::from_slice(&list_out.get_output().stdout).unwrap();
     let temp = envs.iter().find(|e| e["name"] == "temp").unwrap();
     assert_eq!(temp["bound_workspaces"], 0);
 
     // Confirm bindings.toml no longer contains the deleted workspace.
-    let bindings_raw = fs::read_to_string(env.data_home.join("ctx/bindings.toml")).unwrap();
+    let bindings_raw = fs::read_to_string(env.data_home.join("reality/bindings.toml")).unwrap();
     assert!(
         !bindings_raw.contains("ephemeral-ws"),
         "expected orphan workspace to be pruned from bindings.toml, got:\n{bindings_raw}"
     );
 
-    // `ctx remove temp` succeeds without --force.
-    env.ctx()
+    // `rlt remove temp` succeeds without --force.
+    env.rlt()
         .args(["remove", "temp"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Removed environment 'temp'"));
+        .stdout(predicate::str::contains("Removed reality 'temp'"));
 }
 
 #[test]
@@ -66,8 +64,8 @@ fn doctor_reports_healthy_workspace_with_json_and_exit_zero() {
     fs::create_dir_all(&skill_src).unwrap();
     fs::write(skill_src.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
 
-    env.ctx().args(["create", "dev"]).assert().success();
-    let mut manifest = EnvironmentManifest::load(&paths, "dev").unwrap();
+    env.rlt().args(["create", "dev"]).assert().success();
+    let mut manifest = RealityManifest::load(&paths, "dev").unwrap();
     manifest.skills.push(SkillEntry {
         name: "my-skill".to_string(),
         description: Some("Test skill".to_string()),
@@ -78,13 +76,13 @@ fn doctor_reports_healthy_workspace_with_json_and_exit_zero() {
     });
     manifest.save(&paths).unwrap();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "dev"])
+        .args(["shift", "dev"])
         .assert()
         .success();
 
-    let out = env.ctx().args(["doctor", "--json"]).assert().success();
+    let out = env.rlt().args(["doctor", "--json"]).assert().success();
     let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(report["healthy"], true);
     assert_eq!(report["summary"]["errors"], 0);
@@ -96,44 +94,40 @@ fn doctor_detects_missing_workspace_and_fix_prunes_it() {
     let env = TestEnv::new();
     let ws = env.create_git_workspace("gone-ws");
 
-    env.ctx().args(["create", "work"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "work"])
+        .args(["shift", "work"])
         .assert()
         .success();
 
     fs::remove_dir_all(&ws).unwrap();
 
     // Without --fix: doctor detects missing workspace and exits non-zero.
-    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let out = env.rlt().args(["doctor", "--json"]).assert().failure();
     let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(report["healthy"], false);
-    assert!(
-        report["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["code"] == "missing_workspace" && f["status"] == "error")
-    );
+    assert!(report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "missing_workspace" && f["status"] == "error"));
 
     // With --fix: prunes the stale binding and exits zero.
     let fix_out = env
-        .ctx()
+        .rlt()
         .args(["doctor", "--fix", "--json"])
         .assert()
         .success();
     let fixed: Value = serde_json::from_slice(&fix_out.get_output().stdout).unwrap();
     assert_eq!(fixed["healthy"], true);
-    assert!(
-        fixed["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["code"] == "missing_workspace" && f["status"] == "fixed")
-    );
+    assert!(fixed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "missing_workspace" && f["status"] == "fixed"));
 
-    let bindings_raw = fs::read_to_string(env.data_home.join("ctx/bindings.toml")).unwrap();
+    let bindings_raw = fs::read_to_string(env.data_home.join("reality/bindings.toml")).unwrap();
     assert!(!bindings_raw.contains("gone-ws"));
 }
 
@@ -147,14 +141,14 @@ fn doctor_detects_and_repairs_deleted_and_broken_symlinks() {
     fs::create_dir_all(&skill_src).unwrap();
     fs::write(skill_src.join("SKILL.md"), "---\nname: alpha\n---\n").unwrap();
 
-    env.ctx().args(["create", "eng"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "eng"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "eng"])
+        .args(["shift", "eng"])
         .assert()
         .success();
 
-    let mut manifest = EnvironmentManifest::load(&paths, "eng").unwrap();
+    let mut manifest = RealityManifest::load(&paths, "eng").unwrap();
     manifest.skills.push(SkillEntry {
         name: "alpha".to_string(),
         description: None,
@@ -174,15 +168,19 @@ fn doctor_detects_and_repairs_deleted_and_broken_symlinks() {
     symlink(env.home.join("does-not-exist"), &claude_link).unwrap();
 
     // Detection without --fix.
-    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let out = env.rlt().args(["doctor", "--json"]).assert().failure();
     let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     let findings = report["findings"].as_array().unwrap();
-    assert!(findings.iter().any(|f| f["code"] == "missing_symlink" && f["status"] == "error"));
-    assert!(findings.iter().any(|f| f["code"] == "broken_symlink" && f["status"] == "error"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "missing_symlink" && f["status"] == "error"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "broken_symlink" && f["status"] == "error"));
 
     // Repair with --fix.
     let fix_out = env
-        .ctx()
+        .rlt()
         .args(["doctor", "--fix", "--json"])
         .assert()
         .success();
@@ -213,8 +211,8 @@ fn doctor_detects_and_restores_stripped_git_exclude_without_touching_tracked_fil
     env.git(&ws, &["add", "."]);
     env.git(&ws, &["commit", "-m", "track beta skill"]);
 
-    env.ctx().args(["create", "sec"]).assert().success();
-    let mut manifest = EnvironmentManifest::load(&paths, "sec").unwrap();
+    env.rlt().args(["create", "sec"]).assert().success();
+    let mut manifest = RealityManifest::load(&paths, "sec").unwrap();
     manifest.skills.push(SkillEntry {
         name: "beta".to_string(),
         description: None,
@@ -225,9 +223,9 @@ fn doctor_detects_and_restores_stripped_git_exclude_without_touching_tracked_fil
     });
     manifest.save(&paths).unwrap();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "sec"])
+        .args(["shift", "sec"])
         .assert()
         .success();
 
@@ -235,18 +233,16 @@ fn doctor_detects_and_restores_stripped_git_exclude_without_touching_tracked_fil
     let exclude_path = ws.join(".git/info/exclude");
     fs::write(&exclude_path, "# custom rule\n*.scratch\n").unwrap();
 
-    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let out = env.rlt().args(["doctor", "--json"]).assert().failure();
     let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert!(
-        report["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["code"] == "missing_git_exclude" && f["status"] == "error")
-    );
+    assert!(report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "missing_git_exclude" && f["status"] == "error"));
 
     let fix_out = env
-        .ctx()
+        .rlt()
         .args(["doctor", "--fix", "--json"])
         .assert()
         .success();
@@ -276,8 +272,11 @@ fn doctor_reports_missing_editable_sources_and_stays_nonzero_after_fix() {
     let missing_skill = env.home.join("gone/editable-skill");
     let missing_rule = env.home.join("gone/editable-rule.md");
 
-    env.ctx().args(["create", "broken-env"]).assert().success();
-    let mut manifest = EnvironmentManifest::load(&paths, "broken-env").unwrap();
+    env.rlt()
+        .args(["create", "broken-reality"])
+        .assert()
+        .success();
+    let mut manifest = RealityManifest::load(&paths, "broken-reality").unwrap();
     manifest.skills.push(SkillEntry {
         name: "missing-s".to_string(),
         description: None,
@@ -297,23 +296,19 @@ fn doctor_reports_missing_editable_sources_and_stays_nonzero_after_fix() {
     manifest.save(&paths).unwrap();
 
     let out = env
-        .ctx()
+        .rlt()
         .args(["doctor", "--fix", "--json"])
         .assert()
         .failure();
     let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(report["healthy"], false);
     let findings = report["findings"].as_array().unwrap();
-    assert!(
-        findings
-            .iter()
-            .any(|f| f["code"] == "missing_editable_skill" && f["status"] == "error")
-    );
-    assert!(
-        findings
-            .iter()
-            .any(|f| f["code"] == "missing_editable_rule" && f["status"] == "error")
-    );
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "missing_editable_skill" && f["status"] == "error"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "missing_editable_rule" && f["status"] == "error"));
 }
 
 #[test]
@@ -326,8 +321,8 @@ fn doctor_detects_manually_replaced_projection_and_does_not_overwrite_it() {
     fs::create_dir_all(&skill_src).unwrap();
     fs::write(skill_src.join("SKILL.md"), "---\nname: gamma\n---\n").unwrap();
 
-    env.ctx().args(["create", "custom"]).assert().success();
-    let mut manifest = EnvironmentManifest::load(&paths, "custom").unwrap();
+    env.rlt().args(["create", "custom"]).assert().success();
+    let mut manifest = RealityManifest::load(&paths, "custom").unwrap();
     manifest.skills.push(SkillEntry {
         name: "gamma".to_string(),
         description: None,
@@ -338,9 +333,9 @@ fn doctor_detects_manually_replaced_projection_and_does_not_overwrite_it() {
     });
     manifest.save(&paths).unwrap();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "custom"])
+        .args(["shift", "custom"])
         .assert()
         .success();
 
@@ -351,23 +346,48 @@ fn doctor_detects_manually_replaced_projection_and_does_not_overwrite_it() {
     fs::write(link_path.join("SKILL.md"), "manual-override\n").unwrap();
 
     let out = env
-        .ctx()
+        .rlt()
         .args(["doctor", "--fix", "--json"])
         .assert()
         .failure();
     let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(report["healthy"], false);
-    assert!(
-        report["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["code"] == "replaced_symlink" && f["status"] == "error")
-    );
+    assert!(report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "replaced_symlink" && f["status"] == "error"));
     assert_eq!(
         fs::read_to_string(link_path.join("SKILL.md")).unwrap(),
         "manual-override\n"
     );
+}
+
+#[test]
+fn doctor_reports_missing_reality_and_nonzero_exit() {
+    let env = TestEnv::new();
+    let ws = env.create_git_workspace("missing-reality-ws");
+
+    env.rlt().args(["create", "ephemeral"]).assert().success();
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "ephemeral"])
+        .assert()
+        .success();
+
+    // Remove the Reality manifest out from under the binding.
+    fs::remove_dir_all(env.reality_manifest_path("ephemeral").parent().unwrap()).unwrap();
+
+    let out = env.rlt().args(["doctor", "--json"]).assert().failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["healthy"], false);
+    assert!(report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "missing_reality"
+            && f["status"] == "error"
+            && f["scope"] == format!("workspace:{}", ws.display())));
 }
 
 #[test]
@@ -380,8 +400,11 @@ fn doctor_audits_and_repairs_missing_codex_override() {
     fs::create_dir_all(rule_src.parent().unwrap()).unwrap();
     fs::write(&rule_src, "# Use strict types\n").unwrap();
 
-    env.ctx().args(["create", "codex-env"]).assert().success();
-    let mut manifest = EnvironmentManifest::load(&paths, "codex-env").unwrap();
+    env.rlt()
+        .args(["create", "codex-reality"])
+        .assert()
+        .success();
+    let mut manifest = RealityManifest::load(&paths, "codex-reality").unwrap();
     manifest.rules.push(RuleEntry {
         slug: "codex-rule".to_string(),
         description: None,
@@ -392,9 +415,9 @@ fn doctor_audits_and_repairs_missing_codex_override() {
     });
     manifest.save(&paths).unwrap();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "codex-env", "--target", "codex-override"])
+        .args(["shift", "codex-reality", "--target", "codex-override"])
         .assert()
         .success();
 
@@ -405,33 +428,28 @@ fn doctor_audits_and_repairs_missing_codex_override() {
     fs::remove_file(&override_path).unwrap();
 
     // Without --fix: doctor reports missing_codex_override error.
-    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let out = env.rlt().args(["doctor", "--json"]).assert().failure();
     let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(report["healthy"], false);
-    assert!(
-        report["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["code"] == "missing_codex_override" && f["status"] == "error")
-    );
+    assert!(report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "missing_codex_override" && f["status"] == "error"));
 
     // With --fix: doctor re-synthesizes AGENTS.override.md.
     let fix_out = env
-        .ctx()
+        .rlt()
         .args(["doctor", "--fix", "--json"])
         .assert()
         .success();
     let fixed: Value = serde_json::from_slice(&fix_out.get_output().stdout).unwrap();
     assert_eq!(fixed["healthy"], true);
-    assert!(
-        fixed["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["code"] == "missing_codex_override" && f["status"] == "fixed")
-    );
+    assert!(fixed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["code"] == "missing_codex_override" && f["status"] == "fixed"));
     let content = fs::read_to_string(&override_path).unwrap();
     assert!(content.contains("Use strict types"));
 }
-

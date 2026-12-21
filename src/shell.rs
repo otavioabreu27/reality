@@ -6,29 +6,29 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Command, ValueEnum};
-use clap_complete::{Shell as ClapShell, generate};
+use clap_complete::{generate, Shell as ClapShell};
 
 use crate::config::XdgPaths;
 use crate::domain::BindingsState;
 
-/// Default template used by `ctx prompt` when `--format` is not supplied.
-pub const DEFAULT_PROMPT_FORMAT: &str = "{env}";
+/// Default template used by `rlt prompt` when `--format` is not supplied.
+pub const DEFAULT_PROMPT_FORMAT: &str = "{reality}";
 
-/// Scope from which the active prompt Environment was resolved.
+/// Scope from which the active prompt Reality was resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptScope {
     Workspace,
     Global,
 }
 
-/// Active Environment resolution result for prompt rendering.
+/// Active Reality resolution result for prompt rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptInfo {
-    pub env: String,
+    pub reality: String,
     pub scope: PromptScope,
 }
 
-/// Supported shells for `ctx completions <shell>`.
+/// Supported shells for `rlt completions <shell>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CompletionShell {
     Bash,
@@ -46,34 +46,34 @@ impl CompletionShell {
     }
 }
 
-/// Resolve the active Environment for `dir` (workspace root, nested subdir, or global fallback).
+/// Resolve the active Reality for `dir` (workspace root, nested subdir, or global fallback).
 pub fn resolve_prompt_for_dir(state: &BindingsState, dir: &Path) -> Option<PromptInfo> {
     if let Some((_, binding)) = state.find_for_dir(dir) {
         return Some(PromptInfo {
-            env: binding.env.clone(),
+            reality: binding.reality.clone(),
             scope: PromptScope::Workspace,
         });
     }
 
     state.global.as_ref().map(|global| PromptInfo {
-        env: global.env.clone(),
+        reality: global.reality.clone(),
         scope: PromptScope::Global,
     })
 }
 
-/// Format a resolved `PromptInfo` using a template containing `{env}`.
+/// Format a resolved `PromptInfo` using a template containing `{reality}`.
 pub fn format_prompt(info: &PromptInfo, format: &str, bare: bool) -> String {
     let label = match info.scope {
-        PromptScope::Workspace => info.env.as_str(),
-        PromptScope::Global if bare => info.env.as_str(),
+        PromptScope::Workspace => info.reality.as_str(),
+        PromptScope::Global if bare => info.reality.as_str(),
         PromptScope::Global => {
-            return format.replace("{env}", &format!("global:{}", info.env));
+            return format.replace("{reality}", &format!("global:{}", info.reality));
         }
     };
-    format.replace("{env}", label)
+    format.replace("{reality}", label)
 }
 
-/// Parse arguments for the `ctx prompt` fast path.
+/// Parse arguments for the `rlt prompt` fast path.
 ///
 /// Returns `Some((format, bare))` only for simple prompt invocations so flags
 /// like `--help`, `--json`, or unknown flags fall through to `clap`.
@@ -100,7 +100,7 @@ pub fn parse_fast_prompt_args(args: &[String]) -> Option<(String, bool)> {
     Some((format, bare))
 }
 
-/// Ultra-fast entry point for `ctx prompt` that bypasses `clap` and `indicatif`.
+/// Ultra-fast entry point for `rlt prompt` that bypasses `clap` and `indicatif`.
 pub fn fast_prompt_main(format: &str, bare: bool) -> ExitCode {
     if let Ok(paths) = XdgPaths::from_env() {
         let _ = emit_prompt(&paths, format, bare);
@@ -110,7 +110,7 @@ pub fn fast_prompt_main(format: &str, bare: bool) -> ExitCode {
 
 /// Resolve and emit the active prompt indicator for the current working directory.
 ///
-/// Emits nothing and returns `Ok(())` when unbound with no active global Environment.
+/// Emits nothing and returns `Ok(())` when unbound with no active global Reality.
 pub fn emit_prompt(paths: &XdgPaths, format: &str, bare: bool) -> Result<()> {
     let bindings_file = paths.bindings_file();
     if !bindings_file.exists() {
@@ -132,13 +132,13 @@ pub fn emit_prompt(paths: &XdgPaths, format: &str, bare: bool) -> Result<()> {
     Ok(())
 }
 
-/// Generate a native shell completion script including dynamic Environment name hooks.
+/// Generate a native shell completion script including dynamic Reality name hooks.
 pub fn generate_completions(
     shell: CompletionShell,
     cmd: &mut Command,
     out: &mut impl Write,
 ) -> Result<()> {
-    generate(shell.into_clap_shell(), cmd, "ctx", out);
+    generate(shell.into_clap_shell(), cmd, "rlt", out);
 
     match shell {
         CompletionShell::Bash => out.write_all(BASH_DYNAMIC_HOOK.as_bytes())?,
@@ -150,75 +150,75 @@ pub fn generate_completions(
 }
 
 const BASH_DYNAMIC_HOOK: &str = r#"
-_ctx_env_names() {
-    local envs_dir="${XDG_DATA_HOME:-$HOME/.local/share}/ctx/envs"
-    if [[ -d "$envs_dir" ]]; then
+_rlt_reality_names() {
+    local realities_dir="${XDG_DATA_HOME:-$HOME/.local/share}/reality/realities"
+    if [[ -d "$realities_dir" ]]; then
         local manifest
-        for manifest in "$envs_dir"/*/env.toml; do
+        for manifest in "$realities_dir"/*/reality.toml; do
             [[ -f "$manifest" ]] || continue
-            local dir="${manifest%/env.toml}"
+            local dir="${manifest%/reality.toml}"
             printf '%s\n' "${dir##*/}"
         done
     fi
 }
 
-_ctx_with_envs() {
+_rlt_with_realities() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local prev="${COMP_WORDS[COMP_CWORD-1]}"
     if [[ "$cur" != -* ]]; then
         case "$prev" in
-            use|remove|export|--env)
-                COMPREPLY=( $(compgen -W "$(_ctx_env_names)" -- "$cur") )
+            use|shift|remove|export|--reality)
+                COMPREPLY=( $(compgen -W "$(_rlt_reality_names)" -- "$cur") )
                 return 0
                 ;;
         esac
     fi
-    _ctx "$@"
+    _rlt "$@"
 }
 
-complete -F _ctx_with_envs -o nosort -o bashdefault -o default ctx
+complete -F _rlt_with_realities -o nosort -o bashdefault -o default rlt
 "#;
 
 const ZSH_DYNAMIC_HOOK: &str = r#"
-_ctx_env_names() {
-    local envs_dir="${XDG_DATA_HOME:-$HOME/.local/share}/ctx/envs"
-    local -a envs
-    if [[ -d "$envs_dir" ]]; then
-        envs=( "$envs_dir"/*/env.toml(N:h:t) )
+_rlt_reality_names() {
+    local realities_dir="${XDG_DATA_HOME:-$HOME/.local/share}/reality/realities"
+    local -a realities
+    if [[ -d "$realities_dir" ]]; then
+        realities=( "$realities_dir"/*/reality.toml(N:h:t) )
     fi
-    compadd -a envs
+    compadd -a realities
 }
 
-_ctx_with_envs() {
+_rlt_with_realities() {
     if [[ "${words[CURRENT]}" != -* ]]; then
-        if [[ "${words[CURRENT-1]}" == "--env" ]]; then
-            _ctx_env_names
+        if [[ "${words[CURRENT-1]}" == "--reality" ]]; then
+            _rlt_reality_names
             return
         fi
-        if (( CURRENT == 3 )) && [[ "${words[2]}" == (use|remove|export) ]]; then
-            _ctx_env_names
+        if (( CURRENT == 3 )) && [[ "${words[2]}" == (shift|remove|export) ]]; then
+            _rlt_reality_names
             return
         fi
         if (( CURRENT == 4 )) && [[ "${words[2]}" == "global" && "${words[3]}" == "use" ]]; then
-            _ctx_env_names
+            _rlt_reality_names
             return
         fi
     fi
-    _ctx "$@"
+    _rlt "$@"
 }
 
-compdef _ctx_with_envs ctx
+compdef _rlt_with_realities rlt
 "#;
 
 const FISH_DYNAMIC_HOOK: &str = r#"
-function __fish_ctx_env_names
+function __fish_rlt_reality_names
     set -l data_home "$HOME/.local/share"
     if set -q XDG_DATA_HOME; and test -n "$XDG_DATA_HOME"
         set data_home "$XDG_DATA_HOME"
     end
-    set -l envs_dir "$data_home/ctx/envs"
-    if test -d "$envs_dir"
-        for manifest in "$envs_dir"/*/env.toml
+    set -l realities_dir "$data_home/reality/realities"
+    if test -d "$realities_dir"
+        for manifest in "$realities_dir"/*/reality.toml
             if test -f "$manifest"
                 basename (dirname "$manifest")
             end
@@ -226,7 +226,7 @@ function __fish_ctx_env_names
     end
 end
 
-complete -c ctx -f -n "__fish_seen_subcommand_from use remove export; and not __fish_seen_subcommand_from global" -a "(__fish_ctx_env_names)" -d "Environment"
-complete -c ctx -f -n "__fish_seen_subcommand_from global; and __fish_seen_subcommand_from use" -a "(__fish_ctx_env_names)" -d "Environment"
-complete -c ctx -f -l env -a "(__fish_ctx_env_names)" -d "Environment"
+complete -c rlt -f -n "__fish_seen_subcommand_from shift remove export; and not __fish_seen_subcommand_from global" -a "(__fish_rlt_reality_names)" -d "Reality"
+complete -c rlt -f -n "__fish_seen_subcommand_from global; and __fish_seen_subcommand_from use" -a "(__fish_rlt_reality_names)" -d "Reality"
+complete -c rlt -f -l reality -a "(__fish_rlt_reality_names)" -d "Reality"
 "#;

@@ -5,7 +5,7 @@ Manages isolated, switchable collections of user-installed agent capabilities an
 ## Language
 
 **Reality**:
-A named, self-contained collection of **Skills** and optional **Rules** that is isolated from all other **Realities** (analogous to a Python virtual environment).
+A named, self-contained collection of **Skills** and optional **Rules** that is isolated from all other **Realities** (analogous to a Python virtualenv).
 _Avoid_: Environment, context window, janela de contexto, profile, layer, mixin
 
 **Reality Shift**:

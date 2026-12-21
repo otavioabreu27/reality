@@ -39,7 +39,7 @@ fn is_symlink(path: &Path) -> bool {
 }
 
 #[test]
-fn init_snapshots_pre_ctx_global_adopts_into_env_empties_globals_and_preserves_synced() {
+fn init_snapshots_pre_reality_global_adopts_into_reality_empties_globals_and_preserves_synced() {
     let env = TestEnv::new();
 
     write_skill(
@@ -60,17 +60,17 @@ fn init_snapshots_pre_ctx_global_adopts_into_env_empties_globals_and_preserves_s
     );
     let synced_file = populate_synced_bucket(&env.home);
 
-    env.ctx()
+    env.rlt()
         .args(["init", "--into", "work"])
         .assert()
         .success();
 
-    assert!(env.env_manifest_path("pre-ctx-global").is_file());
-    assert!(env.env_manifest_path("work").is_file());
+    assert!(env.reality_manifest_path("pre-reality-global").is_file());
+    assert!(env.reality_manifest_path("work").is_file());
 
     let pkgs = env
-        .ctx()
-        .args(["packages", "--env", "work", "--json"])
+        .rlt()
+        .args(["packages", "--reality", "work", "--json"])
         .assert()
         .success();
     let pkgs_json: serde_json::Value =
@@ -84,8 +84,8 @@ fn init_snapshots_pre_ctx_global_adopts_into_env_empties_globals_and_preserves_s
     assert_eq!(pkg_names, vec!["review-pr", "rust-helper"]);
 
     let rules = env
-        .ctx()
-        .args(["rule", "list", "--env", "work", "--json"])
+        .rlt()
+        .args(["rule", "list", "--reality", "work", "--json"])
         .assert()
         .success();
     let rules_json: serde_json::Value =
@@ -98,10 +98,10 @@ fn init_snapshots_pre_ctx_global_adopts_into_env_empties_globals_and_preserves_s
         .collect();
     assert_eq!(rule_slugs, vec!["team-style"]);
 
-    // Snapshot env `pre-ctx-global` also lists the same skills & rules.
+    // Snapshot reality `pre-reality-global` also lists the same skills & rules.
     let snap_pkgs = env
-        .ctx()
-        .args(["packages", "--env", "pre-ctx-global", "--json"])
+        .rlt()
+        .args(["packages", "--reality", "pre-reality-global", "--json"])
         .assert()
         .success();
     let snap_pkgs_json: serde_json::Value =
@@ -121,11 +121,13 @@ fn init_snapshots_pre_ctx_global_adopts_into_env_empties_globals_and_preserves_s
 
     // `synced/` cloud-sync subtree is untouched.
     assert!(synced_file.is_file());
-    assert!(fs::read_to_string(&synced_file).unwrap().contains("Keep me."));
+    assert!(fs::read_to_string(&synced_file)
+        .unwrap()
+        .contains("Keep me."));
 }
 
 #[test]
-fn init_non_tty_without_flags_fails_cleanly_and_yes_uses_default_env() {
+fn init_non_tty_without_flags_fails_cleanly_and_yes_uses_default_reality() {
     let env = TestEnv::new();
     write_skill(
         &env.home.join(".agents/skills/lint-fix"),
@@ -134,7 +136,7 @@ fn init_non_tty_without_flags_fails_cleanly_and_yes_uses_default_env() {
         "# Lint Fix\n",
     );
 
-    env.ctx()
+    env.rlt()
         .args(["init"])
         .assert()
         .failure()
@@ -143,13 +145,13 @@ fn init_non_tty_without_flags_fails_cleanly_and_yes_uses_default_env() {
     // Nothing deleted on refusal.
     assert!(env.home.join(".agents/skills/lint-fix/SKILL.md").is_file());
 
-    env.ctx().args(["init", "--yes"]).assert().success();
-    assert!(env.env_manifest_path("default").is_file());
-    assert!(env.env_manifest_path("pre-ctx-global").is_file());
+    env.rlt().args(["init", "--yes"]).assert().success();
+    assert!(env.reality_manifest_path("default").is_file());
+    assert!(env.reality_manifest_path("pre-reality-global").is_file());
     assert!(!env.home.join(".agents/skills/lint-fix").exists());
 
     // Running init again when clean succeeds idempotently.
-    env.ctx().args(["init"]).assert().success();
+    env.rlt().args(["init"]).assert().success();
 }
 
 #[test]
@@ -158,10 +160,10 @@ fn adopt_sweeps_new_unmanaged_global_artifacts_reconciles_workspace_and_preserve
     let ws = env.create_git_workspace("corp-app");
     let synced_file = populate_synced_bucket(&env.home);
 
-    env.ctx().args(["create", "corp"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "corp"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "corp"])
+        .args(["shift", "corp"])
         .assert()
         .success();
 
@@ -178,14 +180,17 @@ fn adopt_sweeps_new_unmanaged_global_artifacts_reconciles_workspace_and_preserve
     );
 
     // Non-TTY adopt without --into fails without deleting originals.
-    env.ctx()
+    env.rlt()
         .args(["adopt"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("--into"));
-    assert!(env.home.join(".claude/skills/corp-deploy/SKILL.md").is_file());
+    assert!(env
+        .home
+        .join(".claude/skills/corp-deploy/SKILL.md")
+        .is_file());
 
-    env.ctx()
+    env.rlt()
         .args(["adopt", "--into", "corp"])
         .assert()
         .success();
@@ -200,8 +205,8 @@ fn adopt_sweeps_new_unmanaged_global_artifacts_reconciles_workspace_and_preserve
     // Bound workspace immediately receives projected symlinks for both adopted items.
     assert!(is_symlink(&ws.join(".agents/skills/corp-deploy")));
     assert!(is_symlink(&ws.join(".claude/skills/corp-deploy")));
-    assert!(is_symlink(&ws.join(".agents/rules/ctx-corp-security.md")));
-    assert!(is_symlink(&ws.join(".claude/rules/ctx-corp-security.md")));
+    assert!(is_symlink(&ws.join(".agents/rules/rlt-corp-security.md")));
+    assert!(is_symlink(&ws.join(".claude/rules/rlt-corp-security.md")));
 }
 
 #[test]
@@ -221,13 +226,13 @@ fn global_use_projects_with_leakage_warning_updates_prompt_and_global_off_cleans
         &env.home.join(".claude/rules/Concise.md"),
         "# Concise\nKeep answers brief.\n",
     );
-    env.ctx()
+    env.rlt()
         .args(["init", "--into", "shared"])
         .assert()
         .success();
 
     // Explicitly project `shared` globally.
-    env.ctx()
+    env.rlt()
         .args(["global", "use", "shared"])
         .assert()
         .success()
@@ -237,30 +242,42 @@ fn global_use_projects_with_leakage_warning_updates_prompt_and_global_off_cleans
                 .and(predicate::str::contains("every workspace")),
         );
 
+    // JSON output exposes the renamed `reality` field and no legacy `env` field.
+    let global_use_json = env
+        .rlt()
+        .args(["global", "use", "shared", "--json"])
+        .assert()
+        .success();
+    let global_use_payload: serde_json::Value =
+        serde_json::from_slice(&global_use_json.get_output().stdout)
+            .expect("valid global use json");
+    assert_eq!(global_use_payload["reality"], "shared");
+    assert!(global_use_payload.get("env").is_none());
+
     // Symlinks are projected into both global Agent Target folders.
     assert!(is_symlink(&env.home.join(".agents/skills/git-flow")));
     assert!(is_symlink(&env.home.join(".claude/skills/git-flow")));
-    assert!(is_symlink(&env.home.join(".agents/rules/ctx-concise.md")));
-    assert!(is_symlink(&env.home.join(".claude/rules/ctx-concise.md")));
+    assert!(is_symlink(&env.home.join(".agents/rules/rlt-concise.md")));
+    assert!(is_symlink(&env.home.join(".claude/rules/rlt-concise.md")));
 
-    // `ctx prompt` reflects `global:shared` outside bound workspaces.
-    env.ctx()
+    // `rlt prompt` reflects `global:shared` outside bound workspaces.
+    env.rlt()
         .current_dir(&outside)
         .args(["prompt"])
         .assert()
         .success()
         .stdout(predicate::str::contains("global:shared"));
 
-    // `ctx global off` removes managed global links and returns to empty isolation.
-    env.ctx().args(["global", "off"]).assert().success();
+    // `rlt global off` removes managed global links and returns to empty isolation.
+    env.rlt().args(["global", "off"]).assert().success();
     assert!(!env.home.join(".agents/skills/git-flow").exists());
     assert!(!env.home.join(".claude/skills/git-flow").exists());
-    assert!(!env.home.join(".agents/rules/ctx-concise.md").exists());
-    assert!(!env.home.join(".claude/rules/ctx-concise.md").exists());
+    assert!(!env.home.join(".agents/rules/rlt-concise.md").exists());
+    assert!(!env.home.join(".claude/rules/rlt-concise.md").exists());
 
     // `synced/` preserved and prompt is now empty outside workspaces.
     assert!(synced_file.is_file());
-    env.ctx()
+    env.rlt()
         .current_dir(&outside)
         .args(["prompt"])
         .assert()
@@ -290,8 +307,8 @@ fn global_restore_unprojects_managed_links_and_restores_exact_real_files() {
     let rule_body = "# Team Style\nOriginal rule text with spaces in filename.\n";
     write_rule(&env.home.join(".claude/rules/Team Style.md"), rule_body);
 
-    // 1. Init snapshots everything into `pre-ctx-global` and empties globals.
-    env.ctx()
+    // 1. Init snapshots everything into `pre-reality-global` and empties globals.
+    env.rlt()
         .args(["init", "--into", "work"])
         .assert()
         .success();
@@ -299,42 +316,34 @@ fn global_restore_unprojects_managed_links_and_restores_exact_real_files() {
     assert!(!env.home.join(".claude/skills/beta").exists());
     assert!(!env.home.join(".claude/rules/Team Style.md").exists());
 
-    // 2. Activate global scope with managed symlinks.
-    env.ctx()
-        .args(["global", "use", "work"])
-        .assert()
-        .success();
+    // 2. Project the Reality globally with managed symlinks.
+    env.rlt().args(["global", "use", "work"]).assert().success();
     assert!(is_symlink(&env.home.join(".agents/skills/alpha")));
-    assert!(is_symlink(&env.home.join(".claude/rules/ctx-team-style.md")));
+    assert!(is_symlink(
+        &env.home.join(".claude/rules/rlt-team-style.md")
+    ));
 
-    // 3. Restore (defaults to `pre-ctx-global`): unprojects managed links and restores real files.
-    env.ctx()
-        .args(["global", "restore"])
-        .assert()
-        .success();
+    // 3. Restore (defaults to `pre-reality-global`): unprojects managed links and restores real files.
+    env.rlt().args(["global", "restore"]).assert().success();
 
-    // Managed global symlinks (including `ctx-` prefixed rules) are gone.
-    assert!(!env.home.join(".claude/rules/ctx-team-style.md").exists());
-    assert!(!env.home.join(".agents/rules/ctx-team-style.md").exists());
+    // Managed global symlinks (including `rlt-` prefixed rules) are gone.
+    assert!(!env.home.join(".claude/rules/rlt-team-style.md").exists());
+    assert!(!env.home.join(".agents/rules/rlt-team-style.md").exists());
     assert!(!env.home.join(".claude/skills/alpha").exists());
     assert!(!env.home.join(".agents/skills/beta").exists());
 
     // Original global locations contain REAL directories/files (not symlinks).
     let restored_alpha = env.home.join(".agents/skills/alpha");
     assert!(restored_alpha.is_dir() && !is_symlink(&restored_alpha));
-    assert!(
-        fs::read_to_string(restored_alpha.join("SKILL.md"))
-            .unwrap()
-            .contains("Original alpha content.")
-    );
+    assert!(fs::read_to_string(restored_alpha.join("SKILL.md"))
+        .unwrap()
+        .contains("Original alpha content."));
 
     let restored_beta = env.home.join(".claude/skills/beta");
     assert!(restored_beta.is_dir() && !is_symlink(&restored_beta));
-    assert!(
-        fs::read_to_string(restored_beta.join("SKILL.md"))
-            .unwrap()
-            .contains("Original beta content.")
-    );
+    assert!(fs::read_to_string(restored_beta.join("SKILL.md"))
+        .unwrap()
+        .contains("Original beta content."));
 
     let restored_rule = env.home.join(".claude/rules/Team Style.md");
     assert!(restored_rule.is_file() && !is_symlink(&restored_rule));
@@ -342,11 +351,13 @@ fn global_restore_unprojects_managed_links_and_restores_exact_real_files() {
 
     // `synced/` bucket remained untouched throughout the full round-trip.
     assert!(synced_file.is_file());
-    assert!(fs::read_to_string(&synced_file).unwrap().contains("Keep me."));
+    assert!(fs::read_to_string(&synced_file)
+        .unwrap()
+        .contains("Keep me."));
 }
 
 #[test]
-fn global_restore_supports_named_environment_and_json_output() {
+fn global_restore_supports_named_reality_and_json_output() {
     let env = TestEnv::new();
     let skill_src = write_skill(
         &env.workspaces_root.join("src-skill"),
@@ -359,29 +370,29 @@ fn global_restore_supports_named_environment_and_json_output() {
         "# Guidelines\nBe clear.\n",
     );
 
-    env.ctx().args(["create", "snapshot-a"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "snapshot-a"]).assert().success();
+    env.rlt()
         .args([
             "install",
             skill_src.to_str().unwrap(),
-            "--env",
+            "--reality",
             "snapshot-a",
         ])
         .assert()
         .success();
-    env.ctx()
+    env.rlt()
         .args([
             "rule",
             "add",
             rule_src.to_str().unwrap(),
-            "--env",
+            "--reality",
             "snapshot-a",
         ])
         .assert()
         .success();
 
     let out = env
-        .ctx()
+        .rlt()
         .args(["global", "restore", "snapshot-a", "--json"])
         .assert()
         .success();

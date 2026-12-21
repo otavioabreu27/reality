@@ -1,10 +1,10 @@
-# Context Switcher (`ctx`)
+# Reality (`rlt`)
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues and specs are tracked in GitHub Issues (`otavioabreu27/context-switcher`) via `gh`. See `docs/agents/issue-tracker.md`.
+Issues and specs are tracked in GitHub Issues (`otavioabreu27/reality`) via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

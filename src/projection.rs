@@ -9,11 +9,11 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    AgentTarget, BindingsState, EnvironmentManifest, SkillEntry, WorkspaceBinding, write_atomic,
+    write_atomic, AgentTarget, BindingsState, RealityManifest, SkillEntry, WorkspaceBinding,
 };
 
-pub const GIT_EXCLUDE_START: &str = "# >>> ctx managed projection";
-pub const GIT_EXCLUDE_END: &str = "# <<< ctx managed projection";
+pub const GIT_EXCLUDE_START: &str = "# >>> rlt managed projection";
+pub const GIT_EXCLUDE_END: &str = "# <<< rlt managed projection";
 
 /// A single desired projected entry relative to a workspace root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,10 +41,10 @@ pub struct ReconcileReport {
     pub git_excluded: bool,
 }
 
-/// Compute desired granular symlink projections for an environment and target list.
+/// Compute desired granular symlink projections for a Reality and target list.
 pub fn compute_desired_entries(
     paths: &XdgPaths,
-    env: &EnvironmentManifest,
+    reality: &RealityManifest,
     targets: &[AgentTarget],
 ) -> Vec<ProjectedEntry> {
     let mut entries = Vec::new();
@@ -55,8 +55,8 @@ pub fn compute_desired_entries(
             continue;
         };
 
-        for skill in &env.skills {
-            if let Some(src) = resolve_skill_source(paths, &env.name, skill) {
+        for skill in &reality.skills {
+            if let Some(src) = resolve_skill_source(paths, &reality.name, skill) {
                 entries.push(ProjectedEntry {
                     rel_path: format!("{dot_dir}/skills/{}", skill.name),
                     source_path: src,
@@ -64,10 +64,10 @@ pub fn compute_desired_entries(
             }
         }
 
-        for rule in &env.rules {
-            let src = crate::rules::resolve_rule_path(paths, &env.name, rule);
+        for rule in &reality.rules {
+            let src = crate::rules::resolve_rule_path(paths, &reality.name, rule);
             entries.push(ProjectedEntry {
-                rel_path: format!("{dot_dir}/rules/ctx-{}.md", rule.slug),
+                rel_path: format!("{dot_dir}/rules/rlt-{}.md", rule.slug),
                 source_path: src,
             });
         }
@@ -76,14 +76,18 @@ pub fn compute_desired_entries(
     entries
 }
 
-fn resolve_skill_source(paths: &XdgPaths, env_name: &str, skill: &SkillEntry) -> Option<PathBuf> {
+fn resolve_skill_source(
+    paths: &XdgPaths,
+    reality_name: &str,
+    skill: &SkillEntry,
+) -> Option<PathBuf> {
     if let Some(resolved) = &skill.resolved_path {
         return Some(resolved.clone());
     }
     match &skill.source {
         crate::domain::SkillSource::Editable { path } => Some(path.clone()),
         crate::domain::SkillSource::LocalStore { .. } | crate::domain::SkillSource::Git { .. } => {
-            Some(paths.env_skills_dir(env_name).join(&skill.name))
+            Some(paths.reality_skills_dir(reality_name).join(&skill.name))
         }
     }
 }
@@ -96,14 +100,14 @@ fn resolve_skill_source(paths: &XdgPaths, env_name: &str, skill: &SkillEntry) ->
 /// - Maintains the delimited managed block in `.git/info/exclude` without touching `.gitignore`.
 pub fn reconcile_workspace(
     paths: &XdgPaths,
-    env: &EnvironmentManifest,
+    reality: &RealityManifest,
     workspace: &Path,
     targets: &[AgentTarget],
     previous_binding: Option<&WorkspaceBinding>,
 ) -> Result<ReconcileReport> {
-    let desired = compute_desired_entries(paths, env, targets);
+    let desired = compute_desired_entries(paths, reality, targets);
     let synthesize_codex_override =
-        targets.contains(&AgentTarget::CodexOverride) && !env.rules.is_empty();
+        targets.contains(&AgentTarget::CodexOverride) && !reality.rules.is_empty();
     let mut desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
     if synthesize_codex_override {
         desired_set.insert(crate::rules::CODEX_OVERRIDE_FILE);
@@ -183,7 +187,7 @@ pub fn reconcile_workspace(
                     .any(|r| r == crate::rules::CODEX_OVERRIDE_FILE)
             })
             .unwrap_or(false);
-        match crate::rules::reconcile_codex_override(paths, env, workspace, was_managed)? {
+        match crate::rules::reconcile_codex_override(paths, reality, workspace, was_managed)? {
             crate::rules::CodexOverrideOutcome::Written => {
                 if !was_managed {
                     report
@@ -229,28 +233,25 @@ pub fn unproject_workspace(workspace: &Path, binding: &WorkspaceBinding) -> Resu
     Ok(removed)
 }
 
-/// Reconcile every living workspace currently bound to `env_name` and persist updated bindings.
+/// Reconcile every living workspace currently bound to `reality_name` and persist updated bindings.
 pub fn reconcile_all_bound_workspaces(
     paths: &XdgPaths,
-    env_name: &str,
+    reality_name: &str,
 ) -> Result<Vec<(PathBuf, ReconcileReport)>> {
-    let env = EnvironmentManifest::load(paths, env_name)?;
+    let reality = RealityManifest::load(paths, reality_name)?;
     let mut state = BindingsState::load(paths)?;
     state.prune_orphans();
-    let bound_roots = state.living_workspaces_for(env_name);
+    let bound_roots = state.living_workspaces_for(reality_name);
 
     let mut results = Vec::new();
     for root in bound_roots {
         let prev = state.workspaces.get(&root).cloned();
-        let targets = prev
-            .as_ref()
-            .map(|b| b.targets.clone())
-            .unwrap_or_default();
-        let report = reconcile_workspace(paths, &env, &root, &targets, prev.as_ref())?;
+        let targets = prev.as_ref().map(|b| b.targets.clone()).unwrap_or_default();
+        let report = reconcile_workspace(paths, &reality, &root, &targets, prev.as_ref())?;
         state.workspaces.insert(
             root.clone(),
             WorkspaceBinding {
-                env: env_name.to_string(),
+                reality: reality_name.to_string(),
                 targets,
                 projected_paths: report.projected_paths.clone(),
                 collisions: report
@@ -272,9 +273,9 @@ fn compute_exclude_entries(targets: &[AgentTarget], projected_paths: &[String]) 
     for p in projected_paths {
         lines.insert(format!("/{p}"));
     }
-    // When binding an empty environment (or before skills/rules are added), keep a marker
+    // When binding an empty Reality (or before skills/rules are added), keep a marker
     // comment for each active target inside the managed block so git exclude initialization
-    // is visible and reversible on `ctx off`.
+    // is visible and reversible on `rlt off`.
     if lines.is_empty() {
         let target_list = targets
             .iter()
@@ -429,16 +430,13 @@ fn create_or_replace_symlink(src: &Path, dst: &Path) -> Result<()> {
     let parent = dst
         .parent()
         .with_context(|| format!("destination has no parent: {}", dst.display()))?;
-    let file_name = dst
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("link");
+    let file_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("link");
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    let tmp_link = parent.join(format!(".{file_name}.ctx-tmp.{pid}.{nanos}"));
+    let tmp_link = parent.join(format!(".{file_name}.rlt-tmp.{pid}.{nanos}"));
 
     std::os::unix::fs::symlink(src, &tmp_link).with_context(|| {
         format!(

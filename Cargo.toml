@@ -1,11 +1,16 @@
 [package]
-name = "ctx"
+name = "reality"
 version = "0.1.0"
 edition = "2021"
-description = "Isolated skill and rule environment manager for AI workspaces"
+publish = false
+description = "Manage isolated Realities of skills and rules for AI coding agents"
+
+[lib]
+name = "reality"
+path = "src/lib.rs"
 
 [[bin]]
-name = "ctx"
+name = "rlt"
 path = "src/main.rs"
 
 [dependencies]

@@ -4,26 +4,26 @@ use std::fs;
 use std::time::Instant;
 
 use common::TestEnv;
-use ctx::config::XdgPaths;
-use ctx::domain::{AgentTarget, BindingsState, GlobalBinding};
+use reality::config::XdgPaths;
+use reality::domain::{AgentTarget, BindingsState, GlobalBinding};
 
 #[test]
-fn prompt_prints_env_for_bound_workspace_and_nested_subdirs() {
+fn prompt_prints_reality_for_bound_workspace_and_nested_subdirs() {
     let env = TestEnv::new();
     let ws = env.create_git_workspace("app");
     let nested = ws.join("src/components/deep");
     fs::create_dir_all(&nested).unwrap();
 
-    env.ctx().args(["create", "work"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "work"])
+        .args(["shift", "work"])
         .assert()
         .success();
 
     // Workspace root
     let root_out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["prompt"])
         .assert()
@@ -39,7 +39,7 @@ fn prompt_prints_env_for_bound_workspace_and_nested_subdirs() {
 
     // Deeply nested subdirectory
     let nested_out = env
-        .ctx()
+        .rlt()
         .current_dir(&nested)
         .args(["prompt"])
         .assert()
@@ -51,16 +51,16 @@ fn prompt_prints_env_for_bound_workspace_and_nested_subdirs() {
 
     // Custom --format template
     let fmt_out = env
-        .ctx()
+        .rlt()
         .current_dir(&nested)
-        .args(["prompt", "--format", "(ctx:{env})"])
+        .args(["prompt", "--format", "(rlt:{reality})"])
         .assert()
         .success()
         .get_output()
         .clone();
     assert_eq!(
         String::from_utf8_lossy(&fmt_out.stdout).trim(),
-        "(ctx:work)"
+        "(rlt:work)"
     );
     assert!(fmt_out.stderr.is_empty());
 }
@@ -71,7 +71,7 @@ fn prompt_is_silent_when_unbound_and_no_global() {
     let ws = env.create_plain_workspace("unbound");
 
     let out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["prompt"])
         .assert()
@@ -96,11 +96,11 @@ fn prompt_indicates_global_scope_when_unbound_and_global_active() {
     let unbound = env.create_plain_workspace("unbound");
     let bound = env.create_plain_workspace("bound");
 
-    env.ctx().args(["create", "base"]).assert().success();
-    env.ctx().args(["create", "work"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "base"]).assert().success();
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
         .current_dir(&bound)
-        .args(["use", "work"])
+        .args(["shift", "work"])
         .assert()
         .success();
 
@@ -111,7 +111,7 @@ fn prompt_indicates_global_scope_when_unbound_and_global_active() {
     );
     let mut state = BindingsState::load(&paths).unwrap();
     state.global = Some(GlobalBinding {
-        env: "base".to_string(),
+        reality: "base".to_string(),
         targets: vec![AgentTarget::Agents],
         projected_paths: Vec::new(),
     });
@@ -119,7 +119,7 @@ fn prompt_indicates_global_scope_when_unbound_and_global_active() {
 
     // Unbound dir shows global scope by default.
     let global_out = env
-        .ctx()
+        .rlt()
         .current_dir(&unbound)
         .args(["prompt"])
         .assert()
@@ -134,7 +134,7 @@ fn prompt_indicates_global_scope_when_unbound_and_global_active() {
 
     // --bare strips the global: prefix.
     let bare_out = env
-        .ctx()
+        .rlt()
         .current_dir(&unbound)
         .args(["prompt", "--bare"])
         .assert()
@@ -146,22 +146,22 @@ fn prompt_indicates_global_scope_when_unbound_and_global_active() {
 
     // --format wraps the resolved label.
     let fmt_out = env
-        .ctx()
+        .rlt()
         .current_dir(&unbound)
-        .args(["prompt", "--format", "(ctx:{env})"])
+        .args(["prompt", "--format", "(rlt:{reality})"])
         .assert()
         .success()
         .get_output()
         .clone();
     assert_eq!(
         String::from_utf8_lossy(&fmt_out.stdout).trim(),
-        "(ctx:global:base)"
+        "(rlt:global:base)"
     );
     assert!(fmt_out.stderr.is_empty());
 
     // Bound workspace takes precedence over global scope.
     let ws_out = env
-        .ctx()
+        .rlt()
         .current_dir(&bound)
         .args(["prompt"])
         .assert()
@@ -177,14 +177,14 @@ fn prompt_executes_within_5ms_budget() {
     let env = TestEnv::new();
     let ws = env.create_plain_workspace("speed");
 
-    env.ctx().args(["create", "fast"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "fast"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "fast"])
+        .args(["shift", "fast"])
         .assert()
         .success();
 
-    let bin = assert_cmd::cargo::cargo_bin("ctx");
+    let bin = assert_cmd::cargo::cargo_bin("rlt");
 
     // Warm filesystem page cache with one invocation.
     let _ = std::process::Command::new(&bin)
@@ -218,7 +218,7 @@ fn prompt_executes_within_5ms_budget() {
     let median = samples[samples.len() / 2];
     assert!(
         median.as_micros() < 5_000,
-        "expected ctx prompt median cold execution < 5ms, got {:?}",
+        "expected rlt prompt median cold execution < 5ms, got {:?}",
         median
     );
 }
@@ -227,7 +227,7 @@ fn prompt_executes_within_5ms_budget() {
 fn prompt_help_falls_through_to_clap() {
     let env = TestEnv::new();
     let out = env
-        .ctx()
+        .rlt()
         .args(["prompt", "--help"])
         .assert()
         .success()
@@ -236,22 +236,23 @@ fn prompt_help_falls_through_to_clap() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("--format"));
     assert!(stdout.contains("--bare"));
+    assert!(stdout.contains("{reality}"));
     assert!(out.stderr.is_empty());
 }
 
 #[test]
 fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
     let env = TestEnv::new();
-    env.ctx().args(["create", "alpha"]).assert().success();
-    env.ctx().args(["create", "beta"]).assert().success();
+    env.rlt().args(["create", "alpha"]).assert().success();
+    env.rlt().args(["create", "beta"]).assert().success();
 
     for (shell, expected_hook) in [
-        ("bash", "_ctx_env_names"),
-        ("zsh", "_ctx_env_names"),
-        ("fish", "__fish_ctx_env_names"),
+        ("bash", "_rlt_reality_names"),
+        ("zsh", "_rlt_reality_names"),
+        ("fish", "__fish_rlt_reality_names"),
     ] {
         let out = env
-            .ctx()
+            .rlt()
             .args(["completions", shell])
             .assert()
             .success()
@@ -267,7 +268,16 @@ fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
             !script.trim().is_empty(),
             "expected non-empty completion script for {shell}"
         );
-        for subcommand in ["create", "list", "remove", "use", "off", "status", "prompt", "completions"] {
+        for subcommand in [
+            "create",
+            "list",
+            "remove",
+            "shift",
+            "off",
+            "status",
+            "prompt",
+            "completions",
+        ] {
             assert!(
                 script.contains(subcommand),
                 "{shell} completion script missing subcommand '{subcommand}'"
@@ -288,7 +298,23 @@ fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
         );
         assert!(
             script.contains(expected_hook),
-            "{shell} completion script missing dynamic env hook '{expected_hook}'"
+            "{shell} completion script missing dynamic reality hook '{expected_hook}'"
+        );
+        assert!(
+            script.contains("reality/realities"),
+            "{shell} completion script must read the reality data layout"
+        );
+        assert!(
+            script.contains("reality.toml"),
+            "{shell} completion script must read reality.toml manifests"
+        );
+        assert!(
+            script.contains("rlt"),
+            "{shell} completion script must target rlt"
+        );
+        assert!(
+            !script.contains("ctx"),
+            "{shell} completion script must not contain legacy ctx branding"
         );
 
         // Validate shell syntax for bash (and zsh/fish when available on host).
@@ -299,7 +325,7 @@ fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
             _ => None,
         };
         if let Some((bin, args)) = syntax_check {
-            let script_path = env.workspaces_root.join(format!("ctx.{shell}"));
+            let script_path = env.workspaces_root.join(format!("rlt.{shell}"));
             fs::write(&script_path, &script).unwrap();
             let status = std::process::Command::new(bin)
                 .args(&args)
@@ -314,25 +340,28 @@ fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
         }
     }
 
-    // Smoke-test the bash dynamic env-name hook against real XDG envs directory.
+    // Smoke-test the bash dynamic env-name hook against real XDG realities directory.
     let bash_out = env
-        .ctx()
+        .rlt()
         .args(["completions", "bash"])
         .assert()
         .success()
         .get_output()
         .clone();
     let bash_script = String::from_utf8(bash_out.stdout).unwrap();
-    let script_path = env.workspaces_root.join("ctx_hook.bash");
+    let script_path = env.workspaces_root.join("rlt_hook.bash");
     fs::write(&script_path, &bash_script).unwrap();
     let hook_out = std::process::Command::new("bash")
         .arg("-c")
-        .arg(format!("source '{}' && _ctx_env_names", script_path.display()))
+        .arg(format!(
+            "source '{}' && _rlt_reality_names",
+            script_path.display()
+        ))
         .env("HOME", &env.home)
         .env("XDG_CONFIG_HOME", &env.config_home)
         .env("XDG_DATA_HOME", &env.data_home)
         .output()
-        .expect("run bash dynamic env hook");
+        .expect("run bash dynamic reality hook");
     assert!(
         hook_out.status.success(),
         "bash hook failed: {}",

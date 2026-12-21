@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -14,27 +14,29 @@ use crate::config::XdgPaths;
 
 #[derive(Debug, Error)]
 pub enum DomainError {
-    #[error("invalid environment name '{name}': {reason}")]
-    InvalidEnvName { name: String, reason: String },
+    #[error("invalid reality name '{name}': {reason}")]
+    InvalidRealityName { name: String, reason: String },
 
-    #[error("environment '{0}' already exists")]
-    EnvAlreadyExists(String),
+    #[error("reality '{0}' already exists")]
+    RealityAlreadyExists(String),
 
-    #[error("environment '{0}' does not exist")]
-    EnvNotFound(String),
+    #[error("reality '{0}' does not exist")]
+    RealityNotFound(String),
 
     #[error(
-        "cannot remove environment '{env}': still bound to {count} living workspace(s):\n{list}\nUse `ctx remove {env} --force` to unbind and unproject them first."
+        "cannot remove reality '{reality}': still bound to {count} living workspace(s):\n{list}\nUse `rlt remove {reality} --force` to unbind and unproject them first."
     )]
-    EnvStillBound {
-        env: String,
+    RealityStillBound {
+        reality: String,
         count: usize,
         list: String,
     },
 }
 
 /// Supported AI coding agent runtime targets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ValueEnum,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentTarget {
     /// `.agents`-compatible agents (`.agents/skills/`, `.agents/rules/`).
@@ -71,20 +73,20 @@ impl fmt::Display for AgentTarget {
     }
 }
 
-/// Validate an environment name.
+/// Validate a Reality name.
 ///
 /// Names must be non-empty, <= 64 chars, start with an ASCII alphanumeric character,
 /// and contain only ASCII letters, digits, hyphens (`-`), or underscores (`_`).
-pub fn validate_env_name(name: &str) -> Result<()> {
+pub fn validate_reality_name(name: &str) -> Result<()> {
     if name.is_empty() {
-        return Err(DomainError::InvalidEnvName {
+        return Err(DomainError::InvalidRealityName {
             name: name.to_string(),
             reason: "name cannot be empty".to_string(),
         }
         .into());
     }
     if name.len() > 64 {
-        return Err(DomainError::InvalidEnvName {
+        return Err(DomainError::InvalidRealityName {
             name: name.to_string(),
             reason: "name must be 64 characters or fewer".to_string(),
         }
@@ -93,14 +95,14 @@ pub fn validate_env_name(name: &str) -> Result<()> {
     let mut chars = name.chars();
     let first = chars.next().unwrap();
     if !first.is_ascii_alphanumeric() {
-        return Err(DomainError::InvalidEnvName {
+        return Err(DomainError::InvalidRealityName {
             name: name.to_string(),
             reason: "must start with an ASCII letter or digit".to_string(),
         }
         .into());
     }
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(DomainError::InvalidEnvName {
+        return Err(DomainError::InvalidRealityName {
             name: name.to_string(),
             reason: "only ASCII letters, digits, '-', and '_' are allowed".to_string(),
         }
@@ -109,9 +111,9 @@ pub fn validate_env_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Declarative TOML manifest for a closed, self-contained Environment (ADR-0002).
+/// Declarative TOML manifest for a closed, self-contained Reality (ADR-0002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnvironmentManifest {
+pub struct RealityManifest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -122,7 +124,7 @@ pub struct EnvironmentManifest {
     pub rules: Vec<RuleEntry>,
 }
 
-impl EnvironmentManifest {
+impl RealityManifest {
     pub fn new(name: String, description: Option<String>) -> Self {
         Self {
             name,
@@ -134,9 +136,9 @@ impl EnvironmentManifest {
     }
 
     pub fn load(paths: &XdgPaths, name: &str) -> Result<Self> {
-        let file = paths.env_manifest_file(name);
+        let file = paths.reality_manifest_file(name);
         if !file.exists() {
-            return Err(DomainError::EnvNotFound(name.to_string()).into());
+            return Err(DomainError::RealityNotFound(name.to_string()).into());
         }
         let raw = fs::read_to_string(&file)
             .with_context(|| format!("failed to read manifest {}", file.display()))?;
@@ -144,7 +146,7 @@ impl EnvironmentManifest {
     }
 
     pub fn save(&self, paths: &XdgPaths) -> Result<()> {
-        let file = paths.env_manifest_file(&self.name);
+        let file = paths.reality_manifest_file(&self.name);
         let raw = self.to_toml_string()?;
         write_atomic(&file, raw.as_bytes())
     }
@@ -158,17 +160,17 @@ impl EnvironmentManifest {
     }
 
     pub fn list_names(paths: &XdgPaths) -> Result<Vec<String>> {
-        let dir = paths.envs_dir();
+        let dir = paths.realities_dir();
         if !dir.exists() {
             return Ok(Vec::new());
         }
         let mut names = Vec::new();
         for entry in fs::read_dir(&dir)
-            .with_context(|| format!("failed to read envs dir {}", dir.display()))?
+            .with_context(|| format!("failed to read realities dir {}", dir.display()))?
         {
             let entry = entry?;
             let path = entry.path();
-            if path.is_dir() && path.join("env.toml").exists() {
+            if path.is_dir() && path.join("reality.toml").exists() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                     names.push(name.to_string());
                 }
@@ -179,19 +181,19 @@ impl EnvironmentManifest {
     }
 
     pub fn load_all(paths: &XdgPaths) -> Result<Vec<Self>> {
-        let mut envs = Vec::new();
+        let mut realities = Vec::new();
         for name in Self::list_names(paths)? {
-            envs.push(Self::load(paths, &name)?);
+            realities.push(Self::load(paths, &name)?);
         }
-        Ok(envs)
+        Ok(realities)
     }
 
     pub fn create_empty(paths: &XdgPaths, name: &str, description: Option<String>) -> Result<Self> {
-        validate_env_name(name)?;
+        validate_reality_name(name)?;
         paths.ensure_dirs()?;
-        let env_dir = paths.env_dir(name);
-        if env_dir.join("env.toml").exists() {
-            return Err(DomainError::EnvAlreadyExists(name.to_string()).into());
+        let reality_dir = paths.reality_dir(name);
+        if reality_dir.join("reality.toml").exists() {
+            return Err(DomainError::RealityAlreadyExists(name.to_string()).into());
         }
         let manifest = Self::new(name.to_string(), description);
         manifest.save(paths)?;
@@ -204,21 +206,21 @@ impl EnvironmentManifest {
         source_name: &str,
         description_override: Option<String>,
     ) -> Result<Self> {
-        validate_env_name(new_name)?;
+        validate_reality_name(new_name)?;
         paths.ensure_dirs()?;
-        if paths.env_manifest_file(new_name).exists() {
-            return Err(DomainError::EnvAlreadyExists(new_name.to_string()).into());
+        if paths.reality_manifest_file(new_name).exists() {
+            return Err(DomainError::RealityAlreadyExists(new_name.to_string()).into());
         }
         let source = Self::load(paths, source_name)?;
-        let source_env_dir = paths.env_dir(source_name);
-        let new_env_dir = paths.env_dir(new_name);
+        let source_reality_dir = paths.reality_dir(source_name);
+        let new_reality_dir = paths.reality_dir(new_name);
 
         let mut skills = Vec::with_capacity(source.skills.len());
         for skill in source.skills {
             let mut cloned = skill.clone();
             if let Some(resolved) = &skill.resolved_path {
-                if let Ok(rel) = resolved.strip_prefix(&source_env_dir) {
-                    let dst = new_env_dir.join(rel);
+                if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
+                    let dst = new_reality_dir.join(rel);
                     if resolved.exists() || is_symlink(resolved) {
                         copy_entry_recursive(resolved, &dst)?;
                     }
@@ -228,9 +230,9 @@ impl EnvironmentManifest {
                 skill.source,
                 SkillSource::LocalStore { .. } | SkillSource::Git { .. }
             ) {
-                let src = paths.env_skills_dir(source_name).join(&skill.name);
+                let src = paths.reality_skills_dir(source_name).join(&skill.name);
                 if src.exists() || is_symlink(&src) {
-                    let dst = paths.env_skills_dir(new_name).join(&skill.name);
+                    let dst = paths.reality_skills_dir(new_name).join(&skill.name);
                     copy_entry_recursive(&src, &dst)?;
                 }
             }
@@ -241,8 +243,8 @@ impl EnvironmentManifest {
         for rule in source.rules {
             let mut cloned = rule.clone();
             if let Some(resolved) = &rule.resolved_path {
-                if let Ok(rel) = resolved.strip_prefix(&source_env_dir) {
-                    let dst = new_env_dir.join(rel);
+                if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
+                    let dst = new_reality_dir.join(rel);
                     if resolved.exists() || is_symlink(resolved) {
                         copy_entry_recursive(resolved, &dst)?;
                     }
@@ -250,11 +252,11 @@ impl EnvironmentManifest {
                 }
             } else if matches!(rule.source, RuleSource::Store { .. }) {
                 let src = paths
-                    .env_rules_dir(source_name)
+                    .reality_rules_dir(source_name)
                     .join(format!("{}.md", rule.slug));
                 if src.exists() || is_symlink(&src) {
                     let dst = paths
-                        .env_rules_dir(new_name)
+                        .reality_rules_dir(new_name)
                         .join(format!("{}.md", rule.slug));
                     copy_entry_recursive(&src, &dst)?;
                 }
@@ -279,31 +281,28 @@ impl EnvironmentManifest {
         manifest_path: &Path,
         description_override: Option<String>,
     ) -> Result<Self> {
-        validate_env_name(name)?;
+        validate_reality_name(name)?;
         paths.ensure_dirs()?;
-        if paths.env_manifest_file(name).exists() {
-            return Err(DomainError::EnvAlreadyExists(name.to_string()).into());
+        if paths.reality_manifest_file(name).exists() {
+            return Err(DomainError::RealityAlreadyExists(name.to_string()).into());
         }
 
-        let raw = fs::read_to_string(manifest_path).with_context(|| {
-            format!("failed to read manifest file {}", manifest_path.display())
-        })?;
-        let parsed_value: toml::Value = toml::from_str(&raw).with_context(|| {
-            format!("failed to parse manifest {}", manifest_path.display())
-        })?;
+        let raw = fs::read_to_string(manifest_path)
+            .with_context(|| format!("failed to read manifest file {}", manifest_path.display()))?;
+        let parsed_value: toml::Value = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse manifest {}", manifest_path.display()))?;
 
         if let Some(table) = parsed_value.as_table() {
             if table.contains_key("extends") {
                 bail!(
-                    "manifest '{}' contains unsupported field 'extends': environments are strictly closed without runtime inheritance (ADR-0002). Use `ctx create {name} --from <source>` to clone instead.",
+                    "manifest '{}' contains unsupported field 'extends': realities are strictly closed without runtime inheritance (ADR-0002). Use `rlt create {name} --from <source>` to clone instead.",
                     manifest_path.display()
                 );
             }
         }
 
-        let imported: Self = toml::from_str(&raw).with_context(|| {
-            format!("failed to parse manifest {}", manifest_path.display())
-        })?;
+        let imported: Self = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse manifest {}", manifest_path.display()))?;
 
         validate_imported_manifest(&imported, manifest_path)?;
 
@@ -313,17 +312,14 @@ impl EnvironmentManifest {
                 let needs_materialize = match &skill.resolved_path {
                     None => true,
                     Some(resolved) => {
-                        resolved.starts_with(paths.envs_dir())
-                            && !resolved.starts_with(paths.env_dir(name))
+                        resolved.starts_with(paths.realities_dir())
+                            && !resolved.starts_with(paths.reality_dir(name))
                     }
                 };
                 if needs_materialize {
-                    let src = skill
-                        .resolved_path
-                        .as_deref()
-                        .unwrap_or(origin.as_path());
+                    let src = skill.resolved_path.as_deref().unwrap_or(origin.as_path());
                     if src.exists() || is_symlink(src) {
-                        let dst = paths.env_skills_dir(name).join(&skill.name);
+                        let dst = paths.reality_skills_dir(name).join(&skill.name);
                         copy_entry_recursive(src, &dst)?;
                         skill.resolved_path = Some(dst);
                     }
@@ -337,17 +333,16 @@ impl EnvironmentManifest {
                 let needs_materialize = match &rule.resolved_path {
                     None => true,
                     Some(resolved) => {
-                        resolved.starts_with(paths.envs_dir())
-                            && !resolved.starts_with(paths.env_dir(name))
+                        resolved.starts_with(paths.realities_dir())
+                            && !resolved.starts_with(paths.reality_dir(name))
                     }
                 };
                 if needs_materialize {
-                    let src = rule
-                        .resolved_path
-                        .as_deref()
-                        .unwrap_or(origin.as_path());
+                    let src = rule.resolved_path.as_deref().unwrap_or(origin.as_path());
                     if src.exists() || is_symlink(src) {
-                        let dst = paths.env_rules_dir(name).join(format!("{}.md", rule.slug));
+                        let dst = paths
+                            .reality_rules_dir(name)
+                            .join(format!("{}.md", rule.slug));
                         copy_entry_recursive(src, &dst)?;
                         rule.resolved_path = Some(dst);
                     }
@@ -367,7 +362,7 @@ impl EnvironmentManifest {
     }
 }
 
-fn validate_imported_manifest(manifest: &EnvironmentManifest, manifest_path: &Path) -> Result<()> {
+fn validate_imported_manifest(manifest: &RealityManifest, manifest_path: &Path) -> Result<()> {
     let mut seen_skills = BTreeSet::new();
     for skill in &manifest.skills {
         if skill.name.trim().is_empty() {
@@ -502,14 +497,14 @@ pub enum SkillSource {
     },
 }
 
-/// Installed Skill entry in an environment manifest.
+/// Installed Skill entry in a Reality manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillEntry {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub source: SkillSource,
-    /// Optional resolved filesystem path (used when materialized in store/env).
+    /// Optional resolved filesystem path (used when materialized in store/reality).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_path: Option<PathBuf>,
 }
@@ -528,7 +523,7 @@ pub enum RuleSource {
     },
 }
 
-/// Installed Rule entry in an environment manifest.
+/// Installed Rule entry in a Reality manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleEntry {
     pub slug: String,
@@ -539,7 +534,7 @@ pub struct RuleEntry {
     pub resolved_path: Option<PathBuf>,
 }
 
-/// Central binding registry mapping canonical workspace root paths to active bindings.
+/// Central bindings state mapping canonical workspace root paths to active bindings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingsState {
     #[serde(default)]
@@ -548,10 +543,10 @@ pub struct BindingsState {
     pub global: Option<GlobalBinding>,
 }
 
-/// Active binding between a workspace directory and an environment.
+/// Active binding between a workspace directory and a Reality.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceBinding {
-    pub env: String,
+    pub reality: String,
     pub targets: Vec<AgentTarget>,
     #[serde(default)]
     pub projected_paths: Vec<String>,
@@ -559,10 +554,10 @@ pub struct WorkspaceBinding {
     pub collisions: Vec<String>,
 }
 
-/// Optional explicit machine-global scope binding (`ctx global use <env>`).
+/// Optional explicit machine-global scope binding (`rlt global use <reality>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalBinding {
-    pub env: String,
+    pub reality: String,
     pub targets: Vec<AgentTarget>,
     #[serde(default)]
     pub projected_paths: Vec<String>,
@@ -586,18 +581,18 @@ impl BindingsState {
         write_atomic(&file, raw.as_bytes())
     }
 
-    /// Return all living (currently existing on disk) workspace roots bound to `env`.
-    pub fn living_workspaces_for(&self, env: &str) -> Vec<PathBuf> {
+    /// Return all living (currently existing on disk) workspace roots bound to `reality`.
+    pub fn living_workspaces_for(&self, reality: &str) -> Vec<PathBuf> {
         self.workspaces
             .iter()
-            .filter(|(path, binding)| binding.env == env && path.exists())
+            .filter(|(path, binding)| binding.reality == reality && path.exists())
             .map(|(path, _)| path.clone())
             .collect()
     }
 
-    /// Count living workspaces bound to `env`.
-    pub fn living_count_for(&self, env: &str) -> usize {
-        self.living_workspaces_for(env).len()
+    /// Count living workspaces bound to `reality`.
+    pub fn living_count_for(&self, reality: &str) -> usize {
+        self.living_workspaces_for(reality).len()
     }
 
     /// Remove bindings whose workspace directory no longer exists on disk.
@@ -625,32 +620,32 @@ impl BindingsState {
     }
 }
 
-/// Resolve the target environment name from an explicit `--env` flag or the active
-/// Workspace Binding of `cwd`, validating that the environment manifest exists.
-pub fn resolve_target_env(
+/// Resolve the target Reality name from an explicit `--reality` flag or the active
+/// Workspace Binding of `cwd`, validating that the Reality manifest exists.
+pub fn resolve_target_reality(
     paths: &XdgPaths,
     cwd: &Path,
-    env_override: Option<&str>,
+    reality_override: Option<&str>,
 ) -> Result<String> {
-    if let Some(name) = env_override {
-        let _ = EnvironmentManifest::load(paths, name)?;
+    if let Some(name) = reality_override {
+        let _ = RealityManifest::load(paths, name)?;
         return Ok(name.to_string());
     }
 
     let canonical = canonicalize_workspace(cwd)?;
     let state = BindingsState::load(paths)?;
     if let Some((_, binding)) = state.find_for_dir(&canonical) {
-        let _ = EnvironmentManifest::load(paths, &binding.env)?;
-        return Ok(binding.env.clone());
+        let _ = RealityManifest::load(paths, &binding.reality)?;
+        return Ok(binding.reality.clone());
     }
 
     bail!(
-        "no active environment in current workspace '{}'; pass --env <name> or activate one with `ctx use <env>`",
+        "no active reality in current workspace '{}'; pass --reality <reality> or shift to one with `rlt shift <reality>`",
         canonical.display()
     )
 }
 
-/// Canonicalize a workspace directory path for registry keys.
+/// Canonicalize a workspace directory path for binding keys.
 pub fn canonicalize_workspace(dir: &Path) -> Result<PathBuf> {
     if !dir.exists() {
         bail!("workspace directory does not exist: {}", dir.display());
@@ -667,10 +662,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -688,7 +680,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
     fs::rename(&tmp_path, path).with_context(|| {
         let _ = fs::remove_file(&tmp_path);
-        format!("failed to rename {} to {}", tmp_path.display(), path.display())
+        format!(
+            "failed to rename {} to {}",
+            tmp_path.display(),
+            path.display()
+        )
     })
 }
 
@@ -699,8 +695,8 @@ fn is_symlink(path: &Path) -> bool {
 }
 
 fn copy_entry_recursive(src: &Path, dst: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(src)
-        .with_context(|| format!("failed to stat {}", src.display()))?;
+    let meta =
+        fs::symlink_metadata(src).with_context(|| format!("failed to stat {}", src.display()))?;
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
@@ -735,13 +731,8 @@ fn copy_entry_recursive(src: &Path, dst: &Path) -> Result<()> {
         }
         return Ok(());
     }
-    fs::copy(src, dst).with_context(|| {
-        format!(
-            "failed to copy {} to {}",
-            src.display(),
-            dst.display()
-        )
-    })?;
+    fs::copy(src, dst)
+        .with_context(|| format!("failed to copy {} to {}", src.display(), dst.display()))?;
     Ok(())
 }
 

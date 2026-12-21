@@ -5,9 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use common::TestEnv;
-use ctx::git_source::{CommitSnapshot, DiscoveredSkill, GitSkillSpec, select_skills};
-use ctx::ui::Prompter;
 use predicates::prelude::*;
+use reality::git_source::{select_skills, CommitSnapshot, DiscoveredSkill, GitSkillSpec};
+use reality::ui::Prompter;
 use serde_json::Value;
 
 fn write_skill(root: &Path, rel_dir: &str, name: &str, description: &str, body: &str) {
@@ -17,9 +17,7 @@ fn write_skill(root: &Path, rel_dir: &str, name: &str, description: &str, body: 
         root.join(rel_dir)
     };
     fs::create_dir_all(&dir).expect("create skill dir");
-    let content = format!(
-        "---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
-    );
+    let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
     fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
 }
 
@@ -62,55 +60,68 @@ fn single_skill_repo_auto_installs_and_locks_commit_and_hash() {
     let remotes = make_remotes_root(&env);
     let repo_dir = remotes.join("acme").join("single-skill");
     init_git_repo(&env, &repo_dir);
-    write_skill(&repo_dir, "", "rust-helper", "Rust helper skill", "# Rust v1");
+    write_skill(
+        &repo_dir,
+        "",
+        "rust-helper",
+        "Rust helper skill",
+        "# Rust v1",
+    );
     let commit = commit_all(&env, &repo_dir, "initial v1");
 
     let ws = env.create_git_workspace("proj-a");
 
-    env.ctx().args(["create", "dev"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "dev"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "dev"])
+        .args(["shift", "dev"])
         .assert()
         .success();
 
     let out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
-        .env("CTX_GIT_BASE_URL", format!("file://{}", remotes.display()))
+        .env("RLT_GIT_BASE_URL", format!("file://{}", remotes.display()))
         .args(["install", "acme/single-skill", "--json"])
         .output()
-        .expect("run ctx install");
+        .expect("run rlt install");
     assert!(
         out.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let payload: Value = serde_json::from_slice(&out.stdout).expect("parse json");
+    assert_eq!(payload["reality"], "dev");
+    assert!(payload.get("env").is_none());
     assert_eq!(payload["name"], "rust-helper");
     assert_eq!(payload["source_kind"], "git");
     assert_eq!(payload["commit"], commit);
-    assert!(payload["content_hash"].as_str().unwrap().starts_with("sha256:"));
+    assert!(payload["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
     assert_eq!(payload["reused_cache"], false);
     assert_eq!(payload["refreshed_workspaces"], 1);
 
     let projected = ws.join(".agents/skills/rust-helper/SKILL.md");
     assert!(projected.is_file());
-    assert!(fs::read_to_string(&projected).unwrap().contains("# Rust v1"));
+    assert!(fs::read_to_string(&projected)
+        .unwrap()
+        .contains("# Rust v1"));
     env.assert_git_clean(&ws);
 
-    let manifest = fs::read_to_string(env.env_manifest_path("dev")).unwrap();
+    let manifest = fs::read_to_string(env.reality_manifest_path("dev")).unwrap();
     assert!(manifest.contains(&format!("commit = \"{commit}\"")));
     assert!(manifest.contains("kind = \"git\""));
     assert!(manifest.contains("content_hash = \"sha256:"));
 
-    // Verify `ctx packages --json` exposes git source metadata.
+    // Verify `rlt packages --json` exposes git source metadata.
     let pkg_out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["packages", "--json"])
         .output()
-        .expect("run ctx packages");
+        .expect("run rlt packages");
     assert!(pkg_out.status.success());
     let pkgs: Value = serde_json::from_slice(&pkg_out.stdout).expect("parse packages json");
     assert_eq!(pkgs[0]["name"], "rust-helper");
@@ -126,11 +137,11 @@ fn full_file_url_install_works() {
     write_skill(&repo_dir, "", "solo", "Solo skill", "# Solo body");
     let commit = commit_all(&env, &repo_dir, "initial");
 
-    env.ctx().args(["create", "dev"]).assert().success();
+    env.rlt().args(["create", "dev"]).assert().success();
     let url = format!("file://{}", repo_dir.display());
     let out = env
-        .ctx()
-        .args(["install", &url, "--env", "dev", "--json"])
+        .rlt()
+        .args(["install", &url, "--reality", "dev", "--json"])
         .output()
         .expect("install file://");
     assert!(
@@ -155,11 +166,11 @@ fn multi_skill_repo_non_tty_lists_skills_and_exits_nonzero() {
     write_skill(&repo_dir, "skills/gamma", "gamma", "Gamma skill", "# Gamma");
     commit_all(&env, &repo_dir, "three skills");
 
-    env.ctx().args(["create", "dev"]).assert().success();
+    env.rlt().args(["create", "dev"]).assert().success();
 
-    env.ctx()
-        .env("CTX_GIT_BASE_URL", format!("file://{}", remotes.display()))
-        .args(["install", "acme/monorepo", "--env", "dev"])
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", format!("file://{}", remotes.display()))
+        .args(["install", "acme/monorepo", "--reality", "dev"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("alpha"))
@@ -180,16 +191,16 @@ fn multi_skill_repo_installs_selected_skills_and_all_flag() {
     commit_all(&env, &repo_dir, "three skills");
 
     let ws_sel = env.create_git_workspace("ws-sel");
-    env.ctx().args(["create", "subset"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "subset"]).assert().success();
+    env.rlt()
         .current_dir(&ws_sel)
-        .args(["use", "subset"])
+        .args(["shift", "subset"])
         .assert()
         .success();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws_sel)
-        .env("CTX_GIT_BASE_URL", format!("file://{}", remotes.display()))
+        .env("RLT_GIT_BASE_URL", format!("file://{}", remotes.display()))
         .args(["install", "acme/monorepo@alpha,gamma"])
         .assert()
         .success();
@@ -198,12 +209,19 @@ fn multi_skill_repo_installs_selected_skills_and_all_flag() {
     assert!(ws_sel.join(".agents/skills/gamma/SKILL.md").is_file());
     assert!(!ws_sel.join(".agents/skills/beta").exists());
 
-    // `--all` installs all three skills into another env.
-    env.ctx().args(["create", "full"]).assert().success();
+    // `--all` installs all three skills into another Reality.
+    env.rlt().args(["create", "full"]).assert().success();
     let out = env
-        .ctx()
-        .env("CTX_GIT_BASE_URL", format!("file://{}", remotes.display()))
-        .args(["install", "acme/monorepo", "--all", "--env", "full", "--json"])
+        .rlt()
+        .env("RLT_GIT_BASE_URL", format!("file://{}", remotes.display()))
+        .args([
+            "install",
+            "acme/monorepo",
+            "--all",
+            "--reality",
+            "full",
+            "--json",
+        ])
         .output()
         .expect("install --all");
     assert!(
@@ -301,16 +319,16 @@ fn ref_pinning_tag_branch_sha_and_missing_errors() {
     let base_url = format!("file://{}", remotes.display());
 
     // Pin to tag v1.0.0
-    env.ctx().args(["create", "tag-env"]).assert().success();
+    env.rlt().args(["create", "tag-reality"]).assert().success();
     let ws_tag = env.create_git_workspace("ws-tag");
-    env.ctx()
+    env.rlt()
         .current_dir(&ws_tag)
-        .args(["use", "tag-env"])
+        .args(["shift", "tag-reality"])
         .assert()
         .success();
-    env.ctx()
+    env.rlt()
         .current_dir(&ws_tag)
-        .env("CTX_GIT_BASE_URL", &base_url)
+        .env("RLT_GIT_BASE_URL", &base_url)
         .args(["install", "acme/versioned@lint#v1.0.0"])
         .assert()
         .success();
@@ -321,15 +339,18 @@ fn ref_pinning_tag_branch_sha_and_missing_errors() {
     );
 
     // Pin to branch canary
-    env.ctx().args(["create", "branch-env"]).assert().success();
+    env.rlt()
+        .args(["create", "branch-reality"])
+        .assert()
+        .success();
     let out = env
-        .ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
         .args([
             "install",
             "acme/versioned@lint#canary",
-            "--env",
-            "branch-env",
+            "--reality",
+            "branch-reality",
             "--json",
         ])
         .output()
@@ -340,15 +361,15 @@ fn ref_pinning_tag_branch_sha_and_missing_errors() {
 
     // Pin to exact commit SHA (short prefix)
     let short_v1 = &sha_v1[..10];
-    env.ctx().args(["create", "sha-env"]).assert().success();
+    env.rlt().args(["create", "sha-reality"]).assert().success();
     let out_sha = env
-        .ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
         .args([
             "install",
             &format!("acme/versioned@lint#{short_v1}"),
-            "--env",
-            "sha-env",
+            "--reality",
+            "sha-reality",
             "--json",
         ])
         .output()
@@ -358,25 +379,35 @@ fn ref_pinning_tag_branch_sha_and_missing_errors() {
     assert_eq!(sha_payload["commit"], sha_v1);
 
     // Missing skill name fails clearly.
-    env.ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
-        .args(["install", "acme/versioned@does-not-exist", "--env", "tag-env"])
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args([
+            "install",
+            "acme/versioned@does-not-exist",
+            "--reality",
+            "tag-reality",
+        ])
         .assert()
         .failure()
         .stderr(predicate::str::contains("does-not-exist"))
         .stderr(predicate::str::contains("Available skills"));
 
     // Missing ref fails clearly.
-    env.ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
-        .args(["install", "acme/versioned@lint#no-such-ref", "--env", "tag-env"])
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args([
+            "install",
+            "acme/versioned@lint#no-such-ref",
+            "--reality",
+            "tag-reality",
+        ])
         .assert()
         .failure()
         .stderr(predicate::str::contains("no-such-ref"));
 }
 
 #[test]
-fn offline_cache_reuse_across_environments_after_remote_deleted() {
+fn offline_cache_reuse_across_realities_after_remote_deleted() {
     let env = TestEnv::new();
     let remotes = make_remotes_root(&env);
     let repo_dir = remotes.join("acme").join("cached-skill");
@@ -385,17 +416,17 @@ fn offline_cache_reuse_across_environments_after_remote_deleted() {
     let commit = commit_all(&env, &repo_dir, "initial");
 
     let base_url = format!("file://{}", remotes.display());
-    env.ctx().args(["create", "env-one"]).assert().success();
-    env.ctx().args(["create", "env-two"]).assert().success();
+    env.rlt().args(["create", "reality-one"]).assert().success();
+    env.rlt().args(["create", "reality-two"]).assert().success();
 
     let first_out = env
-        .ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
         .args([
             "install",
             &format!("acme/cached-skill#{commit}"),
-            "--env",
-            "env-one",
+            "--reality",
+            "reality-one",
             "--json",
         ])
         .output()
@@ -404,18 +435,18 @@ fn offline_cache_reuse_across_environments_after_remote_deleted() {
     let first: Value = serde_json::from_slice(&first_out.stdout).expect("parse json");
     assert_eq!(first["reused_cache"], false);
 
-    // Delete upstream repository completely to simulate 100% offline environment.
+    // Delete upstream repository completely to simulate a 100% offline Reality.
     fs::remove_dir_all(&repo_dir).expect("delete upstream repo");
     assert!(!repo_dir.exists());
 
     let second_out = env
-        .ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
         .args([
             "install",
             &format!("acme/cached-skill#{commit}"),
-            "--env",
-            "env-two",
+            "--reality",
+            "reality-two",
             "--json",
         ])
         .output()
@@ -443,22 +474,22 @@ fn update_fetches_newer_commit_and_propagates_to_all_bound_workspaces() {
     let ws1 = env.create_git_workspace("ws1");
     let ws2 = env.create_git_workspace("ws2");
 
-    env.ctx().args(["create", "team"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "team"]).assert().success();
+    env.rlt()
         .current_dir(&ws1)
-        .args(["use", "team"])
+        .args(["shift", "team"])
         .assert()
         .success();
-    env.ctx()
+    env.rlt()
         .current_dir(&ws2)
-        .args(["use", "team"])
+        .args(["shift", "team"])
         .assert()
         .success();
 
     let base_url = format!("file://{}", remotes.display());
-    env.ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
-        .args(["install", "acme/live-skill", "--env", "team"])
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args(["install", "acme/live-skill", "--reality", "team"])
         .assert()
         .success();
 
@@ -479,16 +510,18 @@ fn update_fetches_newer_commit_and_propagates_to_all_bound_workspaces() {
     assert_ne!(c1, c2);
 
     let upd_out = env
-        .ctx()
-        .args(["update", "--env", "team", "--json"])
+        .rlt()
+        .args(["update", "--reality", "team", "--json"])
         .output()
-        .expect("run ctx update");
+        .expect("run rlt update");
     assert!(
         upd_out.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&upd_out.stderr)
     );
     let report: Value = serde_json::from_slice(&upd_out.stdout).expect("parse update json");
+    assert_eq!(report["reality"], "team");
+    assert!(report.get("env").is_none());
     assert_eq!(report["updated_count"], 1);
     assert_eq!(report["refreshed_workspaces"], 2);
     assert_eq!(report["items"][0]["status"], "updated");
@@ -520,17 +553,22 @@ fn update_leaves_sha_pinned_skill_unchanged() {
     let c1 = commit_all(&env, &repo_dir, "v1");
 
     let ws = env.create_git_workspace("ws-pin");
-    env.ctx().args(["create", "pinned"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "pinned"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "pinned"])
+        .args(["shift", "pinned"])
         .assert()
         .success();
 
     let base_url = format!("file://{}", remotes.display());
-    env.ctx()
-        .env("CTX_GIT_BASE_URL", &base_url)
-        .args(["install", &format!("acme/pinned-skill#{c1}"), "--env", "pinned"])
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args([
+            "install",
+            &format!("acme/pinned-skill#{c1}"),
+            "--reality",
+            "pinned",
+        ])
         .assert()
         .success();
 
@@ -539,10 +577,10 @@ fn update_leaves_sha_pinned_skill_unchanged() {
     let _c2 = commit_all(&env, &repo_dir, "v2");
 
     let upd_out = env
-        .ctx()
-        .args(["update", "strict", "--env", "pinned", "--json"])
+        .rlt()
+        .args(["update", "strict", "--reality", "pinned", "--json"])
         .output()
-        .expect("run ctx update");
+        .expect("run rlt update");
     assert!(upd_out.status.success());
     let report: Value = serde_json::from_slice(&upd_out.stdout).expect("parse json");
     assert_eq!(report["updated_count"], 0);
@@ -560,9 +598,15 @@ fn update_leaves_sha_pinned_skill_unchanged() {
 #[test]
 fn editable_flag_rejected_for_git_source() {
     let env = TestEnv::new();
-    env.ctx().args(["create", "dev"]).assert().success();
-    env.ctx()
-        .args(["install", "acme/some-repo", "--editable", "--env", "dev"])
+    env.rlt().args(["create", "dev"]).assert().success();
+    env.rlt()
+        .args([
+            "install",
+            "acme/some-repo",
+            "--editable",
+            "--reality",
+            "dev",
+        ])
         .assert()
         .failure()
         .stderr(predicate::str::contains("--editable"));

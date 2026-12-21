@@ -7,7 +7,7 @@ use std::process::Command as StdCommand;
 use assert_cmd::Command;
 use tempfile::TempDir;
 
-/// Hermetic filesystem fixture for black-box `ctx` CLI integration tests.
+/// Hermetic filesystem fixture for black-box `rlt` CLI integration tests.
 ///
 /// Isolates `HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` in a temporary
 /// directory so tests never touch the developer's real configuration or data.
@@ -40,9 +40,9 @@ impl TestEnv {
         }
     }
 
-    /// Return a `ctx` command configured with hermetic environment variables.
-    pub fn ctx(&self) -> Command {
-        let mut cmd = Command::cargo_bin("ctx").expect("locate ctx binary");
+    /// Return an `rlt` command configured with hermetic HOME/XDG variables.
+    pub fn rlt(&self) -> Command {
+        let mut cmd = Command::cargo_bin("rlt").expect("locate rlt binary");
         cmd.env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env("XDG_DATA_HOME", &self.data_home)
@@ -105,13 +105,13 @@ impl TestEnv {
         fs::read_to_string(dir.join(".git/info/exclude")).unwrap_or_default()
     }
 
-    /// Path to the managed environment manifest TOML inside XDG data home.
-    pub fn env_manifest_path(&self, env_name: &str) -> PathBuf {
+    /// Path to the managed Reality manifest TOML inside XDG data home.
+    pub fn reality_manifest_path(&self, reality_name: &str) -> PathBuf {
         self.data_home
-            .join("ctx")
-            .join("envs")
-            .join(env_name)
-            .join("env.toml")
+            .join("reality")
+            .join("realities")
+            .join(reality_name)
+            .join("reality.toml")
     }
 }
 

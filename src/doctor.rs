@@ -7,13 +7,13 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    AgentTarget, BindingsState, EnvironmentManifest, RuleSource, SkillSource, WorkspaceBinding,
+    AgentTarget, BindingsState, RealityManifest, RuleSource, SkillSource, WorkspaceBinding,
+};
+use crate::projection::{
+    compute_desired_entries, find_git_info_exclude, is_git_tracked, reconcile_workspace,
+    GIT_EXCLUDE_END, GIT_EXCLUDE_START,
 };
 use crate::rules::{CODEX_OVERRIDE_FILE, CODEX_OVERRIDE_HEADER};
-use crate::projection::{
-    GIT_EXCLUDE_END, GIT_EXCLUDE_START, compute_desired_entries, find_git_info_exclude,
-    is_git_tracked, reconcile_workspace,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +74,7 @@ impl DoctorReport {
     }
 }
 
-/// Inspect managed environments, store/editable references, workspace bindings,
+/// Inspect managed Realities, store/editable references, workspace bindings,
 /// projected symlinks, and local `.git/info/exclude` blocks.
 ///
 /// When `fix` is true:
@@ -85,24 +85,24 @@ impl DoctorReport {
 pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
     let mut findings = Vec::new();
 
-    // 1. Inspect managed environments and their skill/rule source references.
-    let envs_list = EnvironmentManifest::load_all(paths)?;
-    let mut envs_by_name = BTreeMap::new();
+    // 1. Inspect managed Realities and their skill/rule source references.
+    let realities_list = RealityManifest::load_all(paths)?;
+    let mut realities_by_name = BTreeMap::new();
 
-    if envs_list.is_empty() {
+    if realities_list.is_empty() {
         findings.push(DiagnosticFinding {
-            code: "no_envs".to_string(),
+            code: "no_realities".to_string(),
             status: CheckStatus::Ok,
-            scope: "envs".to_string(),
-            message: "No managed environments configured".to_string(),
+            scope: "realities".to_string(),
+            message: "No managed realities configured".to_string(),
             path: None,
             hint: None,
         });
     }
 
-    for env in envs_list {
-        check_environment_sources(paths, &env, &mut findings);
-        envs_by_name.insert(env.name.clone(), env);
+    for reality in realities_list {
+        check_reality_sources(paths, &reality, &mut findings);
+        realities_by_name.insert(reality.name.clone(), reality);
     }
 
     // 2. Inspect workspace bindings WITHOUT auto-pruning so missing workspaces are reported.
@@ -136,29 +136,29 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                     scope,
                     message: "Bound workspace directory no longer exists on disk".to_string(),
                     path: Some(ws_path.display().to_string()),
-                    hint: Some("Run `ctx doctor --fix` to prune the stale binding.".to_string()),
+                    hint: Some("Run `rlt doctor --fix` to prune the stale binding.".to_string()),
                 });
             }
             continue;
         }
 
-        let Some(env) = envs_by_name.get(&binding.env) else {
+        let Some(reality) = realities_by_name.get(&binding.reality) else {
             findings.push(DiagnosticFinding {
-                code: "missing_env".to_string(),
+                code: "missing_reality".to_string(),
                 status: CheckStatus::Error,
                 scope,
                 message: format!(
-                    "Workspace is bound to missing environment '{}'",
-                    binding.env
+                    "Workspace is bound to missing reality '{}'",
+                    binding.reality
                 ),
                 path: Some(ws_path.display().to_string()),
-                hint: Some("Run `ctx off` in the workspace or recreate the environment.".to_string()),
+                hint: Some("Run `rlt off` in the workspace or recreate the reality.".to_string()),
             });
             continue;
         };
 
         let mut needs_reconcile = false;
-        let desired = compute_desired_entries(paths, env, &binding.targets);
+        let desired = compute_desired_entries(paths, reality, &binding.targets);
 
         for entry in &desired {
             let abs = ws_path.join(&entry.rel_path);
@@ -200,9 +200,14 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                                 code: "missing_symlink".to_string(),
                                 status: CheckStatus::Error,
                                 scope: scope.clone(),
-                                message: format!("Projected symlink '{}' is missing", entry.rel_path),
+                                message: format!(
+                                    "Projected symlink '{}' is missing",
+                                    entry.rel_path
+                                ),
                                 path: Some(path_str),
-                                hint: Some("Run `ctx doctor --fix` to re-materialize it.".to_string()),
+                                hint: Some(
+                                    "Run `rlt doctor --fix` to re-materialize it.".to_string(),
+                                ),
                             });
                         }
                     } else {
@@ -237,7 +242,7 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                             });
                         } else {
                             let hint = if entry.source_path.exists() {
-                                "Run `ctx doctor --fix` to repair it."
+                                "Run `rlt doctor --fix` to repair it."
                             } else {
                                 "Restore the missing source path or remove the package."
                             };
@@ -264,7 +269,7 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                             ),
                             path: Some(path_str),
                             hint: Some(
-                                "Inspect the symlink and remove or fix it manually before re-running `ctx use`."
+                                "Inspect the symlink and remove or fix it manually before re-running `rlt use`."
                                     .to_string(),
                             ),
                         });
@@ -290,7 +295,7 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                         ),
                         path: Some(path_str),
                         hint: Some(
-                            "Move or remove the unmanaged file so `ctx` can project safely."
+                            "Move or remove the unmanaged file so `rlt` can project safely."
                                 .to_string(),
                         ),
                     });
@@ -298,8 +303,8 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
             }
         }
 
-        // Check opt-in `AGENTS.override.md` when `codex-override` is active and env has rules.
-        if binding.targets.contains(&AgentTarget::CodexOverride) && !env.rules.is_empty() {
+        // Check opt-in `AGENTS.override.md` when `codex-override` is active and reality has rules.
+        if binding.targets.contains(&AgentTarget::CodexOverride) && !reality.rules.is_empty() {
             let override_abs = ws_path.join(CODEX_OVERRIDE_FILE);
             let path_str = override_abs.display().to_string();
 
@@ -332,7 +337,7 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                         scope: scope.clone(),
                         message: format!("Managed '{CODEX_OVERRIDE_FILE}' is missing"),
                         path: Some(path_str),
-                        hint: Some("Run `ctx doctor --fix` to re-synthesize it.".to_string()),
+                        hint: Some("Run `rlt doctor --fix` to re-synthesize it.".to_string()),
                     });
                 }
             } else {
@@ -343,11 +348,11 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                         status: CheckStatus::Error,
                         scope: scope.clone(),
                         message: format!(
-                            "'{CODEX_OVERRIDE_FILE}' exists but is not managed by ctx"
+                            "'{CODEX_OVERRIDE_FILE}' exists but is not managed by rlt"
                         ),
                         path: Some(path_str),
                         hint: Some(
-                            "Move or remove the unmanaged file so `ctx` can synthesize it safely."
+                            "Move or remove the unmanaged file so `rlt` can synthesize it safely."
                                 .to_string(),
                         ),
                     });
@@ -388,7 +393,7 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                         message: "Managed block is missing from .git/info/exclude".to_string(),
                         path: Some(exclude_path.display().to_string()),
                         hint: Some(
-                            "Run `ctx doctor --fix` to restore the managed block.".to_string(),
+                            "Run `rlt doctor --fix` to restore the managed block.".to_string(),
                         ),
                     });
                 }
@@ -406,11 +411,11 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
 
         if fix && needs_reconcile {
             let report =
-                reconcile_workspace(paths, env, &ws_path, &binding.targets, Some(&binding))?;
+                reconcile_workspace(paths, reality, &ws_path, &binding.targets, Some(&binding))?;
             state.workspaces.insert(
                 ws_path.clone(),
                 WorkspaceBinding {
-                    env: binding.env,
+                    reality: binding.reality,
                     targets: binding.targets,
                     projected_paths: report.projected_paths,
                     collisions: report
@@ -431,27 +436,27 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
     Ok(DoctorReport::from_findings(fix, findings))
 }
 
-fn check_environment_sources(
+fn check_reality_sources(
     paths: &XdgPaths,
-    env: &EnvironmentManifest,
+    reality: &RealityManifest,
     findings: &mut Vec<DiagnosticFinding>,
 ) {
-    let scope = format!("env:{}", env.name);
+    let scope = format!("reality:{}", reality.name);
 
-    for skill in &env.skills {
+    for skill in &reality.skills {
         let (code_missing, source_path, hint) = match &skill.source {
             SkillSource::Editable { path } => (
                 "missing_editable_skill",
                 skill.resolved_path.clone().unwrap_or_else(|| path.clone()),
-                "Restore the editable skill directory or uninstall it from the environment.",
+                "Restore the editable skill directory or uninstall it from the reality.",
             ),
             SkillSource::LocalStore { .. } | SkillSource::Git { .. } => (
                 "missing_store_skill",
                 skill
                     .resolved_path
                     .clone()
-                    .unwrap_or_else(|| paths.env_skills_dir(&env.name).join(&skill.name)),
-                "Reinstall the skill into the environment to restore its store entry.",
+                    .unwrap_or_else(|| paths.reality_skills_dir(&reality.name).join(&skill.name)),
+                "Reinstall the skill into the reality to restore its store entry.",
             ),
         };
 
@@ -469,31 +474,28 @@ fn check_environment_sources(
                 code: code_missing.to_string(),
                 status: CheckStatus::Error,
                 scope: scope.clone(),
-                message: format!(
-                    "Skill '{}' source path does not exist",
-                    skill.name
-                ),
+                message: format!("Skill '{}' source path does not exist", skill.name),
                 path: Some(source_path.display().to_string()),
                 hint: Some(hint.to_string()),
             });
         }
     }
 
-    for rule in &env.rules {
+    for rule in &reality.rules {
         let (code_missing, source_path, hint) = match &rule.source {
             RuleSource::Editable { path } => (
                 "missing_editable_rule",
                 rule.resolved_path.clone().unwrap_or_else(|| path.clone()),
-                "Restore the editable rule file or remove it from the environment.",
+                "Restore the editable rule file or remove it from the reality.",
             ),
             RuleSource::Store { .. } => (
                 "missing_store_rule",
                 rule.resolved_path.clone().unwrap_or_else(|| {
                     paths
-                        .env_rules_dir(&env.name)
+                        .reality_rules_dir(&reality.name)
                         .join(format!("{}.md", rule.slug))
                 }),
-                "Re-add the rule to the environment to restore its store entry.",
+                "Re-add the rule to the reality to restore its store entry.",
             ),
         };
 

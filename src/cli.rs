@@ -9,27 +9,27 @@ use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::config::XdgPaths;
-use crate::doctor::{CheckStatus, run_doctor};
+use crate::doctor::{run_doctor, CheckStatus};
 use crate::domain::{
-    AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, SkillSource,
-    WorkspaceBinding, canonicalize_workspace, resolve_target_env, write_atomic,
+    canonicalize_workspace, resolve_target_reality, write_atomic, AgentTarget, BindingsState,
+    DomainError, RealityManifest, RuleSource, SkillSource, WorkspaceBinding,
 };
 use crate::git_source::{
-    InstallTarget, UpdateStatus, classify_install_target, install_git_skills, resolve_git_skills,
-    select_skills, short_sha, update_env_git_skills,
+    classify_install_target, install_git_skills, resolve_git_skills, select_skills, short_sha,
+    update_reality_git_skills, InstallTarget, UpdateStatus,
 };
 use crate::global::{adopt_global, global_off, global_restore, global_use, init_global};
 use crate::projection::{reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace};
 use crate::rules::{add_rule, list_rules, remove_rule};
-use crate::shell::{CompletionShell, DEFAULT_PROMPT_FORMAT, emit_prompt, generate_completions};
+use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
 use crate::store::{install_local_skill, uninstall_skill};
 use crate::ui::{TerminalPrompter, Ui};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ctx",
+    name = "rlt",
     version,
-    about = "Isolated skill and rule environment manager for AI workspaces"
+    about = "Manage isolated Realities of skills and rules for AI workspaces"
 )]
 pub struct Cli {
     /// Suppress non-essential output.
@@ -46,14 +46,14 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Create a new closed environment (empty, cloned via --from, or imported via --file).
+    /// Create a new closed Reality (empty, cloned via --from, or imported via --file).
     Create {
-        /// Environment name (ASCII alphanumeric, `-`, `_`).
+        /// Reality name (ASCII alphanumeric, `-`, `_`).
         name: String,
-        /// Optional description stored in the environment manifest.
+        /// Optional description stored in the Reality manifest.
         #[arg(short, long)]
         description: Option<String>,
-        /// Clone skills and rules from an existing environment into a new independent copy.
+        /// Clone skills and rules from an existing Reality into a new independent copy.
         #[arg(long, conflicts_with = "file")]
         from: Option<String>,
         /// Import skills and rules from a declarative TOML manifest file.
@@ -61,58 +61,58 @@ pub enum Commands {
         file: Option<PathBuf>,
     },
 
-    /// List all managed environments with package and bound workspace counts.
+    /// List all managed Realities with package and bound workspace counts.
     List,
 
-    /// Remove an environment (refuses if bound to living workspaces unless --force).
+    /// Remove a Reality (refuses if bound to living workspaces unless --force).
     Remove {
-        /// Environment name to remove.
+        /// Reality name to remove.
         name: String,
         /// Unbind and unproject all living bound workspaces before deleting.
         #[arg(long)]
         force: bool,
     },
 
-    /// Activate an environment in the current workspace.
-    Use {
-        /// Environment name to activate.
+    /// Shift the current workspace to a Reality.
+    Shift {
+        /// Reality name to shift to.
         name: String,
         /// Override active agent targets for this workspace binding (repeatable).
         #[arg(long = "target", value_enum)]
         targets: Vec<AgentTarget>,
     },
 
-    /// Deactivate and clean up the active environment projection in the current workspace.
+    /// Remove the active Reality projection and binding in the current workspace.
     Off,
 
-    /// Show the current workspace's active environment, targets, and projected items.
+    /// Show the current workspace's active Reality, targets, and projected items.
     Status,
 
-    /// Audit environments, skill store references, workspace bindings, and local Git exclusions.
+    /// Audit Realities, skill store references, workspace bindings, and local Git exclusions.
     Doctor {
         /// Automatically prune stale bindings, repair missing/broken symlinks, and restore Git exclusions.
         #[arg(long)]
         fix: bool,
     },
 
-    /// Export an environment's declarative TOML manifest to stdout or a file.
+    /// Export a Reality's declarative TOML manifest to stdout or a file.
     Export {
-        /// Environment name to export.
+        /// Reality name to export.
         name: String,
         /// Write the exported TOML manifest to this path instead of stdout.
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
 
-    /// Manage persistent instruction rules inside an environment.
+    /// Manage persistent instruction rules inside a Reality.
     Rule {
         #[command(subcommand)]
         command: RuleCommands,
     },
 
-    /// Print the active environment name for shell prompts (fast, side-effect-free).
+    /// Print the active Reality name for shell prompts (fast, side-effect-free).
     Prompt {
-        /// Output template supporting `{env}` placeholder.
+        /// Output template supporting `{reality}` placeholder.
         #[arg(long, default_value = DEFAULT_PROMPT_FORMAT)]
         format: String,
         /// Omit scope prefix (e.g. `global:`) when resolved from global scope.
@@ -120,7 +120,7 @@ pub enum Commands {
         bare: bool,
     },
 
-    /// Generate native shell completion scripts with dynamic environment name hooks.
+    /// Generate native shell completion scripts with dynamic Reality name hooks.
     Completions {
         /// Target shell (`bash`, `zsh`, or `fish`).
         #[arg(value_enum)]
@@ -137,39 +137,39 @@ pub enum Commands {
         /// Install all discovered skills from a multi-skill Git repository without prompting.
         #[arg(long)]
         all: bool,
-        /// Target environment name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to current workspace's active binding).
         #[arg(long)]
-        env: Option<String>,
+        reality: Option<String>,
     },
 
     /// Update Git-backed skills from upstream repositories and refresh bound workspaces.
     Update {
-        /// Optional skill name to update (defaults to all Git-backed skills in the environment).
+        /// Optional skill name to update (defaults to all Git-backed skills in the Reality).
         skill: Option<String>,
-        /// Target environment name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to current workspace's active binding).
         #[arg(long)]
-        env: Option<String>,
+        reality: Option<String>,
     },
 
-    /// List all skills installed in an environment.
+    /// List all skills installed in a Reality.
     Packages {
-        /// Target environment name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to current workspace's active binding).
         #[arg(long)]
-        env: Option<String>,
+        reality: Option<String>,
     },
 
-    /// Uninstall a skill from an environment and remove its projected symlinks.
+    /// Uninstall a skill from a Reality and remove its projected symlinks.
     Uninstall {
         /// Skill name to uninstall.
         skill: String,
-        /// Target environment name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to current workspace's active binding).
         #[arg(long)]
-        env: Option<String>,
+        reality: Option<String>,
     },
 
     /// Onboard this machine by snapshotting and adopting unmanaged global skills and rules.
     Init {
-        /// Target environment to import discovered global items into (created if missing).
+        /// Target Reality to import discovered global items into (created if missing).
         #[arg(long)]
         into: Option<String>,
         /// Accept defaults without interactive confirmation prompts.
@@ -177,9 +177,9 @@ pub enum Commands {
         yes: bool,
     },
 
-    /// Sweep newly dropped unmanaged global skills and rules into an environment.
+    /// Sweep newly dropped unmanaged global skills and rules into a Reality.
     Adopt {
-        /// Target environment to import unmanaged global items into.
+        /// Target Reality to import unmanaged global items into.
         #[arg(long)]
         into: Option<String>,
     },
@@ -193,25 +193,25 @@ pub enum Commands {
 
 #[derive(Debug, Subcommand)]
 pub enum GlobalCommands {
-    /// Explicitly project an environment into global agent target folders (with leakage warning).
+    /// Explicitly project a Reality into global agent target folders (with leakage warning).
     Use {
-        /// Environment name to project globally.
-        env: String,
+        /// Reality name to project globally.
+        reality: String,
     },
 
     /// Remove managed global projections and return to strict per-workspace isolation.
     Off,
 
-    /// Unproject managed global links and restore real global files from a snapshot environment.
+    /// Unproject managed global links and restore real global files from a snapshot Reality.
     Restore {
-        /// Snapshot environment name to restore (defaults to `pre-ctx-global`).
+        /// Snapshot Reality name to restore (defaults to `pre-reality-global`).
         snapshot: Option<String>,
     },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum RuleCommands {
-    /// Add a markdown rule file to an environment (stored copy by default, or editable with -e).
+    /// Add a markdown rule file to a Reality (stored copy by default, or editable with -e).
     Add {
         /// Path to the markdown rule file.
         path: PathBuf,
@@ -221,30 +221,30 @@ pub enum RuleCommands {
         /// Link the source file directly so edits take effect immediately.
         #[arg(short, long)]
         editable: bool,
-        /// Target environment (defaults to the active workspace environment).
+        /// Target Reality (defaults to the active workspace Reality).
         #[arg(long)]
-        env: Option<String>,
+        reality: Option<String>,
     },
 
-    /// List rules configured in an environment.
+    /// List rules configured in a Reality.
     List {
-        /// Target environment (defaults to the active workspace environment).
+        /// Target Reality (defaults to the active workspace Reality).
         #[arg(long)]
-        env: Option<String>,
+        reality: Option<String>,
     },
 
-    /// Remove a rule from an environment and unproject it from bound workspaces.
+    /// Remove a rule from a Reality and unproject it from bound workspaces.
     Remove {
         /// Rule slug to remove.
         slug: String,
-        /// Target environment (defaults to the active workspace environment).
+        /// Target Reality (defaults to the active workspace Reality).
         #[arg(long)]
-        env: Option<String>,
+        reality: Option<String>,
     },
 }
 
 #[derive(Debug, Serialize)]
-struct EnvSummaryJson {
+struct RealitySummaryJson {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
@@ -258,7 +258,7 @@ struct StatusJson {
     workspace: String,
     bound: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    env: Option<String>,
+    reality: Option<String>,
     targets: Vec<String>,
     projected_paths: Vec<String>,
     collisions: Vec<String>,
@@ -287,10 +287,17 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             description,
             from,
             file,
-        } => cmd_create(paths, ui, &name, description, from.as_deref(), file.as_deref()),
+        } => cmd_create(
+            paths,
+            ui,
+            &name,
+            description,
+            from.as_deref(),
+            file.as_deref(),
+        ),
         Commands::List => cmd_list(paths, ui),
         Commands::Remove { name, force } => cmd_remove(paths, ui, &name, force),
-        Commands::Use { name, targets } => cmd_use(paths, ui, &name, targets),
+        Commands::Shift { name, targets } => cmd_shift(paths, ui, &name, targets),
         Commands::Off => cmd_off(paths, ui),
         Commands::Status => cmd_status(paths, ui),
         Commands::Doctor { fix } => cmd_doctor(paths, ui, fix),
@@ -300,10 +307,10 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
                 path,
                 name,
                 editable,
-                env,
-            } => cmd_rule_add(paths, ui, path, name, editable, env),
-            RuleCommands::List { env } => cmd_rule_list(paths, ui, env),
-            RuleCommands::Remove { slug, env } => cmd_rule_remove(paths, ui, &slug, env),
+                reality,
+            } => cmd_rule_add(paths, ui, path, name, editable, reality),
+            RuleCommands::List { reality } => cmd_rule_list(paths, ui, reality),
+            RuleCommands::Remove { slug, reality } => cmd_rule_remove(paths, ui, &slug, reality),
         },
         Commands::Prompt { format, bare } => emit_prompt(paths, &format, bare),
         Commands::Completions { shell } => {
@@ -315,17 +322,19 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             source,
             editable,
             all,
-            env,
-        } => cmd_install(paths, ui, &source, editable, all, env.as_deref()),
-        Commands::Update { skill, env } => {
-            cmd_update(paths, ui, skill.as_deref(), env.as_deref())
+            reality,
+        } => cmd_install(paths, ui, &source, editable, all, reality.as_deref()),
+        Commands::Update { skill, reality } => {
+            cmd_update(paths, ui, skill.as_deref(), reality.as_deref())
         }
-        Commands::Packages { env } => cmd_packages(paths, ui, env.as_deref()),
-        Commands::Uninstall { skill, env } => cmd_uninstall(paths, ui, &skill, env.as_deref()),
+        Commands::Packages { reality } => cmd_packages(paths, ui, reality.as_deref()),
+        Commands::Uninstall { skill, reality } => {
+            cmd_uninstall(paths, ui, &skill, reality.as_deref())
+        }
         Commands::Init { into, yes } => cmd_init(paths, ui, into.as_deref(), yes),
         Commands::Adopt { into } => cmd_adopt(paths, ui, into.as_deref()),
         Commands::Global { command } => match command {
-            GlobalCommands::Use { env } => cmd_global_use(paths, ui, &env),
+            GlobalCommands::Use { reality } => cmd_global_use(paths, ui, &reality),
             GlobalCommands::Off => cmd_global_off(paths, ui),
             GlobalCommands::Restore { snapshot } => {
                 cmd_global_restore(paths, ui, snapshot.as_deref())
@@ -344,14 +353,14 @@ fn cmd_create<U: Ui>(
 ) -> Result<()> {
     let started = Instant::now();
     let label = match (from, file) {
-        (Some(src), _) => format!("Cloning environment '{src}' into '{name}'"),
-        (_, Some(path)) => format!("Importing environment '{name}' from {}", path.display()),
-        (None, None) => format!("Creating environment '{name}'"),
+        (Some(src), _) => format!("Cloning reality '{src}' into '{name}'"),
+        (_, Some(path)) => format!("Importing reality '{name}' from {}", path.display()),
+        (None, None) => format!("Creating reality '{name}'"),
     };
     let manifest = ui.with_spinner(&label, || match (from, file) {
-        (Some(src), _) => EnvironmentManifest::clone_from(paths, name, src, description),
-        (_, Some(path)) => EnvironmentManifest::create_from_file(paths, name, path, description),
-        (None, None) => EnvironmentManifest::create_empty(paths, name, description),
+        (Some(src), _) => RealityManifest::clone_from(paths, name, src, description),
+        (_, Some(path)) => RealityManifest::create_from_file(paths, name, path, description),
+        (None, None) => RealityManifest::create_empty(paths, name, description),
     })?;
 
     if ui.is_json() {
@@ -359,13 +368,13 @@ fn cmd_create<U: Ui>(
         ui.emit_json(&json);
     } else {
         let msg = match (from, file) {
-            (Some(src), _) => format!("Cloned environment '{src}' into '{}'", manifest.name),
+            (Some(src), _) => format!("Cloned reality '{src}' into '{}'", manifest.name),
             (_, Some(path)) => format!(
-                "Imported environment '{}' from {}",
+                "Imported reality '{}' from {}",
                 manifest.name,
                 path.display()
             ),
-            (None, None) => format!("Created environment '{}'", manifest.name),
+            (None, None) => format!("Created reality '{}'", manifest.name),
         };
         ui.success(&msg, Some(started.elapsed()));
     }
@@ -373,21 +382,21 @@ fn cmd_create<U: Ui>(
 }
 
 fn cmd_list<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
-    let envs = EnvironmentManifest::load_all(paths)?;
+    let realities = RealityManifest::load_all(paths)?;
     let mut state = BindingsState::load(paths)?;
     if !state.prune_orphans().is_empty() {
         state.save(paths)?;
     }
 
-    let summaries: Vec<EnvSummaryJson> = envs
+    let summaries: Vec<RealitySummaryJson> = realities
         .into_iter()
-        .map(|env| {
-            let bound_workspaces = state.living_count_for(&env.name);
-            EnvSummaryJson {
-                name: env.name,
-                description: env.description,
-                skills: env.skills.len(),
-                rules: env.rules.len(),
+        .map(|reality| {
+            let bound_workspaces = state.living_count_for(&reality.name);
+            RealitySummaryJson {
+                name: reality.name,
+                description: reality.description,
+                skills: reality.skills.len(),
+                rules: reality.rules.len(),
                 bound_workspaces,
             }
         })
@@ -399,7 +408,7 @@ fn cmd_list<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     }
 
     if summaries.is_empty() {
-        ui.println("No environments found. Create one with `ctx create <name>`.");
+        ui.println("No realities found. Create one with `rlt create <name>`.");
         return Ok(());
     }
 
@@ -419,8 +428,8 @@ fn cmd_list<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
 
 fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Result<()> {
     let started = Instant::now();
-    // Ensure the environment exists before checking bindings.
-    let _ = EnvironmentManifest::load(paths, name)?;
+    // Ensure the Reality exists before checking bindings.
+    let _ = RealityManifest::load(paths, name)?;
     let mut state = BindingsState::load(paths)?;
     let pruned = state.prune_orphans();
     if !pruned.is_empty() {
@@ -434,8 +443,8 @@ fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Resul
             .map(|p| format!("  - {}", p.display()))
             .collect::<Vec<_>>()
             .join("\n");
-        return Err(DomainError::EnvStillBound {
-            env: name.to_string(),
+        return Err(DomainError::RealityStillBound {
+            reality: name.to_string(),
             count: living.len(),
             list,
         }
@@ -447,7 +456,7 @@ fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Resul
         let bound_all: Vec<_> = state
             .workspaces
             .iter()
-            .filter(|(_, b)| b.env == name)
+            .filter(|(_, b)| b.reality == name)
             .map(|(p, b)| (p.clone(), b.clone()))
             .collect();
         for (ws_path, binding) in bound_all {
@@ -459,15 +468,19 @@ fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Resul
         }
         state.save(paths)?;
     } else {
-        // Prune any dead/non-existent bindings referencing this env.
-        state.workspaces.retain(|_, b| b.env != name);
+        // Prune any dead/non-existent bindings referencing this reality.
+        state.workspaces.retain(|_, b| b.reality != name);
         state.save(paths)?;
     }
 
-    let env_dir = paths.env_dir(name);
-    if env_dir.exists() {
-        fs::remove_dir_all(&env_dir)
-            .with_context(|| format!("failed to remove environment directory {}", env_dir.display()))?;
+    let reality_dir = paths.reality_dir(name);
+    if reality_dir.exists() {
+        fs::remove_dir_all(&reality_dir).with_context(|| {
+            format!(
+                "failed to remove reality directory {}",
+                reality_dir.display()
+            )
+        })?;
     }
 
     if ui.is_json() {
@@ -483,14 +496,14 @@ fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Resul
             String::new()
         };
         ui.success(
-            &format!("Removed environment '{name}'{extra}"),
+            &format!("Removed reality '{name}'{extra}"),
             Some(started.elapsed()),
         );
     }
     Ok(())
 }
 
-fn cmd_use<U: Ui>(
+fn cmd_shift<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     name: &str,
@@ -499,7 +512,7 @@ fn cmd_use<U: Ui>(
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
-    let env = EnvironmentManifest::load(paths, name)?;
+    let reality = RealityManifest::load(paths, name)?;
     let config = paths.load_config()?;
 
     let targets = if target_overrides.is_empty() {
@@ -514,7 +527,7 @@ fn cmd_use<U: Ui>(
 
     let report = ui.with_spinner(
         &format!("Projecting '{name}' into {}", workspace.display()),
-        || reconcile_workspace(paths, &env, &workspace, &targets, previous.as_ref()),
+        || reconcile_workspace(paths, &reality, &workspace, &targets, previous.as_ref()),
     )?;
 
     for collision in &report.collisions {
@@ -525,7 +538,7 @@ fn cmd_use<U: Ui>(
     }
 
     let binding = WorkspaceBinding {
-        env: env.name.clone(),
+        reality: reality.name.clone(),
         targets: targets.clone(),
         projected_paths: report.projected_paths.clone(),
         collisions: report
@@ -541,7 +554,7 @@ fn cmd_use<U: Ui>(
         let status = StatusJson {
             workspace: workspace.display().to_string(),
             bound: true,
-            env: Some(env.name),
+            reality: Some(reality.name),
             targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
             projected_paths: report.projected_paths,
             collisions: report
@@ -558,7 +571,7 @@ fn cmd_use<U: Ui>(
             .collect::<Vec<_>>()
             .join(", ");
         ui.success(
-            &format!("Activated '{}' (targets: {})", env.name, targets_str),
+            &format!("Shifted to '{}' (targets: {})", reality.name, targets_str),
             Some(started.elapsed()),
         );
     }
@@ -577,10 +590,10 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
         .as_ref()
         .and_then(|root| state.workspaces.remove(root));
     let mut removed_paths = Vec::new();
-    let mut previous_env = None;
+    let mut previous_reality = None;
 
     if let (Some(root), Some(binding)) = (&matched_root, binding) {
-        previous_env = Some(binding.env.clone());
+        previous_reality = Some(binding.reality.clone());
         removed_paths = unproject_workspace(root, &binding)?;
         state.save(paths)?;
     } else if pruned {
@@ -591,17 +604,17 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     if ui.is_json() {
         let payload = serde_json::json!({
             "workspace": reported_workspace.display().to_string(),
-            "deactivated": previous_env,
+            "deactivated": previous_reality,
             "removed_paths": removed_paths,
         });
         ui.emit_json(&serde_json::to_string_pretty(&payload)?);
-    } else if let Some(env_name) = previous_env {
+    } else if let Some(reality_name) = previous_reality {
         ui.success(
-            &format!("Deactivated '{env_name}'"),
+            &format!("Unbound workspace from '{reality_name}'"),
             Some(started.elapsed()),
         );
     } else {
-        ui.println("No environment is active in this workspace.");
+        ui.println("No reality is active in this workspace.");
     }
     Ok(())
 }
@@ -621,7 +634,7 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             Some((root, binding)) => StatusJson {
                 workspace: root.display().to_string(),
                 bound: true,
-                env: Some(binding.env.clone()),
+                reality: Some(binding.reality.clone()),
                 targets: binding
                     .targets
                     .iter()
@@ -633,7 +646,7 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             None => StatusJson {
                 workspace: workspace.display().to_string(),
                 bound: false,
-                env: None,
+                reality: None,
                 targets: Vec::new(),
                 projected_paths: Vec::new(),
                 collisions: Vec::new(),
@@ -651,7 +664,7 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
                 .map(AgentTarget::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            ui.println(&format!("Environment: {}", binding.env));
+            ui.println(&format!("Reality:     {}", binding.reality));
             ui.println(&format!("Workspace:   {}", root.display()));
             ui.println(&format!("Targets:     {targets_str}"));
             if binding.projected_paths.is_empty() {
@@ -671,7 +684,7 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
         }
         None => {
             ui.println(&format!("Workspace:   {}", workspace.display()));
-            ui.println("Environment: (none)");
+            ui.println("Reality:     (none)");
         }
     }
     Ok(())
@@ -690,17 +703,17 @@ fn cmd_doctor<U: Ui>(paths: &XdgPaths, ui: &U, fix: bool) -> Result<()> {
                 CheckStatus::Error => "error",
                 CheckStatus::Fixed => "fixed",
             };
-            ui.println(&format!("[{label}] {} ({}): {}", f.scope, f.code, f.message));
+            ui.println(&format!(
+                "[{label}] {} ({}): {}",
+                f.scope, f.code, f.message
+            ));
             if let Some(hint) = &f.hint {
                 ui.println(&format!("       hint: {hint}"));
             }
         }
         ui.println(&format!(
             "Summary: {} ok, {} fixed, {} warning(s), {} error(s)",
-            report.summary.ok,
-            report.summary.fixed,
-            report.summary.warnings,
-            report.summary.errors
+            report.summary.ok, report.summary.fixed, report.summary.warnings, report.summary.errors
         ));
     }
 
@@ -713,14 +726,9 @@ fn cmd_doctor<U: Ui>(paths: &XdgPaths, ui: &U, fix: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_export<U: Ui>(
-    paths: &XdgPaths,
-    ui: &U,
-    name: &str,
-    output: Option<&Path>,
-) -> Result<()> {
+fn cmd_export<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, output: Option<&Path>) -> Result<()> {
     let started = Instant::now();
-    let manifest = EnvironmentManifest::load(paths, name)?;
+    let manifest = RealityManifest::load(paths, name)?;
     let toml_str = manifest.to_toml_string()?;
 
     match output {
@@ -728,13 +736,13 @@ fn cmd_export<U: Ui>(
             write_atomic(path, toml_str.as_bytes())?;
             if ui.is_json() {
                 let payload = serde_json::json!({
-                    "env": manifest.name,
+                    "reality": manifest.name,
                     "output": path.display().to_string(),
                 });
                 ui.emit_json(&serde_json::to_string_pretty(&payload)?);
             } else {
                 ui.success(
-                    &format!("Exported environment '{}' to {}", manifest.name, path.display()),
+                    &format!("Exported reality '{}' to {}", manifest.name, path.display()),
                     Some(started.elapsed()),
                 );
             }
@@ -759,18 +767,18 @@ fn cmd_rule_add<U: Ui>(
     path: PathBuf,
     name: Option<String>,
     editable: bool,
-    explicit_env: Option<String>,
+    explicit_reality: Option<String>,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, explicit_env.as_deref())?;
-    let result = ui.with_spinner(&format!("Adding rule to '{env_name}'"), || {
-        add_rule(paths, &env_name, &path, name.as_deref(), editable)
+    let reality_name = resolve_target_reality(paths, &cwd, explicit_reality.as_deref())?;
+    let result = ui.with_spinner(&format!("Adding rule to '{reality_name}'"), || {
+        add_rule(paths, &reality_name, &path, name.as_deref(), editable)
     })?;
 
     if ui.is_json() {
         let payload = serde_json::json!({
-            "env": env_name,
+            "reality": reality_name,
             "rule": result.entry,
             "replaced": result.replaced,
             "reconciled_workspaces": result.reconciled_workspaces,
@@ -782,7 +790,7 @@ fn cmd_rule_add<U: Ui>(
         ui.success(
             &format!(
                 "{verb} rule '{}' ({mode}) in '{}' ({} workspace(s) reconciled)",
-                result.entry.slug, env_name, result.reconciled_workspaces
+                result.entry.slug, reality_name, result.reconciled_workspaces
             ),
             Some(started.elapsed()),
         );
@@ -790,10 +798,10 @@ fn cmd_rule_add<U: Ui>(
     Ok(())
 }
 
-fn cmd_rule_list<U: Ui>(paths: &XdgPaths, ui: &U, explicit_env: Option<String>) -> Result<()> {
+fn cmd_rule_list<U: Ui>(paths: &XdgPaths, ui: &U, explicit_reality: Option<String>) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, explicit_env.as_deref())?;
-    let rules = list_rules(paths, &env_name)?;
+    let reality_name = resolve_target_reality(paths, &cwd, explicit_reality.as_deref())?;
+    let rules = list_rules(paths, &reality_name)?;
 
     if ui.is_json() {
         ui.emit_json(&serde_json::to_string_pretty(&rules)?);
@@ -802,7 +810,7 @@ fn cmd_rule_list<U: Ui>(paths: &XdgPaths, ui: &U, explicit_env: Option<String>) 
 
     if rules.is_empty() {
         ui.println(&format!(
-            "No rules in environment '{env_name}'. Add one with `ctx rule add <path>`."
+            "No rules in reality '{reality_name}'. Add one with `rlt rule add <path>`."
         ));
         return Ok(());
     }
@@ -826,18 +834,19 @@ fn cmd_rule_remove<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     slug: &str,
-    explicit_env: Option<String>,
+    explicit_reality: Option<String>,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, explicit_env.as_deref())?;
-    let result = ui.with_spinner(&format!("Removing rule '{slug}' from '{env_name}'"), || {
-        remove_rule(paths, &env_name, slug)
-    })?;
+    let reality_name = resolve_target_reality(paths, &cwd, explicit_reality.as_deref())?;
+    let result = ui.with_spinner(
+        &format!("Removing rule '{slug}' from '{reality_name}'"),
+        || remove_rule(paths, &reality_name, slug),
+    )?;
 
     if ui.is_json() {
         let payload = serde_json::json!({
-            "env": env_name,
+            "reality": reality_name,
             "removed": result.entry.slug,
             "reconciled_workspaces": result.reconciled_workspaces,
         });
@@ -846,7 +855,7 @@ fn cmd_rule_remove<U: Ui>(
         ui.success(
             &format!(
                 "Removed rule '{}' from '{}' ({} workspace(s) reconciled)",
-                result.entry.slug, env_name, result.reconciled_workspaces
+                result.entry.slug, reality_name, result.reconciled_workspaces
             ),
             Some(started.elapsed()),
         );
@@ -860,17 +869,17 @@ fn cmd_install<U: Ui>(
     source: &str,
     editable: bool,
     install_all: bool,
-    env_override: Option<&str>,
+    reality_override: Option<&str>,
 ) -> Result<()> {
     let config = paths.load_config()?;
     let target = classify_install_target(source, &config.effective_git_base_url())?;
 
     match target {
         InstallTarget::LocalPath(local_path) => {
-            cmd_install_local(paths, ui, &local_path, editable, env_override)
+            cmd_install_local(paths, ui, &local_path, editable, reality_override)
         }
         InstallTarget::Git(spec) => {
-            cmd_install_git(paths, ui, spec, editable, install_all, env_override)
+            cmd_install_git(paths, ui, spec, editable, install_all, reality_override)
         }
     }
 }
@@ -878,13 +887,13 @@ fn cmd_install<U: Ui>(
 fn cmd_install_local<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
-    local_path: &PathBuf,
+    local_path: &Path,
     editable: bool,
-    env_override: Option<&str>,
+    reality_override: Option<&str>,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, env_override)?;
+    let reality_name = resolve_target_reality(paths, &cwd, reality_override)?;
 
     let mode_label = if editable { "editable" } else { "store" };
     ui.step(&format!(
@@ -892,18 +901,18 @@ fn cmd_install_local<U: Ui>(
         local_path.display()
     ));
 
-    let (entry, reused_cache) = ui.with_spinner(
-        &format!("Installing skill into '{env_name}'"),
-        || install_local_skill(paths, &env_name, local_path, editable),
-    )?;
+    let (entry, reused_cache) = ui
+        .with_spinner(&format!("Installing skill into '{reality_name}'"), || {
+            install_local_skill(paths, &reality_name, local_path, editable)
+        })?;
 
     if !editable && reused_cache {
         ui.step("Reused existing cached revision in Skill Store");
     }
 
     let reports = ui.with_spinner(
-        &format!("Refreshing bound workspaces for '{env_name}'"),
-        || reconcile_all_bound_workspaces(paths, &env_name),
+        &format!("Refreshing bound workspaces for '{reality_name}'"),
+        || reconcile_all_bound_workspaces(paths, &reality_name),
     )?;
 
     let mut collisions_out = Vec::new();
@@ -927,7 +936,7 @@ fn cmd_install_local<U: Ui>(
     if ui.is_json() {
         let (source_kind, source_path, content_hash) = describe_skill_source(&entry.source);
         let payload = serde_json::json!({
-            "env": env_name,
+            "reality": reality_name,
             "name": entry.name,
             "description": entry.description,
             "source_kind": source_kind,
@@ -953,7 +962,7 @@ fn cmd_install_local<U: Ui>(
         };
         ui.success(
             &format!(
-                "Installed '{}' into '{env_name}' ({cache_note}){ws_note}",
+                "Installed '{}' into '{reality_name}' ({cache_note}){ws_note}",
                 entry.name
             ),
             Some(started.elapsed()),
@@ -969,7 +978,7 @@ fn cmd_install_git<U: Ui>(
     spec: crate::git_source::GitSkillSpec,
     editable: bool,
     install_all: bool,
-    env_override: Option<&str>,
+    reality_override: Option<&str>,
 ) -> Result<()> {
     if editable {
         anyhow::bail!("--editable is only supported for local skill paths, not Git repositories");
@@ -977,7 +986,7 @@ fn cmd_install_git<U: Ui>(
 
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, env_override)?;
+    let reality_name = resolve_target_reality(paths, &cwd, reality_override)?;
 
     ui.step(&format!("Resolving Git source {}", spec.url));
     let (snapshot, reused_cache) = resolve_git_skills(paths, &spec, ui)?;
@@ -998,15 +1007,15 @@ fn cmd_install_git<U: Ui>(
 
     let installed = install_git_skills(
         paths,
-        &env_name,
+        &reality_name,
         &snapshot,
         &selected,
         spec.git_ref.as_deref(),
     )?;
 
     let reports = ui.with_spinner(
-        &format!("Refreshing bound workspaces for '{env_name}'"),
-        || reconcile_all_bound_workspaces(paths, &env_name),
+        &format!("Refreshing bound workspaces for '{reality_name}'"),
+        || reconcile_all_bound_workspaces(paths, &reality_name),
     )?;
 
     let mut collisions_out = Vec::new();
@@ -1032,7 +1041,7 @@ fn cmd_install_git<U: Ui>(
             let entry = &installed[0];
             let (source_kind, source_path, content_hash) = describe_skill_source(&entry.source);
             let payload = serde_json::json!({
-                "env": env_name,
+                "reality": reality_name,
                 "name": entry.name,
                 "description": entry.description,
                 "source_kind": source_kind,
@@ -1064,7 +1073,7 @@ fn cmd_install_git<U: Ui>(
                 })
                 .collect();
             let payload = serde_json::json!({
-                "env": env_name,
+                "reality": reality_name,
                 "source_kind": "git",
                 "source_path": snapshot.url,
                 "git_ref": spec.git_ref,
@@ -1093,7 +1102,7 @@ fn cmd_install_git<U: Ui>(
             .collect::<Vec<_>>()
             .join(", ");
         ui.success(
-            &format!("Installed '{names}' into '{env_name}' ({cache_note}){ws_note}"),
+            &format!("Installed '{names}' into '{reality_name}' ({cache_note}){ws_note}"),
             Some(started.elapsed()),
         );
     }
@@ -1105,18 +1114,18 @@ fn cmd_update<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     skill_filter: Option<&str>,
-    env_override: Option<&str>,
+    reality_override: Option<&str>,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, env_override)?;
+    let reality_name = resolve_target_reality(paths, &cwd, reality_override)?;
 
-    let mut report = update_env_git_skills(paths, &env_name, skill_filter, ui)?;
+    let mut report = update_reality_git_skills(paths, &reality_name, skill_filter, ui)?;
 
     if report.updated_count > 0 {
         let ws_reports = ui.with_spinner(
-            &format!("Refreshing bound workspaces for '{env_name}'"),
-            || reconcile_all_bound_workspaces(paths, &env_name),
+            &format!("Refreshing bound workspaces for '{reality_name}'"),
+            || reconcile_all_bound_workspaces(paths, &reality_name),
         )?;
         report.refreshed_workspaces = ws_reports.len();
     }
@@ -1128,7 +1137,7 @@ fn cmd_update<U: Ui>(
 
     if report.items.is_empty() {
         ui.println(&format!(
-            "No Git-backed skills installed in '{env_name}'."
+            "No Git-backed skills installed in '{reality_name}'."
         ));
         return Ok(());
     }
@@ -1161,7 +1170,7 @@ fn cmd_update<U: Ui>(
     };
     ui.success(
         &format!(
-            "Updated {} skill(s) in '{env_name}'{ws_note}",
+            "Updated {} skill(s) in '{reality_name}'{ws_note}",
             report.updated_count
         ),
         Some(started.elapsed()),
@@ -1169,10 +1178,10 @@ fn cmd_update<U: Ui>(
     Ok(())
 }
 
-fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, env_override: Option<&str>) -> Result<()> {
+fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, reality_override: Option<&str>) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, env_override)?;
-    let manifest = EnvironmentManifest::load(paths, &env_name)?;
+    let reality_name = resolve_target_reality(paths, &cwd, reality_override)?;
+    let manifest = RealityManifest::load(paths, &reality_name)?;
 
     let packages: Vec<PackageJson> = manifest
         .skills
@@ -1203,7 +1212,7 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, env_override: Option<&str>) -> 
     }
 
     if packages.is_empty() {
-        ui.println(&format!("No skills installed in '{env_name}'."));
+        ui.println(&format!("No skills installed in '{reality_name}'."));
         return Ok(());
     }
 
@@ -1231,21 +1240,21 @@ fn cmd_uninstall<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     skill_name: &str,
-    env_override: Option<&str>,
+    reality_override: Option<&str>,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
-    let env_name = resolve_target_env(paths, &cwd, env_override)?;
+    let reality_name = resolve_target_reality(paths, &cwd, reality_override)?;
 
-    let removed = uninstall_skill(paths, &env_name, skill_name)?;
+    let removed = uninstall_skill(paths, &reality_name, skill_name)?;
     let reports = ui.with_spinner(
-        &format!("Refreshing bound workspaces for '{env_name}'"),
-        || reconcile_all_bound_workspaces(paths, &env_name),
+        &format!("Refreshing bound workspaces for '{reality_name}'"),
+        || reconcile_all_bound_workspaces(paths, &reality_name),
     )?;
 
     if ui.is_json() {
         let payload = serde_json::json!({
-            "env": env_name,
+            "reality": reality_name,
             "uninstalled": removed.name,
             "refreshed_workspaces": reports.len(),
         });
@@ -1257,7 +1266,10 @@ fn cmd_uninstall<U: Ui>(
             format!(" across {} workspace(s)", reports.len())
         };
         ui.success(
-            &format!("Uninstalled '{}' from '{env_name}'{ws_note}", removed.name),
+            &format!(
+                "Uninstalled '{}' from '{reality_name}'{ws_note}",
+                removed.name
+            ),
             Some(started.elapsed()),
         );
     }
@@ -1288,11 +1300,11 @@ fn cmd_init<U: Ui>(paths: &XdgPaths, ui: &U, into: Option<&str>, yes: bool) -> R
     }
 
     let snap_note = report
-        .snapshot_env
+        .snapshot_reality
         .as_deref()
         .map(|s| format!("snapshot '{s}', "))
         .unwrap_or_default();
-    let target = report.target_env.as_deref().unwrap_or("default");
+    let target = report.target_reality.as_deref().unwrap_or("default");
     ui.success(
         &format!(
             "Initialized ({snap_note}adopted {} skill(s) and {} rule(s) into '{target}', removed {} global item(s))",
@@ -1325,7 +1337,7 @@ fn cmd_adopt<U: Ui>(paths: &XdgPaths, ui: &U, into: Option<&str>) -> Result<()> 
         return Ok(());
     }
 
-    let target = report.target_env.as_deref().unwrap_or("default");
+    let target = report.target_reality.as_deref().unwrap_or("default");
     ui.success(
         &format!(
             "Adopted {} skill(s) and {} rule(s) into '{target}' (removed {} global item(s), {} workspace(s) reconciled)",
@@ -1339,12 +1351,11 @@ fn cmd_adopt<U: Ui>(paths: &XdgPaths, ui: &U, into: Option<&str>) -> Result<()> 
     Ok(())
 }
 
-fn cmd_global_use<U: Ui>(paths: &XdgPaths, ui: &U, env_name: &str) -> Result<()> {
+fn cmd_global_use<U: Ui>(paths: &XdgPaths, ui: &U, reality_name: &str) -> Result<()> {
     let started = Instant::now();
-    let report = ui.with_spinner(
-        &format!("Projecting '{env_name}' globally"),
-        || global_use(paths, env_name),
-    )?;
+    let report = ui.with_spinner(&format!("Projecting '{reality_name}' globally"), || {
+        global_use(paths, reality_name)
+    })?;
 
     for collision in &report.collisions {
         ui.warn(&format!("skipped {collision}"));
@@ -1357,8 +1368,8 @@ fn cmd_global_use<U: Ui>(paths: &XdgPaths, ui: &U, env_name: &str) -> Result<()>
         let targets_str = report.targets.join(", ");
         ui.success(
             &format!(
-                "Activated global environment '{}' (targets: {targets_str})",
-                report.env
+                "Shifted global scope to Reality '{}' (targets: {targets_str})",
+                report.reality
             ),
             Some(started.elapsed()),
         );
@@ -1372,25 +1383,21 @@ fn cmd_global_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
 
     if ui.is_json() {
         ui.emit_json(&serde_json::to_string_pretty(&report)?);
-    } else if let Some(env_name) = report.deactivated {
+    } else if let Some(reality_name) = report.deactivated {
         ui.success(
             &format!(
-                "Deactivated global environment '{env_name}' (removed {} link(s))",
+                "Removed global projection for '{reality_name}' ({} link(s))",
                 report.removed_paths.len()
             ),
             Some(started.elapsed()),
         );
     } else {
-        ui.println("No global environment is currently active.");
+        ui.println("No global reality is currently active.");
     }
     Ok(())
 }
 
-fn cmd_global_restore<U: Ui>(
-    paths: &XdgPaths,
-    ui: &U,
-    snapshot: Option<&str>,
-) -> Result<()> {
+fn cmd_global_restore<U: Ui>(paths: &XdgPaths, ui: &U, snapshot: Option<&str>) -> Result<()> {
     let started = Instant::now();
     let report = ui.with_spinner("Restoring global agent folders", || {
         global_restore(paths, snapshot)
