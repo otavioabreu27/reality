@@ -622,16 +622,34 @@ impl BindingsState {
     }
 }
 
-/// Resolve the target Reality name from an explicit `--reality` flag or the active
-/// Workspace Binding of `cwd`, validating that the Reality manifest exists.
+/// Resolve the target Reality name for a content command from an explicit
+/// `--reality` override, the Global Scope (`--global`), or the active Workspace
+/// Binding of `cwd`, validating that the Reality manifest exists.
 pub fn resolve_target_reality(
     paths: &XdgPaths,
     cwd: &Path,
     reality_override: Option<&str>,
+    global: bool,
 ) -> Result<String> {
+    if reality_override.is_some() && global {
+        bail!("--reality and --global cannot be used together");
+    }
+
+    // Explicit overrides are Workspace-independent and work from any directory.
     if let Some(name) = reality_override {
         let _ = RealityManifest::load(paths, name)?;
         return Ok(name.to_string());
+    }
+
+    if global {
+        let state = BindingsState::load(paths)?;
+        if let Some(binding) = state.global {
+            let _ = RealityManifest::load(paths, &binding.reality)?;
+            return Ok(binding.reality);
+        }
+        bail!(
+            "no active reality in the Global Scope; run `rlt shift <reality> --global` to set the Global Scope Current Reality"
+        );
     }
 
     let canonical = canonicalize_workspace(cwd)?;

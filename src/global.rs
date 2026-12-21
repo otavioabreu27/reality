@@ -509,6 +509,43 @@ pub fn adopt_global<P: Prompter>(
     })
 }
 
+/// Outcome of re-projecting the active Global Scope after content mutations.
+#[derive(Debug, Clone, Default)]
+pub struct GlobalRefreshReport {
+    pub refreshed: bool,
+    pub projected_paths: Vec<String>,
+    pub collisions: Vec<String>,
+}
+
+/// Re-project the Global Scope Projection when its Current Reality is `reality_name`.
+///
+/// Returns a report with `refreshed = false` when the Global Scope is unset or bound
+/// to a different Reality, leaving it untouched.
+pub fn reconcile_global_projection(
+    paths: &XdgPaths,
+    reality_name: &str,
+) -> Result<GlobalRefreshReport> {
+    let mut state = BindingsState::load(paths)?;
+    let Some(binding) = state.global.clone() else {
+        return Ok(GlobalRefreshReport::default());
+    };
+    if binding.reality != reality_name {
+        return Ok(GlobalRefreshReport::default());
+    }
+
+    let reality = RealityManifest::load(paths, reality_name)?;
+    let config = paths.load_config()?;
+    let (projected_paths, collisions) =
+        project_global_reality(paths, &config, &reality, &binding.targets, &mut state)?;
+    state.save(paths)?;
+
+    Ok(GlobalRefreshReport {
+        refreshed: true,
+        projected_paths,
+        collisions,
+    })
+}
+
 /// Explicitly shift the Global Scope to `<reality_name>`: project it into global
 /// Agent Target folders (`~/.agents/`, `~/.claude/`), update `state.global`, and
 /// return the leakage warning.
@@ -522,7 +559,28 @@ pub fn global_shift(
     let mut state = BindingsState::load(paths)?;
 
     let targets = resolve_global_targets(paths, &config, target_overrides)?;
-    let desired = compute_desired_entries(paths, &reality, &targets);
+    let (projected_paths, collisions) =
+        project_global_reality(paths, &config, &reality, &targets, &mut state)?;
+    state.save(paths)?;
+
+    Ok(GlobalShiftReport {
+        scope: "global".to_string(),
+        reality: reality.name,
+        targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
+        projected_paths,
+        collisions,
+        warning: GLOBAL_LEAKAGE_WARNING.to_string(),
+    })
+}
+
+fn project_global_reality(
+    paths: &XdgPaths,
+    config: &Config,
+    reality: &RealityManifest,
+    targets: &[AgentTarget],
+    state: &mut BindingsState,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let desired = compute_desired_entries(paths, reality, targets);
     let desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
     let prev_managed: BTreeSet<String> = state
         .global
@@ -586,20 +644,12 @@ pub fn global_shift(
 
     state.global = Some(GlobalBinding {
         reality: reality.name.clone(),
-        targets: targets.clone(),
+        targets: targets.to_vec(),
         projected_paths: projected_paths.clone(),
         collisions: collisions.clone(),
     });
-    state.save(paths)?;
 
-    Ok(GlobalShiftReport {
-        scope: "global".to_string(),
-        reality: reality.name,
-        targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
-        projected_paths,
-        collisions,
-        warning: GLOBAL_LEAKAGE_WARNING.to_string(),
-    })
+    Ok((projected_paths, collisions))
 }
 
 fn resolve_global_targets(

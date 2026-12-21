@@ -80,6 +80,7 @@ pub struct UpdateReport {
     pub items: Vec<UpdateItem>,
     pub updated_count: usize,
     pub refreshed_workspaces: usize,
+    pub refreshed_global: bool,
 }
 
 /// Classify a raw `rlt install <target>` argument as either a local path or a Git spec.
@@ -492,6 +493,7 @@ pub fn update_reality_git_skills<U: Ui>(
         items: Vec::new(),
         updated_count: 0,
         refreshed_workspaces: 0,
+        refreshed_global: false,
     };
 
     // Track already-fetched URLs in this update invocation so monorepo skills share one fetch.
