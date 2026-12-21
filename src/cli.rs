@@ -57,7 +57,6 @@ pub enum Commands {
     Create {
         /// Reality name, or `.` to discover the nearest reality.toml up to the Git root
         /// (required unless --from-file supplies one; ASCII alphanumeric, `-`, `_`).
-        #[arg(required_unless_present = "from_file")]
         name: Option<String>,
         /// Optional description stored in the Reality manifest.
         #[arg(short, long)]
@@ -75,6 +74,10 @@ pub enum Commands {
         /// (never affects the Global Scope).
         #[arg(long)]
         shift: bool,
+        /// Reconcile an existing Reality to the Reality Manifest as exact desired state
+        /// (creates it when missing; requires --from-file or positional `.`).
+        #[arg(long)]
+        replace: bool,
     },
 
     /// List all managed Realities with package and bound workspace counts.
@@ -386,6 +389,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             from_file,
             name_override,
             shift,
+            replace,
         } => cmd_create(
             paths,
             ui,
@@ -396,6 +400,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
                 from_file: from_file.as_deref(),
                 name_override: name_override.as_deref(),
                 shift,
+                replace,
             },
         ),
         Commands::List => cmd_list(paths, ui),
@@ -506,6 +511,7 @@ struct CreateOptions<'a> {
     from_file: Option<&'a Path>,
     name_override: Option<&'a str>,
     shift: bool,
+    replace: bool,
 }
 
 fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Result<()> {
@@ -516,6 +522,7 @@ fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Re
         from_file,
         name_override,
         shift,
+        replace,
     } = options;
     let started = Instant::now();
     let discovery = name == Some(".");
@@ -527,6 +534,16 @@ fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Re
     if discovery && from.is_some() {
         anyhow::bail!(
             "positional '.' selects Reality Manifest discovery and cannot be combined with --from"
+        );
+    }
+    if replace && from.is_some() {
+        anyhow::bail!(
+            "--replace cannot be used with --from cloning; it requires a Reality Manifest source (--from-file or positional '.')"
+        );
+    }
+    if replace && from_file.is_none() && !discovery {
+        anyhow::bail!(
+            "--replace can only be used with a Reality Manifest source (--from-file or positional '.')"
         );
     }
     if name_override.is_some() && !discovery && from_file.is_none() {
@@ -565,7 +582,7 @@ fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Re
         } else if let Some(path) = resolved_from_file.as_deref() {
             let positional_name = name.filter(|candidate| *candidate != ".");
             let target_override = name_override.or(positional_name);
-            create_from_manifest(paths, target_override, path, description, ui)
+            create_from_manifest(paths, target_override, path, description, replace, ui)
         } else {
             let target = name.ok_or_else(|| {
                 anyhow::anyhow!("a Reality name is required unless --from-file is used")
