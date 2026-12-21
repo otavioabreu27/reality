@@ -1,0 +1,1431 @@
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::{write_rule, write_skill, TestEnv};
+use predicates::prelude::*;
+
+fn seed_project(env: &TestEnv) -> std::path::PathBuf {
+    let project = env.workspaces_root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    write_skill(
+        &project.join("skills/local"),
+        "local-skill",
+        "Local skill",
+        "# Local v1",
+    );
+    write_skill(
+        &project.join("skills/edit"),
+        "edit-skill",
+        "Editable skill",
+        "# Editable v1",
+    );
+    write_rule(
+        &project.join("rules/stored.md"),
+        "# Stored Rule\n\nStored body\n",
+    );
+    write_rule(
+        &project.join("rules/editable.md"),
+        "# Editable Rule\n\nEditable body\n",
+    );
+    project
+}
+
+fn populate_reality(env: &TestEnv, project: &Path, reality: &str) {
+    env.rlt()
+        .args(["create", reality, "--description", "Demo reality"])
+        .assert()
+        .success();
+
+    env.rlt()
+        .current_dir(project)
+        .args(["install", "./skills/local", "--reality", reality])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(project)
+        .args([
+            "install",
+            "./skills/edit",
+            "--editable",
+            "--reality",
+            reality,
+        ])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(project)
+        .args(["rule", "add", "./rules/stored.md", "--reality", reality])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(project)
+        .args([
+            "rule",
+            "add",
+            "./rules/editable.md",
+            "--editable",
+            "--reality",
+            reality,
+        ])
+        .assert()
+        .success();
+}
+
+fn find_entry<'a>(entries: &'a [toml::Value], key: &str, value: &str) -> &'a toml::Value {
+    entries
+        .iter()
+        .find(|entry| entry[key].as_str() == Some(value))
+        .unwrap_or_else(|| panic!("expected entry with {key} = {value}: {entries:?}"))
+}
+
+#[test]
+fn export_emits_portable_reality_manifest_without_runtime_or_cache_fields() {
+    let env = TestEnv::new();
+    let project = seed_project(&env);
+    populate_reality(&env, &project, "demo");
+
+    let exported = env
+        .rlt()
+        .current_dir(&project)
+        .args(["export", "demo"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8(exported.get_output().stdout.clone()).unwrap();
+    assert!(!stdout.contains('\x1b'), "stdout must not contain ANSI");
+    assert!(!stdout.contains("resolved_path"));
+    assert!(!stdout.contains("created_at"));
+    assert!(
+        !stdout.contains(env.data_home.to_str().unwrap()),
+        "export must not leak internal data paths: {stdout}"
+    );
+
+    let parsed: toml::Value = toml::from_str(&stdout).expect("portable TOML");
+    assert_eq!(parsed["name"].as_str(), Some("demo"));
+    assert_eq!(parsed["description"].as_str(), Some("Demo reality"));
+    assert!(parsed.get("created_at").is_none());
+
+    let skills = parsed["skills"].as_array().expect("skills array");
+    let local = find_entry(skills, "name", "local-skill");
+    assert_eq!(local["kind"].as_str(), Some("local-store"));
+    assert_eq!(local["origin"].as_str(), Some("skills/local"));
+    assert!(local["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    assert!(local.get("resolved_path").is_none());
+    let editable = find_entry(skills, "name", "edit-skill");
+    assert_eq!(editable["kind"].as_str(), Some("editable"));
+    assert_eq!(editable["path"].as_str(), Some("skills/edit"));
+
+    let rules = parsed["rules"].as_array().expect("rules array");
+    let stored = find_entry(rules, "slug", "stored");
+    assert_eq!(
+        stored["content"].as_str(),
+        Some("# Stored Rule\n\nStored body\n")
+    );
+    assert!(stored.get("path").is_none());
+    let editable = find_entry(rules, "slug", "editable");
+    assert_eq!(editable["path"].as_str(), Some("rules/editable.md"));
+    assert!(editable.get("content").is_none());
+
+    // --output computes relative paths against the output file's parent, not cwd.
+    let out_file = project.join("reality.toml");
+    let json_out = env
+        .rlt()
+        .current_dir(&env.home)
+        .args([
+            "export",
+            "demo",
+            "--output",
+            out_file.to_str().unwrap(),
+            "--json",
+        ])
+        .assert()
+        .success();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&json_out.get_output().stdout).expect("export json");
+    assert_eq!(payload["reality"], "demo");
+    assert_eq!(payload["output"].as_str(), Some(out_file.to_str().unwrap()));
+    assert!(payload.get("env").is_none());
+    let file_contents = fs::read_to_string(&out_file).unwrap();
+    let from_file: toml::Value = toml::from_str(&file_contents).unwrap();
+    assert_eq!(from_file["name"].as_str(), Some("demo"));
+    let skills = from_file["skills"].as_array().unwrap();
+    assert_eq!(
+        find_entry(skills, "name", "local-skill")["origin"].as_str(),
+        Some("skills/local")
+    );
+    assert_eq!(
+        find_entry(skills, "name", "edit-skill")["path"].as_str(),
+        Some("skills/edit")
+    );
+    let rules = from_file["rules"].as_array().unwrap();
+    assert_eq!(
+        find_entry(rules, "slug", "editable")["path"].as_str(),
+        Some("rules/editable.md")
+    );
+}
+
+#[test]
+fn export_fails_clearly_when_local_source_is_missing() {
+    let env = TestEnv::new();
+    let project = seed_project(&env);
+    populate_reality(&env, &project, "demo");
+
+    fs::remove_dir_all(project.join("skills/edit")).unwrap();
+    let out_file = project.join("should-not-exist.toml");
+    env.rlt()
+        .current_dir(&project)
+        .args(["export", "demo", "--output", out_file.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("edit-skill"))
+        .stderr(predicate::str::contains("does not exist"));
+    assert!(!out_file.exists());
+
+    // Missing editable rule source also fails clearly.
+    let project2 = env.workspaces_root.join("project2");
+    fs::create_dir_all(&project2).unwrap();
+    write_skill(
+        &project2.join("skills/edit"),
+        "edit-skill",
+        "Editable skill",
+        "# Editable v1",
+    );
+    write_rule(&project2.join("rules/editable.md"), "# Editable\n");
+    env.rlt().args(["create", "demo2"]).assert().success();
+    env.rlt()
+        .current_dir(&project2)
+        .args([
+            "install",
+            "./skills/edit",
+            "--editable",
+            "--reality",
+            "demo2",
+        ])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&project2)
+        .args([
+            "rule",
+            "add",
+            "./rules/editable.md",
+            "--editable",
+            "--reality",
+            "demo2",
+        ])
+        .assert()
+        .success();
+    fs::remove_file(project2.join("rules/editable.md")).unwrap();
+    env.rlt()
+        .current_dir(&project2)
+        .args(["export", "demo2"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("editable"))
+        .stderr(predicate::str::contains("does not exist"));
+}
+
+fn write_manifest(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+#[test]
+fn create_from_portable_manifest_imports_local_editable_skills_and_rules() {
+    let env = TestEnv::new();
+    let project = env.workspaces_root.join("import-project");
+    write_skill(
+        &project.join("skills/local"),
+        "local-skill",
+        "Local skill",
+        "# Local v1",
+    );
+    write_skill(
+        &project.join("skills/edit"),
+        "edit-skill",
+        "Editable skill",
+        "# Editable v1",
+    );
+    write_rule(
+        &project.join("rules/editable-rule.md"),
+        "# Editable Rule\n\nEditable body\n",
+    );
+    let manifest_path = project.join("reality.toml");
+    write_manifest(
+        &manifest_path,
+        r##"name = "team"
+description = "Team reality"
+
+[[skills]]
+name = "local-skill"
+description = "Local skill"
+kind = "local-store"
+origin = "skills/local"
+
+[[skills]]
+name = "edit-skill"
+description = "Editable skill"
+kind = "editable"
+path = "skills/edit"
+
+[[rules]]
+slug = "inline"
+description = "Inline rule"
+content = "# Inline Rule\n\nAlways check tests.\n"
+
+[[rules]]
+slug = "editable-rule"
+description = "Editable rule"
+path = "rules/editable-rule.md"
+"##,
+    );
+
+    let nested = project.join("nested/deep");
+    fs::create_dir_all(&nested).unwrap();
+    env.rlt()
+        .current_dir(&nested)
+        .args(["create", "--from-file", "../../reality.toml"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Imported reality 'team'"));
+
+    // Creating from a manifest does not shift the current Workspace.
+    let ws = env.create_git_workspace("ws-imported");
+    let status = env
+        .rlt()
+        .current_dir(&ws)
+        .args(["status", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let status_json: serde_json::Value = serde_json::from_slice(&status).unwrap();
+    assert_eq!(status_json["bound"], false);
+
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "team"])
+        .assert()
+        .success();
+    assert!(ws.join(".agents/skills/local-skill/SKILL.md").is_file());
+    assert_eq!(
+        fs::read_link(ws.join(".agents/skills/edit-skill")).unwrap(),
+        project.join("skills/edit").canonicalize().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(ws.join(".agents/rules/rlt-inline.md")).unwrap(),
+        "# Inline Rule\n\nAlways check tests.\n"
+    );
+    assert_eq!(
+        fs::read_link(ws.join(".agents/rules/rlt-editable-rule.md")).unwrap(),
+        project
+            .join("rules/editable-rule.md")
+            .canonicalize()
+            .unwrap()
+    );
+
+    // Local-store source is copied into the Skill Store and stays independent of the source path.
+    fs::remove_dir_all(project.join("skills/local")).unwrap();
+    assert!(ws.join(".agents/skills/local-skill/SKILL.md").is_file());
+    env.assert_git_clean(&ws);
+}
+
+#[test]
+fn create_from_manifest_name_resolution_alias_and_conflicts() {
+    let env = TestEnv::new();
+    let project = env.workspaces_root.join("names-project");
+    let manifest_path = project.join("reality.toml");
+    write_manifest(
+        &manifest_path,
+        "name = \"manifest-name\"\ndescription = \"Names\"\n",
+    );
+
+    // Manifest name is used when no positional name or --name override is supplied.
+    env.rlt()
+        .args([
+            "create",
+            &format!("--from-file={}", manifest_path.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("manifest-name"));
+    assert!(env.reality_manifest_path("manifest-name").is_file());
+
+    // Positional name overrides the manifest name.
+    env.rlt()
+        .args([
+            "create",
+            "positional-name",
+            "--from-file",
+            manifest_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    assert!(env.reality_manifest_path("positional-name").is_file());
+
+    // --name overrides both a positional name and the manifest name.
+    env.rlt()
+        .args([
+            "create",
+            "ignored-positional",
+            "--from-file",
+            manifest_path.to_str().unwrap(),
+            "--name",
+            "override-name",
+        ])
+        .assert()
+        .success();
+    assert!(env.reality_manifest_path("override-name").is_file());
+    assert!(!env.reality_manifest_path("ignored-positional").exists());
+
+    // --name without positional works with the hidden --file alias too.
+    env.rlt()
+        .args([
+            "create",
+            "--file",
+            manifest_path.to_str().unwrap(),
+            "--name",
+            "alias-name",
+        ])
+        .assert()
+        .success();
+    assert!(env.reality_manifest_path("alias-name").is_file());
+
+    // --file=<path> alias form works and is hidden from help output.
+    let help = env.rlt().args(["create", "--help"]).assert().success();
+    let help_text = String::from_utf8(help.get_output().stdout.clone()).unwrap();
+    assert!(help_text.contains("--from-file"), "{help_text}");
+    assert!(help_text.contains("--name"), "{help_text}");
+    assert!(
+        help_text
+            .lines()
+            .all(|line| !line.trim_start().starts_with("--file")),
+        "hidden --file alias must not appear in create help: {help_text}"
+    );
+    env.rlt()
+        .args([
+            "create",
+            &format!("--file={}", manifest_path.display()),
+            "--name",
+            "alias-equals-name",
+        ])
+        .assert()
+        .success();
+    assert!(env.reality_manifest_path("alias-equals-name").is_file());
+
+    // --from-file conflicts with --from cloning (both canonical flag and alias).
+    env.rlt()
+        .args([
+            "create",
+            "conflict",
+            "--from",
+            "manifest-name",
+            "--from-file",
+            manifest_path.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+    env.rlt()
+        .args([
+            "create",
+            "conflict",
+            "--from",
+            "manifest-name",
+            "--file",
+            manifest_path.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+    assert!(!env.reality_manifest_path("conflict").exists());
+
+    // --name only applies to manifest imports.
+    env.rlt()
+        .args(["create", "plain-name", "--name", "other-name"])
+        .assert()
+        .failure();
+
+    // Existing creation without a name still errors.
+    env.rlt().args(["create"]).assert().failure();
+
+    // Positional '.' combined with an explicit manifest path is rejected clearly.
+    env.rlt()
+        .args([
+            "create",
+            ".",
+            "--from-file",
+            manifest_path.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("."));
+}
+
+#[test]
+fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
+    let env = TestEnv::new();
+    let project = env.workspaces_root.join("invalid-project");
+    fs::create_dir_all(&project).unwrap();
+    write_skill(&project.join("skills/ok"), "ok-skill", "Ok", "# Ok");
+
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "bad-toml",
+            "name = [\nnot valid toml",
+            &["failed to parse manifest"],
+        ),
+        (
+            "extends",
+            "name = \"extends-child\"\nextends = \"base\"\n",
+            &["extends"],
+        ),
+        (
+            "missing-name",
+            "description = \"No name\"\n",
+            &["name"],
+        ),
+        (
+            "empty-name",
+            "name = \"\"\n",
+            &["empty"],
+        ),
+        (
+            "invalid-name",
+            "name = \"../escape\"\n",
+            &["invalid reality name"],
+        ),
+        (
+            "empty-skill-name",
+            "name = \"empty-skill-name\"\n\n[[skills]]\nname = \"\"\nkind = \"editable\"\npath = \"skills/ok\"\n",
+            &["empty name"],
+        ),
+        (
+            "duplicate-skill",
+            "name = \"duplicate-skill\"\n\n[[skills]]\nname = \"ok-skill\"\nkind = \"editable\"\npath = \"skills/ok\"\n\n[[skills]]\nname = \"ok-skill\"\nkind = \"editable\"\npath = \"skills/ok\"\n",
+            &["duplicate skill"],
+        ),
+        (
+            "empty-rule-slug",
+            "name = \"empty-rule-slug\"\n\n[[rules]]\nslug = \"\"\ncontent = \"# Rule\\n\"\n",
+            &["empty slug"],
+        ),
+        (
+            "duplicate-rule",
+            "name = \"duplicate-rule\"\n\n[[rules]]\nslug = \"dup\"\ncontent = \"# One\\n\"\n\n[[rules]]\nslug = \"dup\"\ncontent = \"# Two\\n\"\n",
+            &["duplicate rule"],
+        ),
+        (
+            "incomplete-git",
+            "name = \"incomplete-git\"\n\n[[skills]]\nname = \"git-skill\"\nkind = \"git\"\n",
+            &["git-skill", "url"],
+        ),
+        (
+            "empty-git-url",
+            "name = \"empty-git-url\"\n\n[[skills]]\nname = \"git-skill\"\nkind = \"git\"\nurl = \"\"\n",
+            &["git-skill", "url"],
+        ),
+        (
+            "missing-local-store",
+            "name = \"missing-local-store\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"local-store\"\norigin = \"skills/does-not-exist\"\n",
+            &["ghost", "does-not-exist"],
+        ),
+        (
+            "missing-local-origin",
+            "name = \"missing-local-origin\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"local-store\"\n",
+            &["ghost", "origin"],
+        ),
+        (
+            "missing-editable-skill",
+            "name = \"missing-editable-skill\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"editable\"\npath = \"skills/does-not-exist\"\n",
+            &["ghost", "does-not-exist"],
+        ),
+        (
+            "missing-editable-rule",
+            "name = \"missing-editable-rule\"\n\n[[rules]]\nslug = \"phantom\"\npath = \"rules/does-not-exist.md\"\n",
+            &["phantom", "does-not-exist"],
+        ),
+        (
+            "stored-rule-missing-content",
+            "name = \"stored-rule-missing-content\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"store\"\n",
+            &["bad", "content"],
+        ),
+        (
+            "stored-rule-empty-content",
+            "name = \"stored-rule-empty-content\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"store\"\ncontent = \"\"\n",
+            &["bad", "content"],
+        ),
+        (
+            "rule-ambiguous",
+            "name = \"rule-ambiguous\"\n\n[[rules]]\nslug = \"bad\"\ncontent = \"# Inline\\n\"\npath = \"rules/does-not-exist.md\"\n",
+            &["bad", "content"],
+        ),
+        (
+            "rule-missing-source",
+            "name = \"rule-missing-source\"\n\n[[rules]]\nslug = \"bad\"\n",
+            &["bad", "content"],
+        ),
+    ];
+
+    for (name, body, expected) in cases {
+        let manifest_path = project.join(format!("{name}.toml"));
+        fs::write(&manifest_path, body).unwrap();
+        let target = format!("target-{name}");
+        let mut assert = env
+            .rlt()
+            .args([
+                "create",
+                &target,
+                "--from-file",
+                manifest_path.to_str().unwrap(),
+            ])
+            .assert()
+            .failure();
+        for needle in *expected {
+            assert = assert.stderr(predicate::str::contains(*needle));
+        }
+        assert!(!env.reality_manifest_path(&target).exists());
+        assert!(!env
+            .data_home
+            .join("reality/realities")
+            .join(&target)
+            .exists());
+    }
+
+    // Even when --name overrides the target, an empty manifest name is still rejected.
+    let empty_name_manifest = project.join("empty-name-override.toml");
+    fs::write(&empty_name_manifest, "name = \"\"\n").unwrap();
+    env.rlt()
+        .args([
+            "create",
+            "--from-file",
+            empty_name_manifest.to_str().unwrap(),
+            "--name",
+            "override-target",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("empty"));
+    assert!(!env.reality_manifest_path("override-target").exists());
+}
+
+#[test]
+fn create_from_manifest_accepts_absolute_paths_and_legacy_nested_source_shape() {
+    let env = TestEnv::new();
+    let project = env.workspaces_root.join("abs-project");
+    let local_skill = write_skill(
+        &project.join("local-abs"),
+        "abs-local",
+        "Abs local",
+        "# Abs Local",
+    );
+    let editable_skill = write_skill(
+        &project.join("edit-abs"),
+        "abs-edit",
+        "Abs edit",
+        "# Abs Edit",
+    );
+    let editable_rule = write_rule(&project.join("rules/abs.md"), "# Abs Rule\n");
+    let manifest_path = project.join("reality.toml");
+    write_manifest(
+        &manifest_path,
+        &format!(
+            r#"name = "abs-reality"
+
+[[skills]]
+name = "abs-local"
+kind = "local-store"
+origin = "{}"
+
+[[skills]]
+name = "abs-edit"
+[skills.source]
+kind = "editable"
+path = "{}"
+
+[[rules]]
+slug = "abs-rule"
+kind = "editable"
+path = "{}"
+"#,
+            local_skill.display(),
+            editable_skill.display(),
+            editable_rule.display()
+        ),
+    );
+
+    env.rlt()
+        .current_dir(&env.home)
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let ws = env.create_git_workspace("ws-abs");
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "abs-reality"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_link(ws.join(".agents/skills/abs-edit")).unwrap(),
+        editable_skill.canonicalize().unwrap()
+    );
+    assert_eq!(
+        fs::read_link(ws.join(".agents/rules/rlt-abs-rule.md")).unwrap(),
+        editable_rule.canonicalize().unwrap()
+    );
+    assert!(ws.join(".agents/skills/abs-local/SKILL.md").is_file());
+}
+
+fn init_git_repo(env: &TestEnv, dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    env.git(dir, &["init", "-b", "main"]);
+    env.git(dir, &["config", "user.email", "test@example.com"]);
+    env.git(dir, &["config", "user.name", "Test User"]);
+}
+
+fn write_git_skill(root: &Path, rel_dir: &str, name: &str, description: &str, body: &str) {
+    let dir = if rel_dir.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel_dir)
+    };
+    fs::create_dir_all(&dir).unwrap();
+    let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
+    fs::write(dir.join("SKILL.md"), content).unwrap();
+}
+
+fn commit_all(env: &TestEnv, dir: &Path, message: &str) -> String {
+    env.git(dir, &["add", "."]);
+    env.git(dir, &["commit", "-m", message]);
+    env.git(dir, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+fn make_monorepo(env: &TestEnv) -> (std::path::PathBuf, String, String) {
+    let remotes = env.workspaces_root.join("_remotes");
+    let repo = remotes.join("acme").join("mono");
+    init_git_repo(env, &repo);
+    write_git_skill(&repo, "skills/alpha", "alpha", "Alpha skill", "# Alpha v1");
+    write_git_skill(&repo, "skills/beta", "beta", "Beta skill", "# Beta v1");
+    let c1 = commit_all(env, &repo, "v1");
+    env.git(&repo, &["tag", "v1"]);
+
+    write_git_skill(&repo, "skills/alpha", "alpha", "Alpha skill", "# Alpha v2");
+    write_git_skill(&repo, "skills/beta", "beta", "Beta skill", "# Beta v2");
+    let c2 = commit_all(env, &repo, "v2");
+    (repo, c1, c2)
+}
+
+#[test]
+fn create_from_manifest_fetches_multiple_skills_from_one_repo_with_single_fetch() {
+    let env = TestEnv::new();
+    let (repo, c1, _c2) = make_monorepo(&env);
+    let url = format!("file://{}", repo.display());
+    let project = env.workspaces_root.join("git-project");
+    fs::create_dir_all(&project).unwrap();
+    let manifest_path = project.join("reality.toml");
+    write_manifest(
+        &manifest_path,
+        &format!(
+            r#"name = "mono-git"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+commit = "{c1}"
+
+[[skills]]
+name = "beta"
+kind = "git"
+url = "{url}"
+subpath = "skills/beta"
+commit = "{c1}"
+"#
+        ),
+    );
+
+    // Instrument `git` to prove multiple skills from one repository share a single fetch.
+    let real_git = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real_git = String::from_utf8(real_git.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let bin_dir = env.workspaces_root.join("fake-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let git_log = env.workspaces_root.join("git-calls.log");
+    let wrapper = bin_dir.join("git");
+    fs::write(
+        &wrapper,
+        format!("#!/bin/sh\necho \"$@\" >> \"$RLT_GIT_LOG\"\nexec {real_git} \"$@\"\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    env.rlt()
+        .env("PATH", path)
+        .env("RLT_GIT_LOG", &git_log)
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let log = fs::read_to_string(&git_log).unwrap_or_default();
+    let fetch_or_clone = log
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with("clone ") || line.trim_start().starts_with("fetch ")
+        })
+        .count();
+    assert_eq!(
+        fetch_or_clone, 1,
+        "expected one shared fetch/clone, git calls:\n{log}"
+    );
+
+    let ws = env.create_git_workspace("ws-mono");
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "mono-git"])
+        .assert()
+        .success();
+    assert!(fs::read_to_string(ws.join(".agents/skills/alpha/SKILL.md"))
+        .unwrap()
+        .contains("# Alpha v1"));
+    assert!(fs::read_to_string(ws.join(".agents/skills/beta/SKILL.md"))
+        .unwrap()
+        .contains("# Beta v1"));
+}
+
+#[test]
+fn manifest_git_import_prefers_commit_then_ref_then_default_branch() {
+    let env = TestEnv::new();
+    let (repo, c1, c2) = make_monorepo(&env);
+    let url = format!("file://{}", repo.display());
+    let project = env.workspaces_root.join("ref-project");
+    fs::create_dir_all(&project).unwrap();
+
+    let write_and_create = |name: &str, fields: &str| {
+        let manifest = project.join(format!("{name}.toml"));
+        write_manifest(
+            &manifest,
+            &format!(
+                r#"name = "{name}"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+{fields}
+"#
+            ),
+        );
+        env.rlt()
+            .args(["create", "--from-file", manifest.to_str().unwrap()])
+            .assert()
+            .success();
+    };
+
+    // commit takes precedence over git_ref.
+    write_and_create(
+        "commit-wins",
+        &format!("commit = \"{c1}\"\ngit_ref = \"main\""),
+    );
+    // git_ref only resolves tag/branch.
+    write_and_create("tag-only", "git_ref = \"v1\"");
+    // Neither resolves the repository default branch.
+    write_and_create("default-branch", "");
+
+    let check_projection = |reality: &str, expected: &str| {
+        let ws = env.create_git_workspace(&format!("ws-{reality}"));
+        env.rlt()
+            .current_dir(&ws)
+            .args(["shift", reality])
+            .assert()
+            .success();
+        let content = fs::read_to_string(ws.join(".agents/skills/alpha/SKILL.md")).unwrap();
+        assert!(
+            content.contains(expected),
+            "reality {reality} should contain {expected}: {content}"
+        );
+    };
+    check_projection("commit-wins", "# Alpha v1");
+    check_projection("tag-only", "# Alpha v1");
+    check_projection("default-branch", "# Alpha v2");
+
+    // Check internal resolved commits and exported portable metadata.
+    let commit_wins_manifest =
+        fs::read_to_string(env.reality_manifest_path("commit-wins")).unwrap();
+    assert!(commit_wins_manifest.contains(&format!("commit = \"{c1}\"")));
+    assert!(commit_wins_manifest.contains("git_ref = \"main\""));
+
+    let exported = env.rlt().args(["export", "commit-wins"]).assert().success();
+    let parsed: toml::Value =
+        toml::from_str(&String::from_utf8(exported.get_output().stdout.clone()).unwrap()).unwrap();
+    let skill = &parsed["skills"][0];
+    assert_eq!(skill["kind"].as_str(), Some("git"));
+    assert_eq!(skill["url"].as_str(), Some(url.as_str()));
+    assert_eq!(skill["subpath"].as_str(), Some("skills/alpha"));
+    assert_eq!(skill["git_ref"].as_str(), Some("main"));
+    assert_eq!(skill["commit"].as_str(), Some(c1.as_str()));
+    assert!(skill["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+
+    // Default-branch import locked the resolved commit and omitted git_ref.
+    let default_export = env
+        .rlt()
+        .args(["export", "default-branch"])
+        .assert()
+        .success();
+    let default_parsed: toml::Value =
+        toml::from_str(&String::from_utf8(default_export.get_output().stdout.clone()).unwrap())
+            .unwrap();
+    assert_eq!(
+        default_parsed["skills"][0]["commit"].as_str(),
+        Some(c2.as_str())
+    );
+    assert!(default_parsed["skills"][0].get("git_ref").is_none());
+}
+
+#[test]
+fn manifest_git_import_reuses_offline_cache_for_commit_ref_and_head() {
+    let env = TestEnv::new();
+    let (repo, c1, c2) = make_monorepo(&env);
+    let url = format!("file://{}", repo.display());
+    let project = env.workspaces_root.join("offline-project");
+    fs::create_dir_all(&project).unwrap();
+
+    let pin_manifest = project.join("pin.toml");
+    write_manifest(
+        &pin_manifest,
+        &format!(
+            r#"name = "pin-online"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+commit = "{c1}"
+"#
+        ),
+    );
+    let ref_manifest = project.join("ref.toml");
+    write_manifest(
+        &ref_manifest,
+        &format!(
+            r#"name = "ref-online"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+git_ref = "v1"
+"#
+        ),
+    );
+    let head_manifest = project.join("head.toml");
+    write_manifest(
+        &head_manifest,
+        &format!(
+            r#"name = "head-online"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+"#
+        ),
+    );
+
+    for manifest in [&pin_manifest, &ref_manifest, &head_manifest] {
+        env.rlt()
+            .args(["create", "--from-file", manifest.to_str().unwrap()])
+            .assert()
+            .success();
+    }
+
+    // Delete the upstream repository to simulate a completely offline machine.
+    fs::remove_dir_all(&repo).unwrap();
+
+    env.rlt()
+        .args([
+            "create",
+            "--from-file",
+            pin_manifest.to_str().unwrap(),
+            "--name",
+            "pin-offline",
+        ])
+        .assert()
+        .success();
+    env.rlt()
+        .args([
+            "create",
+            "--from-file",
+            ref_manifest.to_str().unwrap(),
+            "--name",
+            "ref-offline",
+        ])
+        .assert()
+        .success();
+    env.rlt()
+        .args([
+            "create",
+            "--from-file",
+            head_manifest.to_str().unwrap(),
+            "--name",
+            "head-offline",
+        ])
+        .assert()
+        .success();
+
+    let assert_content = |reality: &str, expected: &str| {
+        let ws = env.create_git_workspace(&format!("ws-{reality}"));
+        env.rlt()
+            .current_dir(&ws)
+            .args(["shift", reality])
+            .assert()
+            .success();
+        let content = fs::read_to_string(ws.join(".agents/skills/alpha/SKILL.md")).unwrap();
+        assert!(content.contains(expected), "{reality}: {content}");
+    };
+    assert_content("pin-offline", "# Alpha v1");
+    assert_content("ref-offline", "# Alpha v1");
+    assert_content("head-offline", "# Alpha v2");
+
+    let pin_export = env.rlt().args(["export", "pin-offline"]).assert().success();
+    let pin: toml::Value =
+        toml::from_str(&String::from_utf8(pin_export.get_output().stdout.clone()).unwrap())
+            .unwrap();
+    assert_eq!(pin["skills"][0]["commit"].as_str(), Some(c1.as_str()));
+    let head_export = env
+        .rlt()
+        .args(["export", "head-offline"])
+        .assert()
+        .success();
+    let head: toml::Value =
+        toml::from_str(&String::from_utf8(head_export.get_output().stdout.clone()).unwrap())
+            .unwrap();
+    assert_eq!(head["skills"][0]["commit"].as_str(), Some(c2.as_str()));
+}
+
+#[test]
+fn manifest_git_import_errors_leave_no_partial_reality() {
+    let env = TestEnv::new();
+    let (repo, c1, _c2) = make_monorepo(&env);
+    let url = format!("file://{}", repo.display());
+    let project = env.workspaces_root.join("git-errors");
+    fs::create_dir_all(&project).unwrap();
+    write_skill(
+        &project.join("skills/local"),
+        "local-skill",
+        "Local",
+        "# Local",
+    );
+
+    let cases: &[(&str, String, &[&str])] = &[
+        (
+            "missing-skill",
+            format!(
+                r#"name = "missing-skill"
+
+[[skills]]
+name = "does-not-exist"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+commit = "{c1}"
+"#
+            ),
+            &["does-not-exist", "Available skills"],
+        ),
+        (
+            "bad-subpath",
+            format!(
+                r#"name = "bad-subpath"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/nope"
+commit = "{c1}"
+"#
+            ),
+            &["skills/nope"],
+        ),
+        (
+            "bad-ref",
+            format!(
+                r#"name = "bad-ref"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+git_ref = "no-such-ref"
+"#
+            ),
+            &["no-such-ref"],
+        ),
+        (
+            "bad-url",
+            r#"name = "bad-url"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "file:///definitely/missing/repo.git"
+subpath = "skills/alpha"
+commit = "deadbeef"
+"#
+            .to_string(),
+            &["missing/repo.git"],
+        ),
+        (
+            "partial-after-local",
+            format!(
+                r#"name = "partial-after-local"
+
+[[skills]]
+name = "local-skill"
+kind = "local-store"
+origin = "skills/local"
+
+[[skills]]
+name = "alpha"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+commit = "{c1}"
+
+[[skills]]
+name = "ghost"
+kind = "git"
+url = "{url}"
+subpath = "skills/alpha"
+commit = "{c1}"
+"#
+            ),
+            &["ghost"],
+        ),
+    ];
+
+    for (target, manifest_body, expected) in cases {
+        let manifest_path = project.join(format!("{target}.toml"));
+        fs::write(&manifest_path, manifest_body).unwrap();
+        let mut assert = env
+            .rlt()
+            .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+            .assert()
+            .failure();
+        for needle in *expected {
+            assert = assert.stderr(predicate::str::contains(*needle));
+        }
+        assert!(!env.reality_manifest_path(target).exists());
+        assert!(!env
+            .data_home
+            .join("reality/realities")
+            .join(target)
+            .exists());
+    }
+}
+
+#[test]
+fn portable_manifest_round_trips_full_reality_with_projections() {
+    let env = TestEnv::new();
+    let project = env.workspaces_root.join("roundtrip-project");
+    fs::create_dir_all(&project).unwrap();
+    write_skill(
+        &project.join("skills/local"),
+        "local-skill",
+        "Local skill",
+        "# Local v1",
+    );
+    write_skill(
+        &project.join("skills/edit"),
+        "edit-skill",
+        "Editable skill",
+        "# Editable v1",
+    );
+    write_rule(
+        &project.join("rules/stored.md"),
+        "# Stored Rule\n\nStored body\n",
+    );
+    write_rule(
+        &project.join("rules/editable.md"),
+        "# Editable Rule\n\nEditable body\n",
+    );
+
+    let remotes = env.workspaces_root.join("_roundtrip_remotes");
+    let repo = remotes.join("acme").join("roundtrip");
+    init_git_repo(&env, &repo);
+    write_git_skill(
+        &repo,
+        "skills/git-skill",
+        "git-skill",
+        "Git skill",
+        "# Git Skill v1",
+    );
+    let c1 = commit_all(&env, &repo, "v1");
+    env.git(&repo, &["tag", "v1"]);
+    let base_url = format!("file://{}", remotes.display());
+
+    env.rlt()
+        .args(["create", "source", "--description", "Source reality"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&project)
+        .args(["install", "./skills/local", "--reality", "source"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&project)
+        .args([
+            "install",
+            "./skills/edit",
+            "--editable",
+            "--reality",
+            "source",
+        ])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&project)
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args([
+            "install",
+            "acme/roundtrip@git-skill#v1",
+            "--reality",
+            "source",
+        ])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&project)
+        .args(["rule", "add", "./rules/stored.md", "--reality", "source"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&project)
+        .args([
+            "rule",
+            "add",
+            "./rules/editable.md",
+            "--editable",
+            "--reality",
+            "source",
+        ])
+        .assert()
+        .success();
+
+    let ws_source = env.create_git_workspace("ws-source");
+    env.rlt()
+        .current_dir(&ws_source)
+        .args(["shift", "source"])
+        .assert()
+        .success();
+    assert!(ws_source
+        .join(".agents/skills/git-skill/SKILL.md")
+        .is_file());
+    assert!(ws_source
+        .join(".agents/skills/local-skill/SKILL.md")
+        .is_file());
+    assert!(ws_source
+        .join(".agents/skills/edit-skill/SKILL.md")
+        .is_file());
+    assert_eq!(
+        fs::read_link(ws_source.join(".agents/rules/rlt-editable.md")).unwrap(),
+        project.join("rules/editable.md").canonicalize().unwrap()
+    );
+
+    // Export to the project root from an unrelated cwd.
+    let manifest_path = project.join("reality.toml");
+    env.rlt()
+        .current_dir(&env.home)
+        .args([
+            "export",
+            "source",
+            "--output",
+            manifest_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    let exported = fs::read_to_string(&manifest_path).unwrap();
+    assert!(!exported.contains("resolved_path"));
+    assert!(!exported.contains("created_at"));
+    assert!(!exported.contains(env.data_home.to_str().unwrap()));
+
+    let parsed: toml::Value = toml::from_str(&exported).unwrap();
+    assert_eq!(parsed["name"].as_str(), Some("source"));
+    assert_eq!(parsed["description"].as_str(), Some("Source reality"));
+    let skills = parsed["skills"].as_array().unwrap();
+    let git = find_entry(skills, "name", "git-skill");
+    assert_eq!(git["kind"].as_str(), Some("git"));
+    assert_eq!(git["subpath"].as_str(), Some("skills/git-skill"));
+    assert_eq!(git["git_ref"].as_str(), Some("v1"));
+    assert_eq!(git["commit"].as_str(), Some(c1.as_str()));
+    assert!(git["content_hash"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(
+        find_entry(skills, "name", "local-skill")["origin"].as_str(),
+        Some("skills/local")
+    );
+    assert_eq!(
+        find_entry(skills, "name", "edit-skill")["path"].as_str(),
+        Some("skills/edit")
+    );
+    let rules = parsed["rules"].as_array().unwrap();
+    assert_eq!(
+        find_entry(rules, "slug", "stored")["content"].as_str(),
+        Some("# Stored Rule\n\nStored body\n")
+    );
+    assert_eq!(
+        find_entry(rules, "slug", "editable")["path"].as_str(),
+        Some("rules/editable.md")
+    );
+
+    // Remove the source Reality, then recreate it from the portable manifest.
+    env.rlt()
+        .args(["remove", "source", "--force"])
+        .assert()
+        .success();
+    env.rlt()
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let ws_recreated = env.create_git_workspace("ws-recreated");
+    env.rlt()
+        .current_dir(&ws_recreated)
+        .args(["shift", "source"])
+        .assert()
+        .success();
+    assert!(
+        fs::read_to_string(ws_recreated.join(".agents/skills/git-skill/SKILL.md"))
+            .unwrap()
+            .contains("# Git Skill v1")
+    );
+    assert!(
+        fs::read_to_string(ws_recreated.join(".agents/skills/local-skill/SKILL.md"))
+            .unwrap()
+            .contains("# Local v1")
+    );
+    assert_eq!(
+        fs::read_link(ws_recreated.join(".agents/skills/edit-skill")).unwrap(),
+        project.join("skills/edit").canonicalize().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(ws_recreated.join(".agents/rules/rlt-stored.md")).unwrap(),
+        "# Stored Rule\n\nStored body\n"
+    );
+    assert_eq!(
+        fs::read_link(ws_recreated.join(".agents/rules/rlt-editable.md")).unwrap(),
+        project.join("rules/editable.md").canonicalize().unwrap()
+    );
+    env.assert_git_clean(&ws_recreated);
+
+    // Exporting the recreated Reality yields the same portable manifest.
+    let reexport_path = project.join("reexported.toml");
+    env.rlt()
+        .current_dir(&project)
+        .args([
+            "export",
+            "source",
+            "--output",
+            reexport_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&reexport_path).unwrap(), exported);
+}
+
+#[test]
+fn manifest_git_import_expands_shorthand_url_and_honors_description_override() {
+    let env = TestEnv::new();
+    let remotes = env.workspaces_root.join("_remotes");
+    let repo = remotes.join("acme").join("shorthand");
+    init_git_repo(&env, &repo);
+    write_git_skill(
+        &repo,
+        "",
+        "shorthand-skill",
+        "Shorthand skill",
+        "# Shorthand v1",
+    );
+    let c1 = commit_all(&env, &repo, "v1");
+
+    let project = env.workspaces_root.join("shorthand-project");
+    fs::create_dir_all(&project).unwrap();
+    let manifest_path = project.join("reality.toml");
+    write_manifest(
+        &manifest_path,
+        &format!(
+            r#"name = "shorthand"
+
+[[skills]]
+name = "shorthand-skill"
+kind = "git"
+url = "acme/shorthand"
+commit = "{c1}"
+"#
+        ),
+    );
+
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", format!("file://{}", remotes.display()))
+        .args([
+            "create",
+            "--from-file",
+            manifest_path.to_str().unwrap(),
+            "--description",
+            "Overridden description",
+        ])
+        .assert()
+        .success();
+
+    let exported = env.rlt().args(["export", "shorthand"]).assert().success();
+    let parsed: toml::Value =
+        toml::from_str(&String::from_utf8(exported.get_output().stdout.clone()).unwrap()).unwrap();
+    assert_eq!(
+        parsed["description"].as_str(),
+        Some("Overridden description")
+    );
+    let skill = &parsed["skills"][0];
+    assert_eq!(skill["kind"].as_str(), Some("git"));
+    assert_eq!(
+        skill["url"].as_str(),
+        Some(format!("file://{}", repo.display()).as_str())
+    );
+    assert!(skill.get("subpath").is_none());
+    assert_eq!(skill["commit"].as_str(), Some(c1.as_str()));
+    assert!(skill.get("git_ref").is_none());
+    assert!(skill["content_hash"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+}

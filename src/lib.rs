@@ -4,6 +4,7 @@ pub mod doctor;
 pub mod domain;
 pub mod git_source;
 pub mod global;
+pub mod manifest;
 pub mod projection;
 pub mod rules;
 pub mod shell;

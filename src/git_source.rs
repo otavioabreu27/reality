@@ -265,6 +265,133 @@ pub fn is_sha_pin(git_ref: Option<&str>) -> bool {
     (7..=40).contains(&r.len()) && r.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Resolve a manifest Git repository URL, expanding `owner/repo` shorthands with `base_url`.
+pub fn normalize_git_url(raw: &str, base_url: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("git url cannot be empty");
+    }
+    if is_full_git_url(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    if looks_like_github_shorthand(trimmed) {
+        return resolve_shorthand_url(trimmed, base_url);
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Stateful Git source resolver that shares remote fetches and cache lookups across
+/// multiple skill requests from the same repository within a single import.
+#[derive(Debug, Default)]
+pub struct GitResolver {
+    fetched_urls: BTreeMap<String, PathBuf>,
+    unreachable_urls: BTreeMap<String, String>,
+}
+
+impl GitResolver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resolve a Git repository at an optional pinned `commit`, optional `git_ref`, or the
+    /// repository default branch when neither is supplied.
+    ///
+    /// Precedence: `commit` > `git_ref` > default branch. Cached snapshots and cached refs are
+    /// reused offline whenever possible, and each repository URL is fetched at most once.
+    pub fn resolve<U: Ui>(
+        &mut self,
+        paths: &XdgPaths,
+        url: &str,
+        commit: Option<&str>,
+        git_ref: Option<&str>,
+        ui: &U,
+    ) -> Result<(CommitSnapshot, bool)> {
+        paths.ensure_dirs()?;
+        let url_key = url_cache_key(url);
+        let requested_ref = commit.or(git_ref);
+
+        // 1. Fast offline path: if the requested ref is a commit SHA already cached in our store,
+        //    return immediately without touching the network or upstream repo.
+        if let Some(requested_ref) = requested_ref {
+            if is_sha_pin(Some(requested_ref)) {
+                if let Some(snapshot) =
+                    find_cached_snapshot_by_prefix(paths, &url_key, requested_ref)?
+                {
+                    return Ok((snapshot, true));
+                }
+            }
+        }
+
+        // 2. Fetch upstream into the bare repo cache at most once per URL in this resolver.
+        let bare_repo = bare_repo_path(paths, &url_key);
+        if !self.fetched_urls.contains_key(url) {
+            if let Some(previous_error) = self.unreachable_urls.get(url) {
+                if let Some(snapshot) = try_cached_offline(paths, &url_key, requested_ref)? {
+                    return Ok((snapshot, true));
+                }
+                bail!("{previous_error}");
+            }
+
+            let fetch_result = ui.with_spinner(&format!("Fetching {url}"), || {
+                fetch_bare_repo(url, &bare_repo)
+            });
+            match fetch_result {
+                Ok(()) => {
+                    self.fetched_urls.insert(url.to_string(), bare_repo.clone());
+                }
+                Err(fetch_err) => {
+                    self.unreachable_urls
+                        .insert(url.to_string(), format!("{fetch_err:#}"));
+                    // Offline fallback: reuse a cached snapshot/ref mapping if available.
+                    if let Some(snapshot) = try_cached_offline(paths, &url_key, requested_ref)? {
+                        return Ok((snapshot, true));
+                    }
+                    return Err(fetch_err);
+                }
+            }
+        }
+
+        // 3. Resolve ref (branch, tag, SHA, or default HEAD) to an exact 40-char commit SHA.
+        let resolved_commit = resolve_commit_in_bare_repo(&bare_repo, requested_ref)?;
+
+        // 4. Record ref -> commit mapping for future offline reuse.
+        record_cached_ref(paths, &url_key, requested_ref, &resolved_commit)?;
+
+        // 5. If this exact commit snapshot is already materialized in the Skill Store, reuse it.
+        if let Some(snapshot) = load_commit_snapshot(paths, &url_key, &resolved_commit)? {
+            return Ok((snapshot, true));
+        }
+
+        // 6. Materialize commit tree into a temporary directory, discover skills, and cache them.
+        let snapshot = ui.with_spinner(
+            &format!("Indexing skills at {}", short_sha(&resolved_commit)),
+            || index_commit_snapshot(paths, &bare_repo, url, &url_key, &resolved_commit),
+        )?;
+
+        Ok((snapshot, false))
+    }
+}
+
+fn try_cached_offline(
+    paths: &XdgPaths,
+    url_key: &str,
+    requested_ref: Option<&str>,
+) -> Result<Option<CommitSnapshot>> {
+    if let Some(requested_ref) = requested_ref {
+        if is_sha_pin(Some(requested_ref)) {
+            if let Some(snapshot) = find_cached_snapshot_by_prefix(paths, url_key, requested_ref)? {
+                return Ok(Some(snapshot));
+            }
+        }
+    }
+    if let Some(cached_commit) = lookup_cached_ref(paths, url_key, requested_ref)? {
+        if let Some(snapshot) = load_commit_snapshot(paths, url_key, &cached_commit)? {
+            return Ok(Some(snapshot));
+        }
+    }
+    Ok(None)
+}
+
 /// Resolve a Git spec into a `CommitSnapshot` cached in the central Skill Store.
 ///
 /// Reuses cached commit snapshots offline without contacting upstream whenever possible.
@@ -273,57 +400,8 @@ pub fn resolve_git_skills<U: Ui>(
     spec: &GitSkillSpec,
     ui: &U,
 ) -> Result<(CommitSnapshot, bool)> {
-    paths.ensure_dirs()?;
-    let url_key = url_cache_key(&spec.url);
-
-    // 1. Fast offline path: if the requested ref is a commit SHA already cached in our store,
-    //    return immediately without touching the network or upstream repo.
-    if let Some(requested_ref) = spec.git_ref.as_deref() {
-        if is_sha_pin(Some(requested_ref)) {
-            if let Some(snapshot) = find_cached_snapshot_by_prefix(paths, &url_key, requested_ref)?
-            {
-                return Ok((snapshot, true));
-            }
-        }
-    }
-
-    // 2. Fetch upstream into bare repo cache (or fall back to cached refs if offline).
-    let bare_repo = bare_repo_path(paths, &url_key);
-    let fetch_result = ui.with_spinner(&format!("Fetching {}", spec.url), || {
-        fetch_bare_repo(&spec.url, &bare_repo)
-    });
-
-    let fetched_ok = fetch_result.is_ok();
-    if let Err(fetch_err) = fetch_result {
-        // Offline fallback: if we already have a cached commit for this ref, reuse it.
-        if let Some(cached_commit) = lookup_cached_ref(paths, &url_key, spec.git_ref.as_deref())? {
-            if let Some(snapshot) = load_commit_snapshot(paths, &url_key, &cached_commit)? {
-                return Ok((snapshot, true));
-            }
-        }
-        return Err(fetch_err);
-    }
-
-    // 3. Resolve ref (branch, tag, SHA, or default HEAD) to exact 40-char commit SHA.
-    let commit = resolve_commit_in_bare_repo(&bare_repo, spec.git_ref.as_deref())?;
-
-    // 4. Record ref -> commit mapping for future offline reuse.
-    if fetched_ok {
-        record_cached_ref(paths, &url_key, spec.git_ref.as_deref(), &commit)?;
-    }
-
-    // 5. If this exact commit snapshot is already materialized in the Skill Store, reuse it.
-    if let Some(snapshot) = load_commit_snapshot(paths, &url_key, &commit)? {
-        return Ok((snapshot, true));
-    }
-
-    // 6. Materialize commit tree into a temporary directory, discover skills, and cache them.
-    let snapshot = ui.with_spinner(
-        &format!("Indexing skills at {}", short_sha(&commit)),
-        || index_commit_snapshot(paths, &bare_repo, &spec.url, &url_key, &commit),
-    )?;
-
-    Ok((snapshot, false))
+    let mut resolver = GitResolver::new();
+    resolver.resolve(paths, &spec.url, None, spec.git_ref.as_deref(), ui)
 }
 
 /// Select which skills from a `CommitSnapshot` should be installed.
