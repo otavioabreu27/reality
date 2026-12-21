@@ -116,7 +116,12 @@ pub fn reconcile_workspace(
     previous_binding: Option<&WorkspaceBinding>,
 ) -> Result<ReconcileReport> {
     let desired = compute_desired_entries(paths, env, targets);
-    let desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
+    let synthesize_codex_override =
+        targets.contains(&AgentTarget::CodexOverride) && !env.rules.is_empty();
+    let mut desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
+    if synthesize_codex_override {
+        desired_set.insert(crate::rules::CODEX_OVERRIDE_FILE);
+    }
 
     let mut report = ReconcileReport::default();
 
@@ -181,6 +186,32 @@ pub fn reconcile_workspace(
         create_or_replace_symlink(&entry.source_path, &abs)?;
         report.added.push(entry.rel_path.clone());
         report.projected_paths.push(entry.rel_path);
+    }
+
+    // 2b. Synthesize opt-in `AGENTS.override.md` when `codex-override` is enabled.
+    if synthesize_codex_override {
+        let was_managed = previous_binding
+            .map(|p| {
+                p.projected_paths
+                    .iter()
+                    .any(|r| r == crate::rules::CODEX_OVERRIDE_FILE)
+            })
+            .unwrap_or(false);
+        match crate::rules::reconcile_codex_override(paths, env, workspace, was_managed)? {
+            crate::rules::CodexOverrideOutcome::Written => {
+                if !was_managed {
+                    report
+                        .added
+                        .push(crate::rules::CODEX_OVERRIDE_FILE.to_string());
+                }
+                report
+                    .projected_paths
+                    .push(crate::rules::CODEX_OVERRIDE_FILE.to_string());
+            }
+            crate::rules::CodexOverrideOutcome::SkippedCollision(collision) => {
+                report.collisions.push(collision);
+            }
+        }
     }
 
     // 3. Maintain the managed local `.git/info/exclude` block if inside a Git repo.

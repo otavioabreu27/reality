@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -9,10 +10,11 @@ use serde::Serialize;
 use crate::config::XdgPaths;
 use crate::doctor::{CheckStatus, run_doctor};
 use crate::domain::{
-    AgentTarget, BindingsState, DomainError, EnvironmentManifest, WorkspaceBinding,
+    AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, WorkspaceBinding,
     canonicalize_workspace,
 };
 use crate::projection::{reconcile_workspace, unproject_workspace};
+use crate::rules::{add_rule, list_rules, remove_rule, resolve_target_env};
 use crate::ui::Ui;
 
 #[derive(Debug, Parser)]
@@ -78,6 +80,46 @@ pub enum Commands {
         #[arg(long)]
         fix: bool,
     },
+
+    /// Manage persistent instruction rules inside an environment.
+    Rule {
+        #[command(subcommand)]
+        command: RuleCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RuleCommands {
+    /// Add a markdown rule file to an environment (stored copy by default, or live with -e).
+    Add {
+        /// Path to the markdown rule file.
+        path: PathBuf,
+        /// Override the normalized rule slug name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Link the source file directly so edits take effect immediately.
+        #[arg(short, long)]
+        editable: bool,
+        /// Target environment (defaults to the active workspace environment).
+        #[arg(long)]
+        env: Option<String>,
+    },
+
+    /// List rules configured in an environment.
+    List {
+        /// Target environment (defaults to the active workspace environment).
+        #[arg(long)]
+        env: Option<String>,
+    },
+
+    /// Remove a rule from an environment and unproject it from bound workspaces.
+    Remove {
+        /// Rule slug to remove.
+        slug: String,
+        /// Target environment (defaults to the active workspace environment).
+        #[arg(long)]
+        env: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -110,6 +152,16 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
         Commands::Off => cmd_off(paths, ui),
         Commands::Status => cmd_status(paths, ui),
         Commands::Doctor { fix } => cmd_doctor(paths, ui, fix),
+        Commands::Rule { command } => match command {
+            RuleCommands::Add {
+                path,
+                name,
+                editable,
+                env,
+            } => cmd_rule_add(paths, ui, path, name, editable, env),
+            RuleCommands::List { env } => cmd_rule_list(paths, ui, env),
+            RuleCommands::Remove { slug, env } => cmd_rule_remove(paths, ui, &slug, env),
+        },
     }
 }
 
@@ -468,6 +520,104 @@ fn cmd_doctor<U: Ui>(paths: &XdgPaths, ui: &U, fix: bool) -> Result<()> {
         anyhow::bail!(
             "doctor found {} unresolved issue(s)",
             report.summary.unresolved
+        );
+    }
+    Ok(())
+}
+
+fn cmd_rule_add<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    path: PathBuf,
+    name: Option<String>,
+    editable: bool,
+    explicit_env: Option<String>,
+) -> Result<()> {
+    let started = Instant::now();
+    let env_name = resolve_target_env(paths, explicit_env.as_deref())?;
+    let result = ui.with_spinner(&format!("Adding rule to '{env_name}'"), || {
+        add_rule(paths, &env_name, &path, name.as_deref(), editable)
+    })?;
+
+    if ui.is_json() {
+        let payload = serde_json::json!({
+            "env": env_name,
+            "rule": result.entry,
+            "replaced": result.replaced,
+            "reconciled_workspaces": result.reconciled_workspaces,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let verb = if result.replaced { "Updated" } else { "Added" };
+        let mode = if editable { "editable" } else { "stored" };
+        ui.success(
+            &format!(
+                "{verb} rule '{}' ({mode}) in '{}' ({} workspace(s) reconciled)",
+                result.entry.slug, env_name, result.reconciled_workspaces
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_rule_list<U: Ui>(paths: &XdgPaths, ui: &U, explicit_env: Option<String>) -> Result<()> {
+    let env_name = resolve_target_env(paths, explicit_env.as_deref())?;
+    let rules = list_rules(paths, &env_name)?;
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&rules)?);
+        return Ok(());
+    }
+
+    if rules.is_empty() {
+        ui.println(&format!(
+            "No rules in environment '{env_name}'. Add one with `ctx rule add <path>`."
+        ));
+        return Ok(());
+    }
+
+    for rule in rules {
+        let mode = match &rule.source {
+            RuleSource::Store { .. } => "store",
+            RuleSource::Editable { .. } => "editable",
+        };
+        let desc = rule
+            .description
+            .as_deref()
+            .map(|d| format!("  {d}"))
+            .unwrap_or_default();
+        ui.println(&format!("{}  [{mode}]{desc}", rule.slug));
+    }
+    Ok(())
+}
+
+fn cmd_rule_remove<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    slug: &str,
+    explicit_env: Option<String>,
+) -> Result<()> {
+    let started = Instant::now();
+    let env_name = resolve_target_env(paths, explicit_env.as_deref())?;
+    let result = ui.with_spinner(&format!("Removing rule '{slug}' from '{env_name}'"), || {
+        remove_rule(paths, &env_name, slug)
+    })?;
+
+    if ui.is_json() {
+        let payload = serde_json::json!({
+            "env": env_name,
+            "removed": result.entry.slug,
+            "reconciled_workspaces": result.reconciled_workspaces,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        ui.success(
+            &format!(
+                "Removed rule '{}' from '{}' ({} workspace(s) reconciled)",
+                result.entry.slug, env_name, result.reconciled_workspaces
+            ),
+            Some(started.elapsed()),
         );
     }
     Ok(())
