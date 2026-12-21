@@ -186,7 +186,11 @@ svg {
   line-height: 1.1;
   text-decoration: none;
   cursor: pointer;
-  transition: background-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
 .button--primary {
@@ -222,8 +226,60 @@ svg {
 }
 
 .hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   padding-top: clamp(3rem, 6.5vw, 5.75rem);
   padding-bottom: clamp(4rem, 8vw, 7rem);
+}
+
+.hero-inner {
+  position: relative;
+  z-index: 1;
+}
+
+.hero-field {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.hero-field::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 42%;
+  background: linear-gradient(to bottom, rgba(247, 248, 250, 0), var(--paper) 92%);
+  pointer-events: none;
+}
+
+.hero-field__canvas {
+  position: absolute;
+  top: -12px;
+  left: -12px;
+  width: calc(100% + 24px);
+  height: calc(100% + 24px);
+  display: block;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.hero-field__fallback {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(38rem 26rem at 78% 18%, rgba(26, 70, 255, 0.12), transparent 68%),
+    radial-gradient(30rem 22rem at 16% 62%, rgba(11, 13, 18, 0.06), transparent 70%),
+    radial-gradient(24rem 18rem at 58% 88%, rgba(26, 70, 255, 0.08), transparent 74%);
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 0.5s ease;
+}
+
+.hero-field.is-live .hero-field__fallback {
+  opacity: 0;
 }
 
 .hero-top {
@@ -258,6 +314,19 @@ h1 {
 
 .shift-mark__ghost {
   color: var(--accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ghost-drift 7.5s ease-in-out infinite alternate;
+}
+
+@keyframes ghost-drift {
+  from {
+    transform: translate(0, 0);
+  }
+
+  to {
+    transform: translate(1.6px, -1.2px);
+  }
 }
 
 .shift-mark__ink {
@@ -395,6 +464,30 @@ h1 {
   color: var(--terminal-ink);
   font-size: 1em;
   overflow-wrap: anywhere;
+}
+
+.terminal-caret {
+  display: inline-block;
+  width: 0.52em;
+  height: 1.05em;
+  margin-left: 0.32em;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background: var(--terminal-accent);
+  pointer-events: none;
+  animation: caret-blink 1.2s steps(1, end) infinite;
+}
+
+@keyframes caret-blink {
+  0%,
+  52% {
+    opacity: 1;
+  }
+
+  53%,
+  100% {
+    opacity: 0;
+  }
 }
 
 .terminal-status {
@@ -676,6 +769,85 @@ h2 {
   font-weight: 600;
 }
 
+/* Landing motion (site/assets/landing-motion.js). Scroll reveals are progressive
+   enhancement: without the motion-enhanced class every target stays visible.
+   The interactive Reality Shift demo section (ticket #28) slots between the hero
+   and features and can opt into [data-reveal] and the shared motion classes. */
+.motion-enhanced [data-reveal]:not(.is-revealed) {
+  opacity: 0;
+  translate: 0 16px;
+}
+
+.motion-enhanced [data-reveal].is-revealed {
+  animation: reveal-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms) both;
+}
+
+@keyframes reveal-rise {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .button--primary:hover {
+    box-shadow: 0 10px 22px rgba(26, 70, 255, 0.22);
+  }
+
+  .feature-card {
+    transition: transform 200ms ease;
+  }
+
+  .feature-card h3 {
+    transition: color 160ms ease;
+  }
+
+  .feature-card:hover {
+    transform: translateY(-3px);
+  }
+
+  .feature-card:hover h3 {
+    color: var(--accent);
+  }
+
+  .feature-card .feature-detail {
+    transition: border-color 160ms ease;
+  }
+
+  .feature-card:hover .feature-detail {
+    border-top-color: var(--accent);
+  }
+
+  .step {
+    transition: transform 200ms ease;
+  }
+
+  .step:hover {
+    transform: translateX(3px);
+  }
+
+  .step-command {
+    transition: border-color 160ms ease;
+  }
+
+  .step:hover .step-command {
+    border-color: var(--accent);
+  }
+
+  .wordmark .logo-mark__ghost {
+    transition: transform 220ms ease;
+  }
+
+  .wordmark:hover .logo-mark__ghost {
+    transform: translate(1.2px, 0.8px);
+  }
+}
+
 @media (max-width: 960px) {
   .hero-bottom,
   .section-head,
@@ -794,5 +966,34 @@ h2 {
 
   .button--primary:hover {
     transform: none;
+  }
+
+  .hero-field__fallback {
+    transition: none !important;
+  }
+
+  .shift-mark__ghost,
+  .logo-mark__ghost,
+  .terminal-caret {
+    animation: none !important;
+  }
+
+  .terminal-caret {
+    opacity: 1;
+  }
+
+  .motion-enhanced [data-reveal]:not(.is-revealed),
+  .motion-enhanced [data-reveal].is-revealed {
+    opacity: 1 !important;
+    translate: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .feature-card:hover,
+  .step:hover,
+  .button--primary:hover,
+  .wordmark:hover .logo-mark__ghost {
+    transform: none !important;
   }
 }
