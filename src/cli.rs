@@ -14,6 +14,9 @@ use crate::domain::{
     AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, SkillSource,
     WorkspaceBinding, canonicalize_workspace, write_atomic,
 };
+use crate::global::{
+    TerminalPrompter, adopt_global, global_off, global_restore, global_use, init_global,
+};
 use crate::projection::{reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace};
 use crate::rules::{add_rule, list_rules, remove_rule, resolve_target_env};
 use crate::shell::{CompletionShell, DEFAULT_PROMPT_FORMAT, emit_prompt, generate_completions};
@@ -151,6 +154,47 @@ pub enum Commands {
         #[arg(long)]
         env: Option<String>,
     },
+
+    /// Onboard this machine by snapshotting and adopting unmanaged global skills and rules.
+    Init {
+        /// Target environment to import discovered global items into (created if missing).
+        #[arg(long)]
+        into: Option<String>,
+        /// Accept defaults without interactive confirmation prompts.
+        #[arg(short, long)]
+        yes: bool,
+    },
+
+    /// Sweep newly dropped unmanaged global skills and rules into an environment.
+    Adopt {
+        /// Target environment to import unmanaged global items into.
+        #[arg(long)]
+        into: Option<String>,
+    },
+
+    /// Manage the explicit, reversible machine-global scope (`~/.agents`, `~/.claude`).
+    Global {
+        #[command(subcommand)]
+        command: GlobalCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GlobalCommands {
+    /// Explicitly project an environment into global agent target folders (with leakage warning).
+    Use {
+        /// Environment name to project globally.
+        env: String,
+    },
+
+    /// Remove managed global projections and return to strict per-workspace isolation.
+    Off,
+
+    /// Unproject managed global links and restore real global files from a snapshot environment.
+    Restore {
+        /// Snapshot environment name to restore (defaults to `pre-ctx-global`).
+        snapshot: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -258,6 +302,15 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
         } => cmd_install(paths, ui, &path, editable, env.as_deref()),
         Commands::Packages { env } => cmd_packages(paths, ui, env.as_deref()),
         Commands::Uninstall { skill, env } => cmd_uninstall(paths, ui, &skill, env.as_deref()),
+        Commands::Init { into, yes } => cmd_init(paths, ui, into.as_deref(), yes),
+        Commands::Adopt { into } => cmd_adopt(paths, ui, into.as_deref()),
+        Commands::Global { command } => match command {
+            GlobalCommands::Use { env } => cmd_global_use(paths, ui, &env),
+            GlobalCommands::Off => cmd_global_off(paths, ui),
+            GlobalCommands::Restore { snapshot } => {
+                cmd_global_restore(paths, ui, snapshot.as_deref())
+            }
+        },
     }
 }
 
@@ -939,6 +992,153 @@ fn cmd_uninstall<U: Ui>(
         };
         ui.success(
             &format!("Uninstalled '{}' from '{env_name}'{ws_note}", removed.name),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_init<U: Ui>(paths: &XdgPaths, ui: &U, into: Option<&str>, yes: bool) -> Result<()> {
+    let started = Instant::now();
+    let prompter = TerminalPrompter;
+    let interactive = ui.is_interactive();
+    let report = init_global(paths, into, yes, interactive, &prompter)?;
+
+    for w in &report.warnings {
+        ui.warn(w);
+    }
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    if report.already_clean {
+        ui.success(
+            "Global agent folders are already clean (no unmanaged items found)",
+            Some(started.elapsed()),
+        );
+        return Ok(());
+    }
+
+    let snap_note = report
+        .snapshot_env
+        .as_deref()
+        .map(|s| format!("snapshot '{s}', "))
+        .unwrap_or_default();
+    let target = report.target_env.as_deref().unwrap_or("default");
+    ui.success(
+        &format!(
+            "Initialized ({snap_note}adopted {} skill(s) and {} rule(s) into '{target}', removed {} global item(s))",
+            report.adopted_skills.len(),
+            report.adopted_rules.len(),
+            report.removed_global_paths.len(),
+        ),
+        Some(started.elapsed()),
+    );
+    Ok(())
+}
+
+fn cmd_adopt<U: Ui>(paths: &XdgPaths, ui: &U, into: Option<&str>) -> Result<()> {
+    let started = Instant::now();
+    let prompter = TerminalPrompter;
+    let interactive = ui.is_interactive();
+    let report = adopt_global(paths, into, interactive, &prompter)?;
+
+    for w in &report.warnings {
+        ui.warn(w);
+    }
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    if report.nothing_to_adopt {
+        ui.println("No unmanaged global items found to adopt.");
+        return Ok(());
+    }
+
+    let target = report.target_env.as_deref().unwrap_or("default");
+    ui.success(
+        &format!(
+            "Adopted {} skill(s) and {} rule(s) into '{target}' (removed {} global item(s), {} workspace(s) reconciled)",
+            report.adopted_skills.len(),
+            report.adopted_rules.len(),
+            report.removed_global_paths.len(),
+            report.reconciled_workspaces,
+        ),
+        Some(started.elapsed()),
+    );
+    Ok(())
+}
+
+fn cmd_global_use<U: Ui>(paths: &XdgPaths, ui: &U, env_name: &str) -> Result<()> {
+    let started = Instant::now();
+    let report = ui.with_spinner(
+        &format!("Projecting '{env_name}' globally"),
+        || global_use(paths, env_name),
+    )?;
+
+    for collision in &report.collisions {
+        ui.warn(&format!("skipped {collision}"));
+    }
+    ui.warn(&report.warning);
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+    } else {
+        let targets_str = report.targets.join(", ");
+        ui.success(
+            &format!(
+                "Activated global environment '{}' (targets: {targets_str})",
+                report.env
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_global_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
+    let started = Instant::now();
+    let report = global_off(paths)?;
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+    } else if let Some(env_name) = report.deactivated {
+        ui.success(
+            &format!(
+                "Deactivated global environment '{env_name}' (removed {} link(s))",
+                report.removed_paths.len()
+            ),
+            Some(started.elapsed()),
+        );
+    } else {
+        ui.println("No global environment is currently active.");
+    }
+    Ok(())
+}
+
+fn cmd_global_restore<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    snapshot: Option<&str>,
+) -> Result<()> {
+    let started = Instant::now();
+    let report = ui.with_spinner("Restoring global agent folders", || {
+        global_restore(paths, snapshot)
+    })?;
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+    } else {
+        ui.success(
+            &format!(
+                "Restored {} global item(s) from '{}'",
+                report.restored_paths.len(),
+                report.snapshot
+            ),
             Some(started.elapsed()),
         );
     }
