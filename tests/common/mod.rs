@@ -131,9 +131,14 @@ pub const PLANNED_PAGES_URL: &str = "https://otavioabreu27.github.io/reality/";
 pub const HOMEBREW_INSTALL_COMMAND: &str = "brew install otavioabreu27/tap/rlt";
 pub const QUICKSTART_COMMANDS: [&str; 3] = [
     "rlt create work",
-    "rlt install owner/repo --reality work",
     "rlt shift work",
+    "rlt install owner/repo",
 ];
+pub const GLOBAL_SCOPE_SHIFT_COMMAND: &str = "rlt shift <reality> --global";
+pub const GLOBAL_SCOPE_STATUS_COMMAND: &str = "rlt status --global";
+pub const GLOBAL_SCOPE_OFF_COMMAND: &str = "rlt off --global";
+pub const GLOBAL_SCOPE_RESTORE_COMMAND: &str = "rlt global restore";
+pub const REMOVED_GLOBAL_COMMANDS: [&str; 2] = ["rlt global use", "rlt global off"];
 pub const TARGETS: [&str; 4] = [
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
@@ -178,6 +183,16 @@ pub fn assert_forbidden_terms_absent(file: &str, content: &str, terms: &[&str]) 
             !lower.contains(term),
             "{file} must not contain forbidden legacy or unsupported term '{term}'"
         );
+    }
+}
+
+pub fn assert_in_order(file: &str, content: &str, needles: &[&str]) {
+    let mut offset = 0;
+    for needle in needles {
+        let Some(found) = content[offset..].find(needle) else {
+            panic!("{file} must contain '{needle}' after the preceding required text");
+        };
+        offset += found + needle.len();
     }
 }
 

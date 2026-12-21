@@ -11,4 +11,4 @@ AI coding agents discover skills and rules hierarchically by merging user-global
 ## Consequences
 
 - Unmanaged skills or rules placed in global directories by external tools (such as `npx skills -g` or corporate CLIs) leak into every workspace until imported via `rlt adopt`; runtime-internal subtrees (such as `~/.claude/skills/synced/`) must be explicitly ignored rather than deleted.
-- Projecting a Reality globally via `rlt global use` cannot act as a "fallback only outside projects" because agents always union global and workspace directories; global scope must therefore remain opt-in with an explicit leakage warning.
+- Projecting a Reality globally via `rlt shift <reality> --global` cannot act as a "fallback only outside projects" because agents always union global and workspace directories; the Global Scope therefore starts unset with empty global Agent Target directories and remains opt-in with an explicit leakage warning (see [ADR-0005](0005-current-reality-and-global-scope.md)).
