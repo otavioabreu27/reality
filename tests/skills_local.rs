@@ -236,21 +236,21 @@ fn target_resolution_reality_flag_vs_cwd_vs_missing_error() {
         .args(["install", skill_src.to_str().unwrap()])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no active reality"));
+        .stderr(predicate::str::contains("no Current Reality is active"));
 
     env.rlt()
         .current_dir(&unbound)
         .args(["packages"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no active reality"));
+        .stderr(predicate::str::contains("no Current Reality is active"));
 
     env.rlt()
         .current_dir(&unbound)
         .args(["uninstall", "target-skill"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no active reality"));
+        .stderr(predicate::str::contains("no Current Reality is active"));
 
     // Explicit --reality works from an unbound workspace.
     env.rlt()

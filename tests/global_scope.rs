@@ -1,43 +1,10 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use common::TestEnv;
+use common::{is_symlink, populate_synced_bucket, write_rule, write_skill, TestEnv};
 use predicates::prelude::*;
 use serde_json::Value;
-
-fn write_skill(dir: &Path, name: &str, desc: &str, body: &str) -> PathBuf {
-    fs::create_dir_all(dir).expect("create skill dir");
-    let content = format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n");
-    fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-    dir.to_path_buf()
-}
-
-fn write_rule(path: &Path, content: &str) -> PathBuf {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create rule parent dir");
-    }
-    fs::write(path, content).expect("write rule file");
-    path.to_path_buf()
-}
-
-fn is_symlink(path: &Path) -> bool {
-    path.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-}
-
-fn populate_synced_bucket(home: &Path) -> PathBuf {
-    let bucket_file = home.join(".claude/skills/synced/org-bucket/SKILL.md");
-    fs::create_dir_all(bucket_file.parent().unwrap()).expect("create synced bucket dir");
-    fs::write(
-        &bucket_file,
-        "---\nname: synced-skill\ndescription: Cloud synced\n---\n\nKeep me.\n",
-    )
-    .expect("write synced file");
-    bucket_file
-}
 
 #[test]
 fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched() {
@@ -99,8 +66,10 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
         .stdout(predicate::str::contains("Global Scope"))
         .stderr(
             predicate::str::contains("warning")
+                .and(predicate::str::contains("Global Scope is active"))
                 .and(predicate::str::contains("union"))
-                .and(predicate::str::contains("every workspace"))
+                .and(predicate::str::contains("every Workspace"))
+                .and(predicate::str::contains("Current Reality"))
                 .and(predicate::str::contains("rlt off --global")),
         );
 
@@ -143,6 +112,7 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
     let status_text = env.rlt().args(["status", "--global"]).assert().success();
     let text = String::from_utf8_lossy(&status_text.get_output().stdout).to_string();
     assert!(text.to_lowercase().contains("global"), "{text}");
+    assert!(text.contains("Scope:       Global Scope"), "{text}");
     assert!(text.to_lowercase().contains("active"), "{text}");
     assert!(text.contains("work"), "{text}");
     assert!(text.contains("Targets:"), "{text}");
@@ -158,7 +128,7 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
         .assert()
         .success();
     let payload: Value = serde_json::from_slice(&status_json.get_output().stdout).unwrap();
-    assert_eq!(payload["scope"], "global");
+    assert_eq!(payload["scope"], "global_scope");
     assert_eq!(payload["active"], true);
     assert_eq!(payload["reality"], "work");
     assert_eq!(payload["targets"], serde_json::json!(["agents", "claude"]));
@@ -188,6 +158,7 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
         .success();
     let raw = String::from_utf8(shift_json.get_output().stdout.clone()).unwrap();
     let shift_payload: Value = serde_json::from_str(&raw).expect("valid shift --global json");
+    assert_eq!(shift_payload["scope"], "global_scope");
     assert_eq!(shift_payload["reality"], "work");
     assert_eq!(
         shift_payload["targets"],
@@ -468,8 +439,12 @@ fn off_global_is_friendly_noop_when_unset_and_cleans_active_projection() {
     let noop = env.rlt().args(["off", "--global"]).assert().success();
     let noop_text = String::from_utf8_lossy(&noop.get_output().stdout).to_string();
     assert!(
-        noop_text.to_lowercase().contains("global"),
-        "no-op message should mention Global Scope: {noop_text}"
+        noop_text.contains("Global Scope is not active"),
+        "no-op message should use canonical Global Scope wording: {noop_text}"
+    );
+    assert!(
+        !noop_text.to_lowercase().contains("global reality"),
+        "no-op message must not use avoided 'global reality' wording: {noop_text}"
     );
     assert!(
         noop_text.to_lowercase().contains("unset") || noop_text.to_lowercase().contains("no "),
@@ -483,7 +458,7 @@ fn off_global_is_friendly_noop_when_unset_and_cleans_active_projection() {
         .success();
     let noop_raw = String::from_utf8(noop_json.get_output().stdout.clone()).unwrap();
     let noop_payload: Value = serde_json::from_str(&noop_raw).expect("valid off --global json");
-    assert_eq!(noop_payload["scope"], "global");
+    assert_eq!(noop_payload["scope"], "global_scope");
     assert!(noop_payload["previous_reality"].is_null());
     assert_eq!(noop_payload["removed_paths"], serde_json::json!([]));
     assert!(!noop_raw.to_lowercase().contains("deactivat"));
@@ -620,7 +595,7 @@ fn off_global_is_friendly_noop_when_unset_and_cleans_active_projection() {
         .success();
     let raw = String::from_utf8(off_json.get_output().stdout.clone()).unwrap();
     let payload: Value = serde_json::from_str(&raw).expect("valid off --global json");
-    assert_eq!(payload["scope"], "global");
+    assert_eq!(payload["scope"], "global_scope");
     assert_eq!(payload["previous_reality"], "shared");
     assert_eq!(
         payload["removed_paths"],
@@ -732,12 +707,24 @@ fn fresh_install_reports_unset_workspace_and_global_scope_without_projection() {
     let global_text = env.rlt().args(["status", "--global"]).assert().success();
     let text = String::from_utf8_lossy(&global_text.get_output().stdout).to_string();
     assert!(
-        text.to_lowercase().contains("global"),
+        text.contains("Scope:       Global Scope"),
         "global status text should identify the Global Scope: {text}"
     );
     assert!(
-        text.to_lowercase().contains("unset"),
+        text.contains("Status:      unset"),
         "global status text should report unset: {text}"
+    );
+    assert!(
+        text.contains("Reality:     (none)"),
+        "global status text should report no Current Reality: {text}"
+    );
+    assert!(
+        text.contains("Targets:     (none)"),
+        "global status text should report empty Agent Targets: {text}"
+    );
+    assert!(
+        text.contains("Projected:   (none)"),
+        "global status text should report empty projected paths: {text}"
     );
 
     let global_json = env
@@ -747,7 +734,7 @@ fn fresh_install_reports_unset_workspace_and_global_scope_without_projection() {
         .success();
     let payload: Value =
         serde_json::from_slice(&global_json.get_output().stdout).expect("valid global status json");
-    assert_eq!(payload["scope"], "global");
+    assert_eq!(payload["scope"], "global_scope");
     assert_eq!(payload["active"], false);
     assert!(payload["reality"].is_null());
     assert_eq!(payload["targets"], serde_json::json!([]));
@@ -794,4 +781,237 @@ fn fresh_install_reports_unset_workspace_and_global_scope_without_projection() {
             );
         }
     }
+}
+
+#[test]
+fn remove_refuses_global_scope_current_reality_and_force_clears_binding_and_projection() {
+    let env = TestEnv::new();
+    let outside = env.create_plain_workspace("remove-outside");
+    let skill_src = write_skill(
+        &env.workspaces_root.join("remove-global-skill-src"),
+        "remove-global-skill",
+        "Global remove skill",
+        "# Global Remove",
+    );
+
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
+        .args(["install", skill_src.to_str().unwrap(), "--reality", "work"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&outside)
+        .args(["shift", "work", "--global"])
+        .assert()
+        .success();
+
+    let global_paths = [
+        ".agents/skills/remove-global-skill",
+        ".claude/skills/remove-global-skill",
+    ];
+    for rel in global_paths {
+        assert!(is_symlink(&env.home.join(rel)), "expected {rel}");
+    }
+
+    let refused = env.rlt().args(["remove", "work"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(stderr.contains("Global Scope"), "{stderr}");
+    assert!(stderr.contains("Current Reality"), "{stderr}");
+    assert!(stderr.contains("rlt remove work --force"), "{stderr}");
+    assert!(stderr.contains("rlt off --global"), "{stderr}");
+    assert!(env.reality_manifest_path("work").is_file());
+    for rel in global_paths {
+        assert!(
+            is_symlink(&env.home.join(rel)),
+            "{rel} should remain after refusal"
+        );
+    }
+    let status_before: Value = serde_json::from_slice(
+        &env.rlt()
+            .args(["status", "--global", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(status_before["active"], true);
+    assert_eq!(status_before["reality"], "work");
+
+    let removed = env
+        .rlt()
+        .args(["remove", "work", "--force", "--json"])
+        .assert()
+        .success();
+    let payload: Value = serde_json::from_slice(&removed.get_output().stdout).unwrap();
+    assert_eq!(payload["removed"], "work");
+    assert_eq!(payload["unbound_workspaces"], 0);
+    assert_eq!(payload["cleared_global_scope"], true);
+
+    assert!(!env.reality_manifest_path("work").exists());
+    for rel in global_paths {
+        assert!(
+            !is_symlink(&env.home.join(rel)) && !env.home.join(rel).exists(),
+            "{rel} should be unprojected"
+        );
+    }
+
+    let status_after: Value = serde_json::from_slice(
+        &env.rlt()
+            .args(["status", "--global", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(status_after["active"], false);
+    assert!(status_after["reality"].is_null());
+    assert_eq!(status_after["projected_paths"], serde_json::json!([]));
+
+    let prompt = env
+        .rlt()
+        .current_dir(&outside)
+        .args(["prompt"])
+        .assert()
+        .success();
+    assert!(prompt.get_output().stdout.is_empty());
+
+    let bindings_raw =
+        fs::read_to_string(env.data_home.join("reality/bindings.toml")).unwrap_or_default();
+    let bindings: toml::Value = toml::from_str(&bindings_raw).expect("valid bindings toml");
+    assert!(bindings.get("global").is_none(), "{bindings_raw}");
+}
+
+#[test]
+fn remove_refuses_when_bound_to_workspace_and_global_scope_and_force_clears_both() {
+    let env = TestEnv::new();
+    let ws = env.create_plain_workspace("combined-ws");
+    let outside = env.create_plain_workspace("combined-outside");
+    let skill_src = write_skill(
+        &env.workspaces_root.join("combined-skill-src"),
+        "combined-skill",
+        "Combined remove skill",
+        "# Combined",
+    );
+
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
+        .args(["install", skill_src.to_str().unwrap(), "--reality", "work"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "work"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&outside)
+        .args(["shift", "work", "--global"])
+        .assert()
+        .success();
+
+    assert!(is_symlink(&ws.join(".agents/skills/combined-skill")));
+    assert!(is_symlink(&env.home.join(".agents/skills/combined-skill")));
+
+    let refused = env.rlt().args(["remove", "work"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(stderr.contains(ws.to_string_lossy().as_ref()), "{stderr}");
+    assert!(stderr.contains("Global Scope"), "{stderr}");
+    assert!(stderr.contains("--force"), "{stderr}");
+    assert!(env.reality_manifest_path("work").is_file());
+    assert!(is_symlink(&ws.join(".agents/skills/combined-skill")));
+    assert!(is_symlink(&env.home.join(".agents/skills/combined-skill")));
+
+    let removed = env
+        .rlt()
+        .args(["remove", "work", "--force", "--json"])
+        .assert()
+        .success();
+    let payload: Value = serde_json::from_slice(&removed.get_output().stdout).unwrap();
+    assert_eq!(payload["removed"], "work");
+    assert_eq!(payload["unbound_workspaces"], 1);
+    assert_eq!(payload["cleared_global_scope"], true);
+
+    assert!(!env.reality_manifest_path("work").exists());
+    for rel in [
+        ".agents/skills/combined-skill",
+        ".claude/skills/combined-skill",
+    ] {
+        assert!(!is_symlink(&ws.join(rel)) && !ws.join(rel).exists());
+        assert!(!is_symlink(&env.home.join(rel)) && !env.home.join(rel).exists());
+    }
+
+    let ws_status: Value = serde_json::from_slice(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["status", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(ws_status["bound"], false);
+
+    let global_status: Value = serde_json::from_slice(
+        &env.rlt()
+            .args(["status", "--global", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(global_status["active"], false);
+    assert!(global_status["reality"].is_null());
+
+    let prompt = env
+        .rlt()
+        .current_dir(&outside)
+        .args(["prompt"])
+        .assert()
+        .success();
+    assert!(prompt.get_output().stdout.is_empty());
+
+    let bindings_raw =
+        fs::read_to_string(env.data_home.join("reality/bindings.toml")).unwrap_or_default();
+    let bindings: toml::Value = toml::from_str(&bindings_raw).expect("valid bindings toml");
+    assert!(bindings.get("global").is_none(), "{bindings_raw}");
+}
+
+#[test]
+fn shift_global_rejects_workspace_only_codex_override_target_with_guidance() {
+    let env = TestEnv::new();
+    let outside = env.create_plain_workspace("codex-outside");
+
+    env.rlt().args(["create", "work"]).assert().success();
+    let out = env
+        .rlt()
+        .current_dir(&outside)
+        .args(["shift", "work", "--global", "--target", "codex-override"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("codex-override"), "{stderr}");
+    assert!(stderr.contains("Workspace-only"), "{stderr}");
+    assert!(stderr.contains("Global Scope"), "{stderr}");
+    assert!(stderr.contains("agents"), "{stderr}");
+    assert!(stderr.contains("claude"), "{stderr}");
+
+    let status: Value = serde_json::from_slice(
+        &env.rlt()
+            .args(["status", "--global", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(status["active"], false);
+    assert!(status["reality"].is_null());
+    assert_eq!(status["projected_paths"], serde_json::json!([]));
+    assert!(!env.home.join(".agents/skills").exists());
+    assert!(!env.home.join(".claude/skills").exists());
+    assert!(!env.home.join("AGENTS.override.md").exists());
 }

@@ -1,31 +1,10 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use common::TestEnv;
+use common::{is_symlink, write_rule, write_skill, TestEnv};
 use serde_json::Value;
-
-fn write_skill(dir: &Path, name: &str, desc: &str, body: &str) -> PathBuf {
-    fs::create_dir_all(dir).expect("create skill dir");
-    let content = format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n");
-    fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-    dir.to_path_buf()
-}
-
-fn write_rule(path: &Path, content: &str) -> PathBuf {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create rule parent dir");
-    }
-    fs::write(path, content).expect("write rule file");
-    path.to_path_buf()
-}
-
-fn is_symlink(path: &Path) -> bool {
-    path.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-}
 
 fn manifest_snapshot(env: &TestEnv, realities: &[&str]) -> Vec<(String, String)> {
     realities
@@ -103,6 +82,10 @@ fn unset_workspace_content_commands_fail_with_shift_guidance_and_no_mutation() {
         assert!(
             stderr.contains("--reality"),
             "{args:?} should mention the --reality override: {stderr}"
+        );
+        assert!(
+            stderr.contains("Current Reality"),
+            "{args:?} should use canonical Current Reality wording: {stderr}"
         );
     }
 
@@ -207,8 +190,12 @@ fn global_unset_content_commands_fail_with_shift_global_guidance_and_no_mutation
             "{args:?} should guide users to rlt shift <reality> --global: {stderr}"
         );
         assert!(
-            stderr.to_lowercase().contains("global scope"),
+            stderr.contains("Global Scope"),
             "{args:?} should identify the Global Scope: {stderr}"
+        );
+        assert!(
+            stderr.contains("Current Reality"),
+            "{args:?} should use canonical Current Reality wording: {stderr}"
         );
     }
 
@@ -1513,7 +1500,6 @@ fn init_and_adopt_into_keep_workspace_and_global_scopes_unset() {
     assert!(!env.home.join(".agents/skills/later-skill").exists());
 }
 
-#[allow(dead_code)]
 fn parse_json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("valid json output")
 }

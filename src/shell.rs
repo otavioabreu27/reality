@@ -21,7 +21,7 @@ pub enum PromptScope {
     Global,
 }
 
-/// Active Reality resolution result for prompt rendering.
+/// Current Reality resolution result for prompt rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptInfo {
     pub reality: String,
@@ -46,7 +46,7 @@ impl CompletionShell {
     }
 }
 
-/// Resolve the active Reality for `dir` (workspace root, nested subdir, or global fallback).
+/// Resolve the Current Reality for `dir` (Workspace root, nested subdir, or Global Scope fallback).
 pub fn resolve_prompt_for_dir(state: &BindingsState, dir: &Path) -> Option<PromptInfo> {
     if let Some((_, binding)) = state.find_for_dir(dir) {
         return Some(PromptInfo {
@@ -110,7 +110,7 @@ pub fn fast_prompt_main(format: &str, bare: bool) -> ExitCode {
 
 /// Resolve and emit the active prompt indicator for the current working directory.
 ///
-/// Emits nothing and returns `Ok(())` when unbound with no active global Reality.
+/// Emits nothing and returns `Ok(())` when unbound with no Global Scope Current Reality.
 pub fn emit_prompt(paths: &XdgPaths, format: &str, bare: bool) -> Result<()> {
     let bindings_file = paths.bindings_file();
     if !bindings_file.exists() {
@@ -162,16 +162,59 @@ _rlt_reality_names() {
     fi
 }
 
-_rlt_with_realities() {
+_rlt_expects_reality_name() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
+    [[ "$cur" == -* ]] && return 1
     local prev="${COMP_WORDS[COMP_CWORD-1]}"
-    if [[ "$cur" != -* ]]; then
-        case "$prev" in
-            shift|remove|export|--reality)
-                COMPREPLY=( $(compgen -W "$(_rlt_reality_names)" -- "$cur") )
-                return 0
+    [[ "$prev" == "--reality" ]] && return 0
+    case "$prev" in
+        --target|--output|-o)
+            return 1
+            ;;
+    esac
+
+    local i=1 command=""
+    local word
+    while (( i < COMP_CWORD )); do
+        word="${COMP_WORDS[i]}"
+        if [[ "$word" == -* ]]; then
+            i=$((i + 1))
+            continue
+        fi
+        command="$word"
+        break
+    done
+
+    case "$command" in
+        shift|remove|export) ;;
+        *) return 1 ;;
+    esac
+
+    i=$((i + 1))
+    while (( i < COMP_CWORD )); do
+        word="${COMP_WORDS[i]}"
+        case "$word" in
+            --target|--output|-o)
+                i=$((i + 2))
+                ;;
+            --target=*|--output=*|-o*)
+                i=$((i + 1))
+                ;;
+            -*)
+                i=$((i + 1))
+                ;;
+            *)
+                return 1
                 ;;
         esac
+    done
+    return 0
+}
+
+_rlt_with_realities() {
+    if _rlt_expects_reality_name; then
+        COMPREPLY=( $(compgen -W "$(_rlt_reality_names)" -- "${COMP_WORDS[COMP_CWORD]}") )
+        return 0
     fi
     _rlt "$@"
 }
@@ -189,18 +232,59 @@ _rlt_reality_names() {
     compadd -a realities
 }
 
+_rlt_expects_reality_name() {
+    [[ "${words[CURRENT]}" == -* ]] && return 1
+    [[ "${words[CURRENT-1]}" == "--reality" ]] && return 0
+    case "${words[CURRENT-1]}" in
+        --target|--output|-o)
+            return 1
+            ;;
+    esac
+
+    local i=2 command=""
+    local word
+    while (( i < CURRENT )); do
+        word="${words[i]}"
+        if [[ "$word" == -* ]]; then
+            i=$((i + 1))
+            continue
+        fi
+        command="$word"
+        break
+    done
+
+    case "$command" in
+        shift|remove|export) ;;
+        *) return 1 ;;
+    esac
+
+    i=$((i + 1))
+    while (( i < CURRENT )); do
+        word="${words[i]}"
+        case "$word" in
+            --target|--output|-o)
+                i=$((i + 2))
+                ;;
+            --target=*|--output=*|-o*)
+                i=$((i + 1))
+                ;;
+            -*)
+                i=$((i + 1))
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+    done
+    return 0
+}
+
 _rlt_with_realities() {
-    if [[ "${words[CURRENT]}" != -* ]]; then
-        if [[ "${words[CURRENT-1]}" == "--reality" ]]; then
-            _rlt_reality_names
-            return
-        fi
-        if (( CURRENT == 3 )) && [[ "${words[2]}" == (shift|remove|export) ]]; then
-            _rlt_reality_names
-            return
-        fi
+    if _rlt_expects_reality_name; then
+        _rlt_reality_names
+    else
+        _rlt "$@"
     fi
-    _rlt "$@"
 }
 
 compdef _rlt_with_realities rlt

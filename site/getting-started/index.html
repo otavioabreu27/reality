@@ -192,8 +192,8 @@
           </ul>
           <p>Projected paths are local symlinks hidden from Git through <code>.git/info/exclude</code>, so <code>git status</code> stays clean and repository-tracked files remain untouched. Other Workspaces open at the same time keep their own active Realities. Pass <code>--target</code> to override Agent Targets for this Workspace; possible values are <code>agents</code>, <code>claude</code>, and the opt-in <code>codex-override</code>.</p>
 
-          <h3>Inspect the active Reality</h3>
-          <p>Run <code>rlt status</code> to see the active Reality, Agent Targets, and projected paths:</p>
+          <h3>Inspect the Current Reality</h3>
+          <p>Run <code>rlt status</code> to see the Current Reality, Agent Targets, and projected paths:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal</span>
@@ -429,7 +429,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             <pre class="code-card__pre"><code id="cmd-global-shift"><span class="prompt" aria-hidden="true">$</span> rlt shift work --global</code></pre>
           </figure>
 
-          <p>A global shift projects that Reality&rsquo;s Skills and Rules into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace&rsquo;s Current Reality. As with a Workspace shift, pass <code>--target</code> to choose global Agent Targets explicitly.</p>
+          <p>A global shift projects that Reality&rsquo;s Skills and Rules into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace&rsquo;s Current Reality. As with a Workspace shift, pass <code>--target</code> to choose applicable global Agent Targets explicitly (<code>agents</code> or <code>claude</code>); <code>codex-override</code> is Workspace-only.</p>
           <p>While the Global Scope is active, content commands with <code>--global</code> target its Current Reality instead of the Workspace&rsquo;s Current Reality:</p>
 
           <figure class="code-card">
@@ -465,7 +465,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
 
           <figure class="output-card">
             <p class="output-card__label">Example output</p>
-            <pre><code>Scope:       global
+            <pre><code>Scope:       Global Scope
 Status:      active
 Reality:     work
 Targets:     agents, claude

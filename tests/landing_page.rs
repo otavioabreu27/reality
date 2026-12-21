@@ -352,6 +352,8 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "--reality",
         "rlt shift work --global",
         "rlt packages --global",
+        "codex-override",
+        "Workspace-only",
         GLOBAL_SCOPE_STATUS_COMMAND,
         GLOBAL_SCOPE_OFF_COMMAND,
         GLOBAL_SCOPE_RESTORE_COMMAND,

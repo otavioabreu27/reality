@@ -10,6 +10,7 @@ use crate::config::{Config, XdgPaths};
 use crate::domain::{
     utc_now_rfc3339, validate_reality_name, write_atomic, AgentTarget, BindingsState,
     GlobalBinding, RealityManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
+    GLOBAL_SCOPE_JSON_ID,
 };
 use crate::projection::{compute_desired_entries, reconcile_all_bound_workspaces};
 use crate::rules::{add_rule, normalize_slug};
@@ -26,7 +27,7 @@ pub const GLOBAL_SNAPSHOT_FILE: &str = "global-snapshot.toml";
 pub const DEFAULT_INIT_REALITY: &str = "default";
 
 /// Explicit warning emitted whenever `rlt shift <reality> --global` projects a Reality globally.
-pub const GLOBAL_LEAKAGE_WARNING: &str = "global scope is active: AI coding agents union global skills and rules with every workspace's active reality. Use `rlt off --global` to return to strict per-workspace isolation.";
+pub const GLOBAL_LEAKAGE_WARNING: &str = "Global Scope is active: AI coding agents union global Skills and Rules with every Workspace's Current Reality. Use `rlt off --global` to return to strict per-Workspace isolation.";
 
 /// A discovered unmanaged Skill entry inside a global Agent Target directory.
 #[derive(Debug, Clone)]
@@ -509,11 +510,10 @@ pub fn adopt_global<P: Prompter>(
     })
 }
 
-/// Outcome of re-projecting the active Global Scope after content mutations.
+/// Outcome of re-projecting the Global Scope Projection after content mutations.
 #[derive(Debug, Clone, Default)]
 pub struct GlobalRefreshReport {
     pub refreshed: bool,
-    pub projected_paths: Vec<String>,
     pub collisions: Vec<String>,
 }
 
@@ -535,13 +535,12 @@ pub fn reconcile_global_projection(
 
     let reality = RealityManifest::load(paths, reality_name)?;
     let config = paths.load_config()?;
-    let (projected_paths, collisions) =
+    let (_projected_paths, collisions) =
         project_global_reality(paths, &config, &reality, &binding.targets, &mut state)?;
     state.save(paths)?;
 
     Ok(GlobalRefreshReport {
         refreshed: true,
-        projected_paths,
         collisions,
     })
 }
@@ -564,7 +563,7 @@ pub fn global_shift(
     state.save(paths)?;
 
     Ok(GlobalShiftReport {
-        scope: "global".to_string(),
+        scope: GLOBAL_SCOPE_JSON_ID.to_string(),
         reality: reality.name,
         targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
         projected_paths,
@@ -669,7 +668,7 @@ fn resolve_global_targets(
     for target in target_overrides {
         if paths.global_agent_dir(*target).is_none() {
             bail!(
-                "agent target '{}' is not supported by the Global Scope",
+                "agent target '{}' is Workspace-only and not supported by the Global Scope; use --target agents or --target claude",
                 target.as_str()
             );
         }
@@ -677,16 +676,16 @@ fn resolve_global_targets(
     Ok(target_overrides.to_vec())
 }
 
-/// Remove the managed global Projection and clear `state.global`, returning global folders
-/// to empty strict-isolation mode (leaving `synced/` untouched).
-pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
-    let mut state = BindingsState::load(paths)?;
+/// Remove managed Global Scope projection links and clear `state.global`.
+///
+/// Returns the previous Reality name and the removed projected paths when a Global
+/// Scope Binding was present; leaves global folders to strict isolation (`synced/` untouched).
+pub fn clear_global_scope_binding(
+    paths: &XdgPaths,
+    state: &mut BindingsState,
+) -> Result<Option<(String, Vec<String>)>> {
     let Some(binding) = state.global.take() else {
-        return Ok(GlobalOffReport {
-            scope: "global".to_string(),
-            previous_reality: None,
-            removed_paths: Vec::new(),
-        });
+        return Ok(None);
     };
 
     let mut removed_paths = Vec::new();
@@ -697,11 +696,27 @@ pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
         }
     }
 
+    Ok(Some((binding.reality, removed_paths)))
+}
+
+/// Remove the managed global Projection and clear `state.global`, returning global folders
+/// to empty strict-isolation mode (leaving `synced/` untouched).
+pub fn global_off(paths: &XdgPaths) -> Result<GlobalOffReport> {
+    let mut state = BindingsState::load(paths)?;
+    let Some((previous_reality, removed_paths)) = clear_global_scope_binding(paths, &mut state)?
+    else {
+        return Ok(GlobalOffReport {
+            scope: GLOBAL_SCOPE_JSON_ID.to_string(),
+            previous_reality: None,
+            removed_paths: Vec::new(),
+        });
+    };
+
     state.save(paths)?;
 
     Ok(GlobalOffReport {
-        scope: "global".to_string(),
-        previous_reality: Some(binding.reality),
+        scope: GLOBAL_SCOPE_JSON_ID.to_string(),
+        previous_reality: Some(previous_reality),
         removed_paths,
     })
 }

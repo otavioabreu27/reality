@@ -1,18 +1,11 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use predicates::prelude::*;
 use serde_json::Value;
 
-use common::TestEnv;
-
-fn is_symlink(path: &Path) -> bool {
-    path.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-}
+use common::{is_symlink, TestEnv};
 
 #[test]
 fn rule_add_list_remove_stored_copy_projects_prefixed_symlinks_and_preserves_repo_files() {
