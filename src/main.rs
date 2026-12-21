@@ -6,7 +6,14 @@ use ctx::config::XdgPaths;
 use ctx::ui::{TerminalUi, Ui};
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("prompt") {
+        if let Some((format, bare)) = ctx::shell::parse_fast_prompt_args(&args[2..]) {
+            return ctx::shell::fast_prompt_main(&format, bare);
+        }
+    }
+
+    let cli = Cli::parse_from(args);
     let ui = TerminalUi::new(cli.quiet, cli.json);
     let paths = match XdgPaths::from_env() {
         Ok(paths) => paths,
