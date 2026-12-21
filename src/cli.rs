@@ -1,10 +1,11 @@
 use std::env;
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::config::XdgPaths;
@@ -14,6 +15,7 @@ use crate::domain::{
 };
 use crate::projection::{reconcile_workspace, unproject_workspace};
 use crate::rules::{add_rule, list_rules, remove_rule, resolve_target_env};
+use crate::shell::{CompletionShell, DEFAULT_PROMPT_FORMAT, emit_prompt, generate_completions};
 use crate::ui::Ui;
 
 #[derive(Debug, Parser)]
@@ -77,6 +79,23 @@ pub enum Commands {
     Rule {
         #[command(subcommand)]
         command: RuleCommands,
+    },
+
+    /// Print the active environment name for shell prompts (fast, side-effect-free).
+    Prompt {
+        /// Output template supporting `{env}` placeholder.
+        #[arg(long, default_value = DEFAULT_PROMPT_FORMAT)]
+        format: String,
+        /// Omit scope prefix (e.g. `global:`) when resolved from global scope.
+        #[arg(long)]
+        bare: bool,
+    },
+
+    /// Generate native shell completion scripts with dynamic environment name hooks.
+    Completions {
+        /// Target shell (`bash`, `zsh`, or `fish`).
+        #[arg(value_enum)]
+        shell: CompletionShell,
     },
 }
 
@@ -153,6 +172,12 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             RuleCommands::List { env } => cmd_rule_list(paths, ui, env),
             RuleCommands::Remove { slug, env } => cmd_rule_remove(paths, ui, &slug, env),
         },
+        Commands::Prompt { format, bare } => emit_prompt(paths, &format, bare),
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            let mut stdout = io::stdout().lock();
+            generate_completions(shell, &mut cmd, &mut stdout)
+        }
     }
 }
 
