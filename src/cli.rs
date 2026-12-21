@@ -1,7 +1,7 @@
 use std::env;
 use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -12,7 +12,7 @@ use crate::config::XdgPaths;
 use crate::doctor::{CheckStatus, run_doctor};
 use crate::domain::{
     AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, SkillSource,
-    WorkspaceBinding, canonicalize_workspace,
+    WorkspaceBinding, canonicalize_workspace, write_atomic,
 };
 use crate::projection::{reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace};
 use crate::rules::{add_rule, list_rules, remove_rule, resolve_target_env};
@@ -43,13 +43,19 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Create a new empty, closed environment.
+    /// Create a new closed environment (empty, cloned via --from, or imported via --file).
     Create {
         /// Environment name (ASCII alphanumeric, `-`, `_`).
         name: String,
         /// Optional description stored in the environment manifest.
         #[arg(short, long)]
         description: Option<String>,
+        /// Clone skills and rules from an existing environment into a new independent copy.
+        #[arg(long, conflicts_with = "file")]
+        from: Option<String>,
+        /// Import skills and rules from a declarative TOML manifest file.
+        #[arg(long, conflicts_with = "from")]
+        file: Option<PathBuf>,
     },
 
     /// List all managed environments with package and bound workspace counts.
@@ -84,6 +90,15 @@ pub enum Commands {
         /// Automatically prune stale bindings, repair missing/broken symlinks, and restore Git exclusions.
         #[arg(long)]
         fix: bool,
+    },
+
+    /// Export an environment's declarative TOML manifest to stdout or a file.
+    Export {
+        /// Environment name to export.
+        name: String,
+        /// Write the exported TOML manifest to this path instead of stdout.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
 
     /// Manage persistent instruction rules inside an environment.
@@ -207,13 +222,19 @@ struct PackageJson {
 
 pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
     match cli.command {
-        Commands::Create { name, description } => cmd_create(paths, ui, &name, description),
+        Commands::Create {
+            name,
+            description,
+            from,
+            file,
+        } => cmd_create(paths, ui, &name, description, from.as_deref(), file.as_deref()),
         Commands::List => cmd_list(paths, ui),
         Commands::Remove { name, force } => cmd_remove(paths, ui, &name, force),
         Commands::Use { name, targets } => cmd_use(paths, ui, &name, targets),
         Commands::Off => cmd_off(paths, ui),
         Commands::Status => cmd_status(paths, ui),
         Commands::Doctor { fix } => cmd_doctor(paths, ui, fix),
+        Commands::Export { name, output } => cmd_export(paths, ui, &name, output.as_deref()),
         Commands::Rule { command } => match command {
             RuleCommands::Add {
                 path,
@@ -245,20 +266,35 @@ fn cmd_create<U: Ui>(
     ui: &U,
     name: &str,
     description: Option<String>,
+    from: Option<&str>,
+    file: Option<&Path>,
 ) -> Result<()> {
     let started = Instant::now();
-    let manifest = ui.with_spinner(&format!("Creating environment '{name}'"), || {
-        EnvironmentManifest::create_empty(paths, name, description)
+    let label = match (from, file) {
+        (Some(src), _) => format!("Cloning environment '{src}' into '{name}'"),
+        (_, Some(path)) => format!("Importing environment '{name}' from {}", path.display()),
+        (None, None) => format!("Creating environment '{name}'"),
+    };
+    let manifest = ui.with_spinner(&label, || match (from, file) {
+        (Some(src), _) => EnvironmentManifest::clone_from(paths, name, src, description),
+        (_, Some(path)) => EnvironmentManifest::create_from_file(paths, name, path, description),
+        (None, None) => EnvironmentManifest::create_empty(paths, name, description),
     })?;
 
     if ui.is_json() {
         let json = serde_json::to_string_pretty(&manifest)?;
         ui.emit_json(&json);
     } else {
-        ui.success(
-            &format!("Created environment '{}'", manifest.name),
-            Some(started.elapsed()),
-        );
+        let msg = match (from, file) {
+            (Some(src), _) => format!("Cloned environment '{src}' into '{}'", manifest.name),
+            (_, Some(path)) => format!(
+                "Imported environment '{}' from {}",
+                manifest.name,
+                path.display()
+            ),
+            (None, None) => format!("Created environment '{}'", manifest.name),
+        };
+        ui.success(&msg, Some(started.elapsed()));
     }
     Ok(())
 }
@@ -596,6 +632,46 @@ fn cmd_doctor<U: Ui>(paths: &XdgPaths, ui: &U, fix: bool) -> Result<()> {
             "doctor found {} unresolved issue(s)",
             report.summary.unresolved
         );
+    }
+    Ok(())
+}
+
+fn cmd_export<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    name: &str,
+    output: Option<&Path>,
+) -> Result<()> {
+    let started = Instant::now();
+    let manifest = EnvironmentManifest::load(paths, name)?;
+    let toml_str = manifest.to_toml_string()?;
+
+    match output {
+        Some(path) => {
+            write_atomic(path, toml_str.as_bytes())?;
+            if ui.is_json() {
+                let payload = serde_json::json!({
+                    "env": manifest.name,
+                    "output": path.display().to_string(),
+                });
+                ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+            } else {
+                ui.success(
+                    &format!("Exported environment '{}' to {}", manifest.name, path.display()),
+                    Some(started.elapsed()),
+                );
+            }
+        }
+        None => {
+            // Write pure declarative TOML directly to stdout with zero UI chrome.
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(toml_str.as_bytes())
+                .context("failed to write exported manifest to stdout")?;
+            stdout
+                .flush()
+                .context("failed to flush exported manifest to stdout")?;
+        }
     }
     Ok(())
 }

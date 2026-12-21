@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::Write;
@@ -145,8 +145,16 @@ impl EnvironmentManifest {
 
     pub fn save(&self, paths: &XdgPaths) -> Result<()> {
         let file = paths.env_manifest_file(&self.name);
-        let raw = toml::to_string_pretty(self).context("failed to serialize manifest")?;
+        let raw = self.to_toml_string()?;
         write_atomic(&file, raw.as_bytes())
+    }
+
+    pub fn to_toml_string(&self) -> Result<String> {
+        let mut raw = toml::to_string_pretty(self).context("failed to serialize manifest")?;
+        if !raw.ends_with('\n') {
+            raw.push('\n');
+        }
+        Ok(raw)
     }
 
     pub fn list_names(paths: &XdgPaths) -> Result<Vec<String>> {
@@ -189,6 +197,237 @@ impl EnvironmentManifest {
         manifest.save(paths)?;
         Ok(manifest)
     }
+
+    pub fn clone_from(
+        paths: &XdgPaths,
+        new_name: &str,
+        source_name: &str,
+        description_override: Option<String>,
+    ) -> Result<Self> {
+        validate_env_name(new_name)?;
+        paths.ensure_dirs()?;
+        if paths.env_manifest_file(new_name).exists() {
+            return Err(DomainError::EnvAlreadyExists(new_name.to_string()).into());
+        }
+        let source = Self::load(paths, source_name)?;
+        let source_env_dir = paths.env_dir(source_name);
+        let new_env_dir = paths.env_dir(new_name);
+
+        let mut skills = Vec::with_capacity(source.skills.len());
+        for skill in source.skills {
+            let mut cloned = skill.clone();
+            if let Some(resolved) = &skill.resolved_path {
+                if let Ok(rel) = resolved.strip_prefix(&source_env_dir) {
+                    let dst = new_env_dir.join(rel);
+                    if resolved.exists() || is_symlink(resolved) {
+                        copy_entry_recursive(resolved, &dst)?;
+                    }
+                    cloned.resolved_path = Some(dst);
+                }
+            } else if matches!(
+                skill.source,
+                SkillSource::LocalStore { .. } | SkillSource::Git { .. }
+            ) {
+                let src = paths.env_skills_dir(source_name).join(&skill.name);
+                if src.exists() || is_symlink(&src) {
+                    let dst = paths.env_skills_dir(new_name).join(&skill.name);
+                    copy_entry_recursive(&src, &dst)?;
+                }
+            }
+            skills.push(cloned);
+        }
+
+        let mut rules = Vec::with_capacity(source.rules.len());
+        for rule in source.rules {
+            let mut cloned = rule.clone();
+            if let Some(resolved) = &rule.resolved_path {
+                if let Ok(rel) = resolved.strip_prefix(&source_env_dir) {
+                    let dst = new_env_dir.join(rel);
+                    if resolved.exists() || is_symlink(resolved) {
+                        copy_entry_recursive(resolved, &dst)?;
+                    }
+                    cloned.resolved_path = Some(dst);
+                }
+            } else if matches!(rule.source, RuleSource::Store { .. }) {
+                let src = paths
+                    .env_rules_dir(source_name)
+                    .join(format!("{}.md", rule.slug));
+                if src.exists() || is_symlink(&src) {
+                    let dst = paths
+                        .env_rules_dir(new_name)
+                        .join(format!("{}.md", rule.slug));
+                    copy_entry_recursive(&src, &dst)?;
+                }
+            }
+            rules.push(cloned);
+        }
+
+        let manifest = Self {
+            name: new_name.to_string(),
+            description: description_override.or(source.description),
+            created_at: utc_now_rfc3339(),
+            skills,
+            rules,
+        };
+        manifest.save(paths)?;
+        Ok(manifest)
+    }
+
+    pub fn create_from_file(
+        paths: &XdgPaths,
+        name: &str,
+        manifest_path: &Path,
+        description_override: Option<String>,
+    ) -> Result<Self> {
+        validate_env_name(name)?;
+        paths.ensure_dirs()?;
+        if paths.env_manifest_file(name).exists() {
+            return Err(DomainError::EnvAlreadyExists(name.to_string()).into());
+        }
+
+        let raw = fs::read_to_string(manifest_path).with_context(|| {
+            format!("failed to read manifest file {}", manifest_path.display())
+        })?;
+        let parsed_value: toml::Value = toml::from_str(&raw).with_context(|| {
+            format!("failed to parse manifest {}", manifest_path.display())
+        })?;
+
+        if let Some(table) = parsed_value.as_table() {
+            if table.contains_key("extends") {
+                bail!(
+                    "manifest '{}' contains unsupported field 'extends': environments are strictly closed without runtime inheritance (ADR-0002). Use `ctx create {name} --from <source>` to clone instead.",
+                    manifest_path.display()
+                );
+            }
+        }
+
+        let imported: Self = toml::from_str(&raw).with_context(|| {
+            format!("failed to parse manifest {}", manifest_path.display())
+        })?;
+
+        validate_imported_manifest(&imported, manifest_path)?;
+
+        let manifest = Self {
+            name: name.to_string(),
+            description: description_override.or(imported.description),
+            created_at: utc_now_rfc3339(),
+            skills: imported.skills,
+            rules: imported.rules,
+        };
+        manifest.save(paths)?;
+        Ok(manifest)
+    }
+}
+
+fn validate_imported_manifest(manifest: &EnvironmentManifest, manifest_path: &Path) -> Result<()> {
+    let mut seen_skills = BTreeSet::new();
+    for skill in &manifest.skills {
+        if skill.name.trim().is_empty() {
+            bail!(
+                "invalid manifest {}: skill entry has an empty name",
+                manifest_path.display()
+            );
+        }
+        if !seen_skills.insert(skill.name.as_str()) {
+            bail!(
+                "invalid manifest {}: duplicate skill entry '{}'",
+                manifest_path.display(),
+                skill.name
+            );
+        }
+        match &skill.source {
+            SkillSource::Editable { path } => {
+                if !path.exists() {
+                    bail!(
+                        "skill '{}' references missing editable path: {}",
+                        skill.name,
+                        path.display()
+                    );
+                }
+            }
+            SkillSource::LocalStore { origin, .. } => {
+                if let Some(resolved) = &skill.resolved_path {
+                    if !resolved.exists() {
+                        bail!(
+                            "skill '{}' references missing cached artifact path: {}",
+                            skill.name,
+                            resolved.display()
+                        );
+                    }
+                } else if !origin.exists() {
+                    bail!(
+                        "skill '{}' references missing local artifact path: {}",
+                        skill.name,
+                        origin.display()
+                    );
+                }
+            }
+            SkillSource::Git { url, commit, .. } => {
+                if url.trim().is_empty() || commit.trim().is_empty() {
+                    bail!(
+                        "skill '{}' has incomplete git source (url and commit are required)",
+                        skill.name
+                    );
+                }
+                if let Some(resolved) = &skill.resolved_path {
+                    if !resolved.exists() {
+                        bail!(
+                            "skill '{}' references missing cached artifact path: {}",
+                            skill.name,
+                            resolved.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut seen_rules = BTreeSet::new();
+    for rule in &manifest.rules {
+        if rule.slug.trim().is_empty() {
+            bail!(
+                "invalid manifest {}: rule entry has an empty slug",
+                manifest_path.display()
+            );
+        }
+        if !seen_rules.insert(rule.slug.as_str()) {
+            bail!(
+                "invalid manifest {}: duplicate rule entry '{}'",
+                manifest_path.display(),
+                rule.slug
+            );
+        }
+        match &rule.source {
+            RuleSource::Editable { path } => {
+                if !path.exists() {
+                    bail!(
+                        "rule '{}' references missing editable path: {}",
+                        rule.slug,
+                        path.display()
+                    );
+                }
+            }
+            RuleSource::Store { origin, .. } => {
+                if let Some(resolved) = &rule.resolved_path {
+                    if !resolved.exists() {
+                        bail!(
+                            "rule '{}' references missing cached artifact path: {}",
+                            rule.slug,
+                            resolved.display()
+                        );
+                    }
+                } else if !origin.exists() {
+                    bail!(
+                        "rule '{}' references missing local artifact path: {}",
+                        rule.slug,
+                        origin.display()
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Source descriptor for an installed Skill package.
@@ -378,6 +617,59 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp_path);
         format!("failed to rename {} to {}", tmp_path.display(), path.display())
     })
+}
+
+fn is_symlink(path: &Path) -> bool {
+    path.symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn copy_entry_recursive(src: &Path, dst: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(src)
+        .with_context(|| format!("failed to stat {}", src.display()))?;
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src)
+            .with_context(|| format!("failed to read symlink {}", src.display()))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, dst).with_context(|| {
+            format!(
+                "failed to create symlink {} -> {}",
+                dst.display(),
+                target.display()
+            )
+        })?;
+        #[cfg(not(unix))]
+        if target.is_dir() {
+            std::os::windows::fs::symlink_dir(&target, dst)?;
+        } else {
+            std::os::windows::fs::symlink_file(&target, dst)?;
+        }
+        return Ok(());
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(dst)
+            .with_context(|| format!("failed to create directory {}", dst.display()))?;
+        for entry in fs::read_dir(src)
+            .with_context(|| format!("failed to read directory {}", src.display()))?
+        {
+            let entry = entry?;
+            copy_entry_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    fs::copy(src, dst).with_context(|| {
+        format!(
+            "failed to copy {} to {}",
+            src.display(),
+            dst.display()
+        )
+    })?;
+    Ok(())
 }
 
 /// Lightweight zero-dependency UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
