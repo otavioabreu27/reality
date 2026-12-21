@@ -22,9 +22,9 @@
     }
   };
 
-  // Hero-only Shift field: a restrained 2D canvas layer rendered by
-  // site/assets/landing-motion.js. The CSS fallback stays visible when canvas
-  // drawing is unavailable or JavaScript is disabled.
+  // Hero-only Shift field: a restrained 2D canvas layer over the paper
+  // background. The CSS fallback stays visible when canvas drawing is
+  // unavailable or JavaScript is disabled.
   const initShiftField = () => {
     const field = doc.querySelector("[data-hero-field]");
     const canvas = doc.querySelector("[data-shift-field]");
@@ -427,122 +427,6 @@
     });
   };
 
-  // Reality Shift demo: progressive enhancement for the interactive Workspace
-  // mockups. The markup already ships the initial work/personal state, so the
-  // section stays readable without JavaScript. Every update is driven by an
-  // explicit click; there are no timers or automatic rotations.
-  const initShiftDemo = () => {
-    const demo = doc.querySelector("[data-shift-demo]");
-    if (!demo) return;
-    const workspaces = Array.from(demo.querySelectorAll(".reality-workspace"));
-    if (!workspaces.length) return;
-    const log = demo.querySelector("[data-demo-log]");
-    const status = demo.querySelector("[data-demo-status]");
-    const MAX_TERMINAL_ENTRIES = 8;
-    const TARGETS = "agents, claude";
-
-    const readLabel = (workspace) => {
-      const title = workspace.querySelector(".workspace-title");
-      const text = title ? title.textContent.trim() : "";
-      return text || "Workspace";
-    };
-
-    const applyWorkspaceState = (workspace, reality) => {
-      workspace.dataset.reality = reality;
-      const chip = workspace.querySelector("[data-current-reality]");
-      if (chip) chip.textContent = reality;
-      const projections = workspace.querySelectorAll("[data-projection]");
-      projections.forEach((projection) => {
-        projection.hidden = projection.dataset.projection !== reality;
-      });
-      const controls = workspace.querySelectorAll("[data-shift-control]");
-      controls.forEach((control) => {
-        control.setAttribute(
-          "aria-pressed",
-          control.dataset.reality === reality ? "true" : "false"
-        );
-      });
-    };
-
-    const appendTerminalEntry = (workspaceLabel, reality) => {
-      if (!log) return;
-      const entry = doc.createElement("li");
-      entry.className = "demo-terminal__entry";
-
-      const workspaceTag = doc.createElement("span");
-      workspaceTag.className = "demo-terminal__workspace";
-      workspaceTag.textContent = workspaceLabel;
-
-      const command = doc.createElement("code");
-      command.className = "demo-terminal__command";
-      const prompt = doc.createElement("span");
-      prompt.className = "terminal-prompt";
-      prompt.setAttribute("aria-hidden", "true");
-      prompt.textContent = "$";
-      command.appendChild(prompt);
-      command.appendChild(doc.createTextNode(" rlt shift " + reality));
-
-      const result = doc.createElement("span");
-      result.className = "demo-terminal__result";
-      result.textContent =
-        "Shifted to '" + reality + "' (targets: " + TARGETS + ")";
-
-      entry.appendChild(workspaceTag);
-      entry.appendChild(command);
-      entry.appendChild(result);
-      log.appendChild(entry);
-      while (log.children.length > MAX_TERMINAL_ENTRIES) {
-        log.removeChild(log.firstElementChild);
-      }
-    };
-
-    const shiftWorkspace = (workspace, reality) => {
-      const label = readLabel(workspace);
-      applyWorkspaceState(workspace, reality);
-      const other = workspaces.find((item) => item !== workspace);
-      const otherLabel = other ? readLabel(other) : "";
-      const otherReality = other ? other.dataset.reality || "unset" : "";
-      appendTerminalEntry(label, reality);
-      if (status) {
-        if (other) {
-          status.textContent =
-            label +
-            " shifted to " +
-            reality +
-            ". " +
-            otherLabel +
-            " stays " +
-            otherReality +
-            ".";
-        } else {
-          status.textContent = label + " shifted to " + reality + ".";
-        }
-      }
-    };
-
-    demo.addEventListener("click", (event) => {
-      const target = event.target;
-      const control =
-        target && typeof target.closest === "function"
-          ? target.closest("[data-shift-control]")
-          : null;
-      if (!control || !demo.contains(control)) return;
-      const workspaceId = control.dataset.workspace;
-      const reality = control.dataset.reality;
-      if (!workspaceId || !reality) return;
-      const workspace =
-        workspaces.find((item) => item.dataset.workspace === workspaceId) || null;
-      if (!workspace) return;
-      shiftWorkspace(workspace, reality);
-    });
-
-    workspaces.forEach((workspace) => {
-      const reality = workspace.dataset.reality || "work";
-      applyWorkspaceState(workspace, reality);
-    });
-  };
-
   safely(initShiftField);
   safely(initReveals);
-  safely(initShiftDemo);
 })();

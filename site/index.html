@@ -10,7 +10,7 @@
   <link rel="preload" href="assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/styles.css">
 </head>
-<body id="top">
+<body id="top" class="landing">
   <a class="skip-link" href="#main">Skip to content</a>
 
   <svg class="svg-defs" aria-hidden="true" focusable="false">
@@ -100,7 +100,7 @@
           <h2 id="reality-shift-title">Shift one Workspace. The other stays put.</h2>
           <p>Each Workspace has its own Current Reality and Projection. A Reality Shift updates only the Workspace you choose, projecting its Skills and Rules under <code>.agents/</code> and <code>.claude/</code> while the other Workspace stays untouched.</p>
         </div>
-        <div class="shift-demo" data-shift-demo>
+        <div class="shift-demo" data-shift-demo data-demo-targets="agents, claude">
           <div class="workspace-grid">
             <article class="reality-workspace" data-workspace="a" data-reality="work" aria-labelledby="workspace-a-title">
               <header class="workspace-head">
@@ -114,7 +114,7 @@
                   <button class="shift-option" type="button" data-shift-control data-workspace="a" data-reality="personal" aria-label="Shift Workspace A to personal" aria-pressed="false">personal</button>
                 </div>
               </fieldset>
-              <div class="workspace-projections">
+              <div class="workspace-projections" data-workspace-projections>
                 <div class="demo-projection" data-projection="work">
                   <div class="projection-target">
                     <p class="projection-heading"><code>.agents/</code></p>
@@ -133,22 +133,6 @@
                     </ul>
                   </div>
                 </div>
-                <div class="demo-projection" data-projection="personal" hidden>
-                  <div class="projection-target">
-                    <p class="projection-heading"><code>.agents/</code></p>
-                    <ul class="projection-list">
-                      <li class="projection-entry"><span class="projection-kind">Skill</span><code>.agents/skills/frontend-design</code></li>
-                      <li class="projection-entry"><span class="projection-kind">Rule</span><code>.agents/rules/rlt-writing-voice.md</code></li>
-                    </ul>
-                  </div>
-                  <div class="projection-target">
-                    <p class="projection-heading"><code>.claude/</code></p>
-                    <ul class="projection-list">
-                      <li class="projection-entry"><span class="projection-kind">Skill</span><code>.claude/skills/frontend-design</code></li>
-                      <li class="projection-entry"><span class="projection-kind">Rule</span><code>.claude/rules/rlt-writing-voice.md</code></li>
-                    </ul>
-                  </div>
-                </div>
               </div>
             </article>
             <article class="reality-workspace" data-workspace="b" data-reality="personal" aria-labelledby="workspace-b-title">
@@ -163,25 +147,7 @@
                   <button class="shift-option" type="button" data-shift-control data-workspace="b" data-reality="personal" aria-label="Shift Workspace B to personal" aria-pressed="true">personal</button>
                 </div>
               </fieldset>
-              <div class="workspace-projections">
-                <div class="demo-projection" data-projection="work" hidden>
-                  <div class="projection-target">
-                    <p class="projection-heading"><code>.agents/</code></p>
-                    <ul class="projection-list">
-                      <li class="projection-entry"><span class="projection-kind">Skill</span><code>.agents/skills/code-review</code></li>
-                      <li class="projection-entry"><span class="projection-kind">Skill</span><code>.agents/skills/deploy</code></li>
-                      <li class="projection-entry"><span class="projection-kind">Rule</span><code>.agents/rules/rlt-release-checklist.md</code></li>
-                    </ul>
-                  </div>
-                  <div class="projection-target">
-                    <p class="projection-heading"><code>.claude/</code></p>
-                    <ul class="projection-list">
-                      <li class="projection-entry"><span class="projection-kind">Skill</span><code>.claude/skills/code-review</code></li>
-                      <li class="projection-entry"><span class="projection-kind">Skill</span><code>.claude/skills/deploy</code></li>
-                      <li class="projection-entry"><span class="projection-kind">Rule</span><code>.claude/rules/rlt-release-checklist.md</code></li>
-                    </ul>
-                  </div>
-                </div>
+              <div class="workspace-projections" data-workspace-projections>
                 <div class="demo-projection" data-projection="personal">
                   <div class="projection-target">
                     <p class="projection-heading"><code>.agents/</code></p>
@@ -311,5 +277,6 @@
 
   <script src="assets/site.js" defer></script>
   <script src="assets/landing-motion.js" defer></script>
+  <script src="assets/landing-demo.js" defer></script>
 </body>
 </html>
