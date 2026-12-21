@@ -203,30 +203,46 @@ Instructions the agent should follow.</code></pre>
           <p>Reality stores a copy of the Skill in the shared <strong>Skill Store</strong> and records it in <code>work</code>. Editing the source folder later does not change this stored copy; use an <strong>Editable Skill</strong> when you are iterating on a Skill.</p>
 
           <h3>From Git or GitHub</h3>
-          <p>Install a Skill directly from a repository:</p>
+          <p>Install a Skill directly from a repository. For example, Anthropic&rsquo;s public <a href="https://github.com/anthropics/skills">Skills repository</a> includes the <code>frontend-design</code> Skill:</p>
+
           <figure class="code-card">
             <div class="code-card__bar">
-              <span class="code-card__label">Terminal — install from Git or GitHub</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-install-git" data-copy-text="rlt install owner/repo --reality work" aria-label="Copy Git install command">
+              <span class="code-card__label">Terminal — install Anthropic&rsquo;s frontend-design</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-git" data-copy-text="rlt install anthropics/skills@frontend-design --reality work" aria-label="Copy Anthropic frontend-design install command">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
               </button>
             </div>
-            <pre class="code-card__pre"><code id="cmd-install-git"><span class="prompt" aria-hidden="true">$</span> rlt install owner/repo --reality work</code></pre>
+            <pre class="code-card__pre"><code id="cmd-install-git"><span class="prompt" aria-hidden="true">$</span> rlt install anthropics/skills@frontend-design --reality work</code></pre>
           </figure>
 
-          <p>Multi-Skill repositories show an interactive selector in a terminal. Choose Skills explicitly with <code>@</code>, install all of them with <code>--all</code>, and add <code>#</code> to pin a tag, branch, or commit:</p>
+          <p>Matt Pocock&rsquo;s <a href="https://github.com/mattpocock/skills">Skills repository</a> works the same way — for example, its <code>code-review</code> Skill:</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — install Matt Pocock&rsquo;s code-review</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-matt" data-copy-text="rlt install mattpocock/skills@code-review --reality work" aria-label="Copy Matt Pocock code-review install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-install-matt"><span class="prompt" aria-hidden="true">$</span> rlt install mattpocock/skills@code-review --reality work</code></pre>
+          </figure>
+
+          <p>Both repositories contain multiple Skills, so <code>@&lt;skill&gt;</code> chooses which one to install. The general form is <code>owner/repo[@skill1,skill2][#ref]</code>: omit <code>@skill</code> for a single-Skill repository, choose several with a comma-separated list, install all with <code>--all</code>, and add <code>#</code> to pin a tag, branch, or commit. In an interactive terminal, omitting <code>@skill</code> when several Skills are found opens a selector.</p>
+
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — select and pin Skills</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-install-multi" data-copy-text="rlt install owner/repo@code-review,docs#v1.2.0 --reality work" aria-label="Copy multi-Skill install command">
+              <button class="copy-button" type="button" data-copy-target="cmd-install-multi" data-copy-text="rlt install owner/repo@skill-one,skill-two#v1.2.0 --reality work" aria-label="Copy multi-Skill install command">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
               </button>
             </div>
-            <pre class="code-card__pre"><code id="cmd-install-multi"><span class="prompt" aria-hidden="true">$</span> rlt install owner/repo@code-review,docs#v1.2.0 --reality work</code></pre>
+            <pre class="code-card__pre"><code id="cmd-install-multi"><span class="prompt" aria-hidden="true">$</span> rlt install owner/repo@skill-one,skill-two#v1.2.0 --reality work</code></pre>
           </figure>
 
           <h3>Check installed Skills</h3>
@@ -245,10 +261,11 @@ Instructions the agent should follow.</code></pre>
 
           <figure class="output-card">
             <p class="output-card__label">Example output</p>
-            <pre><code>my-skill  [store]  Example Skill for the getting-started guide</code></pre>
+            <pre><code>my-skill        [store]             Example Skill for the getting-started guide
+frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual design when building new UI</code></pre>
           </figure>
 
-          <p>The source tag is <code>[store]</code> for a cached copy and <code>[editable]</code> for an Editable Skill.</p>
+          <p>The source tag is <code>[store]</code> for a cached copy, <code>[git@&lt;commit&gt;]</code> for a Git-backed Skill, and <code>[editable]</code> for an Editable Skill.</p>
         </section>
 
         <section class="docs-section" id="shift" aria-labelledby="shift-title">
