@@ -270,8 +270,8 @@ fn reveal_hooks_microinteractions_and_reduced_motion_gating_are_present() {
 
     assert_eq!(
         landing.matches("data-reveal").count(),
-        8,
-        "section heads, three feature cards, quickstart intro, and three steps should opt into reveals"
+        9,
+        "demo and feature section heads, three feature cards, quickstart intro, and three steps should opt into reveals"
     );
     assert_in_order(
         "site/index.html",
