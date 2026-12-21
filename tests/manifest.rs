@@ -3,7 +3,10 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{write_rule, write_skill, TestEnv};
+use common::{
+    commit_all, find_entry, init_git_repo, parse_toml_file, write_git_skill, write_manifest,
+    write_rule, write_skill, TestEnv,
+};
 use predicates::prelude::*;
 
 fn seed_project(env: &TestEnv) -> std::path::PathBuf {
@@ -73,13 +76,6 @@ fn populate_reality(env: &TestEnv, project: &Path, reality: &str) {
         .success();
 }
 
-fn find_entry<'a>(entries: &'a [toml::Value], key: &str, value: &str) -> &'a toml::Value {
-    entries
-        .iter()
-        .find(|entry| entry[key].as_str() == Some(value))
-        .unwrap_or_else(|| panic!("expected entry with {key} = {value}: {entries:?}"))
-}
-
 #[test]
 fn export_emits_portable_reality_manifest_without_runtime_or_cache_fields() {
     let env = TestEnv::new();
@@ -121,12 +117,14 @@ fn export_emits_portable_reality_manifest_without_runtime_or_cache_fields() {
 
     let rules = parsed["rules"].as_array().expect("rules array");
     let stored = find_entry(rules, "slug", "stored");
+    assert_eq!(stored["kind"].as_str(), Some("store"));
     assert_eq!(
         stored["content"].as_str(),
         Some("# Stored Rule\n\nStored body\n")
     );
     assert!(stored.get("path").is_none());
     let editable = find_entry(rules, "slug", "editable");
+    assert_eq!(editable["kind"].as_str(), Some("editable"));
     assert_eq!(editable["path"].as_str(), Some("rules/editable.md"));
     assert!(editable.get("content").is_none());
 
@@ -229,13 +227,6 @@ fn export_fails_clearly_when_local_source_is_missing() {
         .stderr(predicate::str::contains("does not exist"));
 }
 
-fn write_manifest(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, content).unwrap();
-}
-
 #[test]
 fn create_from_portable_manifest_imports_local_editable_skills_and_rules() {
     let env = TestEnv::new();
@@ -277,11 +268,13 @@ path = "skills/edit"
 [[rules]]
 slug = "inline"
 description = "Inline rule"
+kind = "store"
 content = "# Inline Rule\n\nAlways check tests.\n"
 
 [[rules]]
 slug = "editable-rule"
 description = "Editable rule"
+kind = "editable"
 path = "rules/editable-rule.md"
 "##,
     );
@@ -514,12 +507,12 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
         ),
         (
             "empty-rule-slug",
-            "name = \"empty-rule-slug\"\n\n[[rules]]\nslug = \"\"\ncontent = \"# Rule\\n\"\n",
+            "name = \"empty-rule-slug\"\n\n[[rules]]\nslug = \"\"\nkind = \"store\"\ncontent = \"# Rule\\n\"\n",
             &["empty slug"],
         ),
         (
             "duplicate-rule",
-            "name = \"duplicate-rule\"\n\n[[rules]]\nslug = \"dup\"\ncontent = \"# One\\n\"\n\n[[rules]]\nslug = \"dup\"\ncontent = \"# Two\\n\"\n",
+            "name = \"duplicate-rule\"\n\n[[rules]]\nslug = \"dup\"\nkind = \"store\"\ncontent = \"# One\\n\"\n\n[[rules]]\nslug = \"dup\"\nkind = \"store\"\ncontent = \"# Two\\n\"\n",
             &["duplicate rule"],
         ),
         (
@@ -549,7 +542,7 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
         ),
         (
             "missing-editable-rule",
-            "name = \"missing-editable-rule\"\n\n[[rules]]\nslug = \"phantom\"\npath = \"rules/does-not-exist.md\"\n",
+            "name = \"missing-editable-rule\"\n\n[[rules]]\nslug = \"phantom\"\nkind = \"editable\"\npath = \"rules/does-not-exist.md\"\n",
             &["phantom", "does-not-exist"],
         ),
         (
@@ -564,13 +557,73 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
         ),
         (
             "rule-ambiguous",
-            "name = \"rule-ambiguous\"\n\n[[rules]]\nslug = \"bad\"\ncontent = \"# Inline\\n\"\npath = \"rules/does-not-exist.md\"\n",
-            &["bad", "content"],
+            "name = \"rule-ambiguous\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"store\"\ncontent = \"# Inline\\n\"\npath = \"rules/does-not-exist.md\"\n",
+            &["bad", "path"],
         ),
         (
             "rule-missing-source",
             "name = \"rule-missing-source\"\n\n[[rules]]\nslug = \"bad\"\n",
-            &["bad", "content"],
+            &["bad", "kind"],
+        ),
+        (
+            "legacy-nested-skill-source",
+            "name = \"legacy-nested-skill-source\"\n\n[[skills]]\nname = \"stub\"\nkind = \"editable\"\npath = \"skills/ok\"\n[skills.source]\nkind = \"editable\"\npath = \"skills/ok\"\n",
+            &["stub", "source"],
+        ),
+        (
+            "legacy-skill-kind-store",
+            "name = \"legacy-skill-kind-store\"\n\n[[skills]]\nname = \"stub\"\nkind = \"store\"\norigin = \"skills/ok\"\n",
+            &["stub", "store"],
+        ),
+        (
+            "legacy-rule-kind-stored",
+            "name = \"legacy-rule-kind-stored\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"stored\"\ncontent = \"# Stub\\n\"\n",
+            &["stub", "stored"],
+        ),
+        (
+            "missing-skill-kind",
+            "name = \"missing-skill-kind\"\n\n[[skills]]\nname = \"stub\"\npath = \"skills/ok\"\n",
+            &["stub", "kind"],
+        ),
+        (
+            "missing-rule-kind",
+            "name = \"missing-rule-kind\"\n\n[[rules]]\nslug = \"stub\"\ncontent = \"# Stub\\n\"\n",
+            &["stub", "kind"],
+        ),
+        (
+            "unknown-skill-kind",
+            "name = \"unknown-skill-kind\"\n\n[[skills]]\nname = \"stub\"\nkind = \"http\"\n",
+            &["stub", "http"],
+        ),
+        (
+            "unknown-rule-kind",
+            "name = \"unknown-rule-kind\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"external\"\n",
+            &["stub", "external"],
+        ),
+        (
+            "unknown-top-level-created-at",
+            "name = \"unknown-top-level-created-at\"\ncreated_at = \"2020-01-01T00:00:00Z\"\n",
+            &["created_at"],
+        ),
+        (
+            "unknown-top-level-resolved-path",
+            "name = \"unknown-top-level-resolved-path\"\nresolved_path = \"/tmp/cache\"\n",
+            &["resolved_path"],
+        ),
+        (
+            "unknown-skill-resolved-path",
+            "name = \"unknown-skill-resolved-path\"\n\n[[skills]]\nname = \"stub\"\nkind = \"git\"\nurl = \"https://example.com/repo.git\"\ncommit = \"deadbeef\"\nresolved_path = \"/tmp/store/stub\"\n",
+            &["stub", "resolved_path"],
+        ),
+        (
+            "unknown-rule-created-at",
+            "name = \"unknown-rule-created-at\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"store\"\ncontent = \"# Stub\\n\"\ncreated_at = \"2020-01-01T00:00:00Z\"\n",
+            &["stub", "created_at"],
+        ),
+        (
+            "unknown-rule-field",
+            "name = \"unknown-rule-field\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"store\"\ncontent = \"# Stub\\n\"\nextra = \"nope\"\n",
+            &["stub", "extra"],
         ),
     ];
 
@@ -617,7 +670,7 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
 }
 
 #[test]
-fn create_from_manifest_accepts_absolute_paths_and_legacy_nested_source_shape() {
+fn create_from_manifest_accepts_absolute_paths() {
     let env = TestEnv::new();
     let project = env.workspaces_root.join("abs-project");
     let local_skill = write_skill(
@@ -646,7 +699,6 @@ origin = "{}"
 
 [[skills]]
 name = "abs-edit"
-[skills.source]
 kind = "editable"
 path = "{}"
 
@@ -684,28 +736,150 @@ path = "{}"
     assert!(ws.join(".agents/skills/abs-local/SKILL.md").is_file());
 }
 
-fn init_git_repo(env: &TestEnv, dir: &Path) {
-    fs::create_dir_all(dir).unwrap();
-    env.git(dir, &["init", "-b", "main"]);
-    env.git(dir, &["config", "user.email", "test@example.com"]);
-    env.git(dir, &["config", "user.name", "Test User"]);
-}
+#[test]
+fn local_and_editable_skills_validate_package_and_derive_description() {
+    let env = TestEnv::new();
+    let project = env.workspaces_root.join("skill-validation-project");
+    write_skill(
+        &project.join("skills/local"),
+        "local-skill",
+        "Local SKILL description",
+        "# Local",
+    );
+    write_skill(
+        &project.join("skills/edit"),
+        "edit-skill",
+        "Editable SKILL description",
+        "# Editable",
+    );
+    write_skill(
+        &project.join("skills/custom"),
+        "custom-skill",
+        "Custom SKILL description",
+        "# Custom",
+    );
+    let manifest_path = write_manifest(
+        &project.join("valid.toml"),
+        &format!(
+            r#"name = "validated"
 
-fn write_git_skill(root: &Path, rel_dir: &str, name: &str, description: &str, body: &str) {
-    let dir = if rel_dir.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel_dir)
-    };
-    fs::create_dir_all(&dir).unwrap();
-    let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
-    fs::write(dir.join("SKILL.md"), content).unwrap();
-}
+[[skills]]
+name = "local-skill"
+kind = "local-store"
+origin = "{}"
 
-fn commit_all(env: &TestEnv, dir: &Path, message: &str) -> String {
-    env.git(dir, &["add", "."]);
-    env.git(dir, &["commit", "-m", message]);
-    env.git(dir, &["rev-parse", "HEAD"]).trim().to_string()
+[[skills]]
+name = "edit-skill"
+kind = "editable"
+path = "{}"
+
+[[skills]]
+name = "custom-skill"
+description = "Manifest description"
+kind = "editable"
+path = "{}"
+"#,
+            project.join("skills/local").display(),
+            project.join("skills/edit").display(),
+            project.join("skills/custom").display(),
+        ),
+    );
+    env.rlt()
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let runtime = parse_toml_file(&env.reality_manifest_path("validated"));
+    let skills = runtime["skills"].as_array().expect("skills array");
+    assert_eq!(
+        find_entry(skills, "name", "local-skill")["description"].as_str(),
+        Some("Local SKILL description")
+    );
+    assert_eq!(
+        find_entry(skills, "name", "edit-skill")["description"].as_str(),
+        Some("Editable SKILL description")
+    );
+    assert_eq!(
+        find_entry(skills, "name", "custom-skill")["description"].as_str(),
+        Some("Manifest description")
+    );
+
+    // Missing SKILL.md is rejected for both local-store and editable Skills.
+    let missing_dir = project.join("skills/missing-md");
+    fs::create_dir_all(&missing_dir).unwrap();
+    for (kind, field) in [("local-store", "origin"), ("editable", "path")] {
+        let reality = format!("missing-md-{kind}");
+        let manifest = project.join(format!("{reality}.toml"));
+        write_manifest(
+            &manifest,
+            &format!(
+                "name = \"{reality}\"\n\n[[skills]]\nname = \"missing-md\"\nkind = \"{kind}\"\n{field} = \"{}\"\n",
+                missing_dir.display()
+            ),
+        );
+        env.rlt()
+            .args(["create", "--from-file", manifest.to_str().unwrap()])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("SKILL.md"))
+            .stderr(predicate::str::contains("missing-md"));
+        assert!(!env.reality_manifest_path(&reality).exists());
+    }
+
+    // Invalid SKILL.md frontmatter is rejected for both local-store and editable Skills.
+    let invalid_dir = project.join("skills/bad-frontmatter");
+    fs::create_dir_all(&invalid_dir).unwrap();
+    fs::write(
+        invalid_dir.join("SKILL.md"),
+        "---\nname: bad-frontmatter\n---\n\nMissing description.\n",
+    )
+    .unwrap();
+    for (kind, field) in [("local-store", "origin"), ("editable", "path")] {
+        let reality = format!("bad-frontmatter-{kind}");
+        let manifest = project.join(format!("{reality}.toml"));
+        write_manifest(
+            &manifest,
+            &format!(
+                "name = \"{reality}\"\n\n[[skills]]\nname = \"bad-frontmatter\"\nkind = \"{kind}\"\n{field} = \"{}\"\n",
+                invalid_dir.display()
+            ),
+        );
+        env.rlt()
+            .args(["create", "--from-file", manifest.to_str().unwrap()])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("frontmatter"))
+            .stderr(predicate::str::contains("description"));
+        assert!(!env.reality_manifest_path(&reality).exists());
+    }
+
+    // SKILL.md frontmatter name must match the manifest Skill entry name.
+    let mismatch_dir = project.join("skills/mismatch");
+    write_skill(
+        &mismatch_dir,
+        "frontmatter-name",
+        "Mismatch description",
+        "# Mismatch",
+    );
+    for (kind, field) in [("local-store", "origin"), ("editable", "path")] {
+        let reality = format!("mismatch-{kind}");
+        let manifest = project.join(format!("{reality}.toml"));
+        write_manifest(
+            &manifest,
+            &format!(
+                "name = \"{reality}\"\n\n[[skills]]\nname = \"manifest-name\"\nkind = \"{kind}\"\n{field} = \"{}\"\n",
+                mismatch_dir.display()
+            ),
+        );
+        env.rlt()
+            .args(["create", "--from-file", manifest.to_str().unwrap()])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("manifest-name"))
+            .stderr(predicate::str::contains("frontmatter-name"))
+            .stderr(predicate::str::contains("match"));
+        assert!(!env.reality_manifest_path(&reality).exists());
+    }
 }
 
 fn make_monorepo(env: &TestEnv) -> (std::path::PathBuf, String, String) {

@@ -160,6 +160,120 @@ pub fn populate_synced_bucket(home: &Path) -> PathBuf {
     bucket_file
 }
 
+/// Write a Reality Manifest file at `path`, creating parent directories as needed.
+pub fn write_manifest(path: &Path, content: &str) -> PathBuf {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create manifest parent dir");
+    }
+    fs::write(path, content).expect("write manifest");
+    path.to_path_buf()
+}
+
+/// Read and parse a TOML file, panicking with a clear message on failure.
+pub fn parse_toml_file(path: &Path) -> toml::Value {
+    let raw =
+        fs::read_to_string(path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    toml::from_str(&raw).unwrap_or_else(|err| panic!("parse {}: {err}", path.display()))
+}
+
+/// Find a TOML array entry by a string field value.
+pub fn find_entry<'a>(entries: &'a [toml::Value], key: &str, value: &str) -> &'a toml::Value {
+    entries
+        .iter()
+        .find(|entry| entry[key].as_str() == Some(value))
+        .unwrap_or_else(|| panic!("expected entry with {key} = {value}: {entries:?}"))
+}
+
+/// Parse a command's stdout bytes as a JSON value.
+pub fn parse_json(bytes: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(bytes).expect("valid JSON output")
+}
+
+/// Run `rlt status --json` in `dir` and parse the payload.
+pub fn workspace_status(env: &TestEnv, dir: &Path) -> serde_json::Value {
+    let out = env
+        .rlt()
+        .current_dir(dir)
+        .args(["status", "--json"])
+        .assert()
+        .success();
+    parse_json(&out.get_output().stdout)
+}
+
+/// Run `rlt status --global --json` from the fixture home and parse the payload.
+pub fn global_status(env: &TestEnv) -> serde_json::Value {
+    let out = env
+        .rlt()
+        .current_dir(&env.home)
+        .args(["status", "--global", "--json"])
+        .assert()
+        .success();
+    parse_json(&out.get_output().stdout)
+}
+
+/// Initialize a Git repository in `dir` with deterministic test identity.
+pub fn init_git_repo(env: &TestEnv, dir: &Path) {
+    fs::create_dir_all(dir).expect("create git repo dir");
+    env.git(dir, &["init", "-b", "main"]);
+    env.git(dir, &["config", "user.email", "test@example.com"]);
+    env.git(dir, &["config", "user.name", "Test User"]);
+}
+
+/// Write a Skill package under `root/rel_dir` (or `root` when empty) with the given content.
+pub fn write_git_skill(root: &Path, rel_dir: &str, name: &str, description: &str, body: &str) {
+    let dir = if rel_dir.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel_dir)
+    };
+    fs::create_dir_all(&dir).expect("create git skill dir");
+    let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
+    fs::write(dir.join("SKILL.md"), content).expect("write git skill SKILL.md");
+}
+
+/// Stage and commit everything in `dir`, returning the new commit SHA.
+pub fn commit_all(env: &TestEnv, dir: &Path, message: &str) -> String {
+    env.git(dir, &["add", "."]);
+    env.git(dir, &["commit", "-m", message]);
+    env.git(dir, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// Capture a deterministic snapshot of all files, directory entries, and symlinks under `root`.
+pub fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, current: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        let mut entries: Vec<_> = fs::read_dir(current)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap().to_path_buf();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                out.insert(format!("{}/", rel.display()).into(), Vec::new());
+                walk(root, &path, out);
+            } else if meta.file_type().is_symlink() {
+                out.insert(
+                    rel,
+                    fs::read_link(&path)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                        .into_bytes(),
+                );
+            } else {
+                out.insert(rel, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if root.exists() {
+        walk(root, root, &mut out);
+    }
+    out
+}
+
 pub const CANONICAL_INSTALL_COMMAND: &str =
     "curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh";
 pub const PLANNED_REPO_URL: &str = "https://github.com/otavioabreu27/reality";

@@ -554,6 +554,7 @@ name = "missing-rule"
 
 [[rules]]
 slug = "phantom"
+kind = "editable"
 path = "{}"
 "#,
             missing_rule_path.display()
@@ -598,6 +599,7 @@ origin = "{}"
 
 [[rules]]
 slug = "tone"
+kind = "store"
 content = "# Tone v1\n"
 "##,
             raw_skill.display(),

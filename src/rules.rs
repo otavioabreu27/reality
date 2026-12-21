@@ -346,7 +346,7 @@ fn extract_rule_description(content: &str) -> Option<String> {
     None
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(digest.len() * 2 + 7);

@@ -9,4 +9,5 @@ pub mod projection;
 pub mod rules;
 pub mod shell;
 pub mod store;
+mod store_txn;
 pub mod ui;

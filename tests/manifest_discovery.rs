@@ -3,7 +3,10 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{write_rule, write_skill, TestEnv};
+use common::{
+    find_entry, global_status, init_git_repo, parse_json, parse_toml_file, workspace_status,
+    write_rule, write_skill, TestEnv,
+};
 use serde_json::Value as JsonValue;
 
 const PROJECT_MANIFEST: &str = r##"name = "project-reality"
@@ -24,11 +27,13 @@ path = "skills/edit"
 [[rules]]
 slug = "inline"
 description = "Inline rule"
+kind = "store"
 content = "# Inline Rule\n\nInline body\n"
 
 [[rules]]
 slug = "editable-rule"
 description = "Editable rule"
+kind = "editable"
 path = "rules/editable-rule.md"
 "##;
 
@@ -54,50 +59,6 @@ fn seed_manifest_project(dir: &Path, manifest_name: &str, manifest: &str) -> Pat
     let manifest_path = dir.join(manifest_name);
     fs::write(&manifest_path, manifest).unwrap();
     manifest_path
-}
-
-fn parse_toml_file(path: &Path) -> toml::Value {
-    let raw =
-        fs::read_to_string(path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
-    toml::from_str(&raw).unwrap_or_else(|err| panic!("parse {}: {err}", path.display()))
-}
-
-fn find_entry<'a>(entries: &'a [toml::Value], key: &str, value: &str) -> &'a toml::Value {
-    entries
-        .iter()
-        .find(|entry| entry[key].as_str() == Some(value))
-        .unwrap_or_else(|| panic!("expected entry with {key} = {value}: {entries:?}"))
-}
-
-fn parse_json(bytes: &[u8]) -> JsonValue {
-    serde_json::from_slice(bytes).expect("valid JSON output")
-}
-
-fn workspace_status(env: &TestEnv, dir: &Path) -> JsonValue {
-    let out = env
-        .rlt()
-        .current_dir(dir)
-        .args(["status", "--json"])
-        .assert()
-        .success();
-    parse_json(&out.get_output().stdout)
-}
-
-fn global_status(env: &TestEnv) -> JsonValue {
-    let out = env
-        .rlt()
-        .current_dir(&env.home)
-        .args(["status", "--global", "--json"])
-        .assert()
-        .success();
-    parse_json(&out.get_output().stdout)
-}
-
-fn init_git_repo(env: &TestEnv, dir: &Path) {
-    fs::create_dir_all(dir).unwrap();
-    env.git(dir, &["init", "-b", "main"]);
-    env.git(dir, &["config", "user.email", "test@example.com"]);
-    env.git(dir, &["config", "user.name", "Test User"]);
 }
 
 #[test]
@@ -441,6 +402,11 @@ fn create_empty_with_shift_binds_workspace_and_never_touches_global_scope() {
         .success();
     let payload: JsonValue = parse_json(&json_out.get_output().stdout);
     assert_eq!(payload["name"], "json-shift");
+    assert!(
+        payload.get("shift").is_some(),
+        "create --shift --json must include a nested shift outcome: {payload}"
+    );
+    assert_eq!(payload["shift"], workspace_status(&env, &ws));
     assert_eq!(workspace_status(&env, &ws)["reality"], "json-shift");
     assert_eq!(global_status(&env), global_status_before);
 
@@ -552,6 +518,37 @@ fn create_manifest_and_dot_with_shift_project_content_into_workspace() {
     assert!(!env.reality_manifest_path("ignored-dot-name").exists());
     env.assert_git_clean(&dot_project);
     assert_eq!(global_status(&env)["active"], false);
+
+    // `create --from-file ... --shift --json` returns the manifest plus the nested shift
+    // outcome and keeps stdout valid JSON without warnings.
+    let json_ws = env.create_git_workspace("shift-manifest-json-ws");
+    let json_out = env
+        .rlt()
+        .current_dir(&json_ws)
+        .args([
+            "create",
+            "--from-file",
+            manifest_path.to_str().unwrap(),
+            "--name",
+            "project-reality-json",
+            "--shift",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let json_stderr = String::from_utf8_lossy(&json_out.get_output().stderr).to_string();
+    assert!(!json_stderr.contains("warning:"), "{json_stderr}");
+    let payload: JsonValue = parse_json(&json_out.get_output().stdout);
+    assert_eq!(payload["name"], "project-reality-json");
+    assert_eq!(payload["description"], "Project Reality");
+    assert!(payload["skills"].is_array());
+    let shift = payload
+        .get("shift")
+        .expect("manifest create --shift --json must include a nested shift outcome");
+    assert_eq!(shift, &workspace_status(&env, &json_ws));
+    assert_eq!(shift["bound"], true);
+    assert_eq!(shift["reality"], "project-reality-json");
+    assert_eq!(global_status(&env)["active"], false);
 }
 
 #[test]
@@ -662,6 +659,18 @@ fn create_without_shift_leaves_workspace_current_reality_unset_for_all_paths() {
     assert!(!project.join(".agents").exists());
     assert_eq!(global_status(&env)["active"], false);
     env.assert_git_clean(&ws);
+
+    // Non-shift create JSON keeps the manifest payload shape without a nested shift field.
+    let json_out = env
+        .rlt()
+        .current_dir(&ws)
+        .args(["create", "plain-json", "--json"])
+        .assert()
+        .success();
+    let payload: JsonValue = parse_json(&json_out.get_output().stdout);
+    assert_eq!(payload["name"], "plain-json");
+    assert!(payload.get("shift").is_none());
+    assert_eq!(workspace_status(&env, &ws)["bound"], false);
 }
 
 #[test]
@@ -870,6 +879,63 @@ fn create_with_shift_handles_collisions_and_shift_errors_like_shift() {
         );
         assert!(common::is_symlink(&ws.join(".claude/skills/colliding")));
     }
+
+    // JSON create --shift reports collisions in the nested shift outcome, matching `rlt shift --json`.
+    let ws_json = prepare_collision("collision-json-ws");
+    let create_json = env
+        .rlt()
+        .current_dir(&ws_json)
+        .args([
+            "create",
+            "--from-file",
+            manifest.to_str().unwrap(),
+            "--name",
+            "collision-reality-json",
+            "--shift",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let json_stderr = String::from_utf8_lossy(&create_json.get_output().stderr).to_string();
+    assert!(!json_stderr.contains("warning:"), "{json_stderr}");
+    let payload: JsonValue = parse_json(&create_json.get_output().stdout);
+    assert_eq!(payload["name"], "collision-reality-json");
+    let shift = payload
+        .get("shift")
+        .expect("create --shift --json must include a nested shift outcome");
+    assert_eq!(shift, &workspace_status(&env, &ws_json));
+    assert_eq!(shift["bound"], true);
+    assert_eq!(shift["reality"], "collision-reality-json");
+    let projected: Vec<&str> = shift["projected_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        projected.contains(&".claude/skills/colliding"),
+        "{projected:?}"
+    );
+    assert!(
+        !projected.contains(&".agents/skills/colliding"),
+        "{projected:?}"
+    );
+    let collisions: Vec<&str> = shift["collisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        collisions
+            .iter()
+            .any(|c| c.starts_with(".agents/skills/colliding:") && c.contains("unmanaged")),
+        "{collisions:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(ws_json.join(".agents/skills/colliding/SKILL.md")).unwrap(),
+        "unmanaged-original\n"
+    );
 
     // Shift errors propagate consistently with `rlt shift`.
     let error_env = TestEnv::new();
