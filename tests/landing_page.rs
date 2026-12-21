@@ -28,10 +28,15 @@ fn assert_local_asset_exists(base_dir: &Path, page: &str, reference: &str) {
         .trim_start_matches("./")
         .trim_start_matches('/');
     let asset = base_dir.join(without_suffix);
+    let resolved = if asset.is_dir() {
+        asset.join("index.html")
+    } else {
+        asset
+    };
     assert!(
-        asset.is_file(),
+        resolved.is_file(),
         "{page} references local asset '{reference}', but {} does not exist",
-        asset.display()
+        resolved.display()
     );
 }
 
@@ -249,4 +254,158 @@ fn pages_workflow_deploys_static_site_with_minimal_permissions() {
             .mode();
         assert!(mode & 0o111 != 0, "site/install.sh must remain executable");
     }
+}
+
+#[test]
+fn getting_started_guide_is_hosted_linked_and_self_contained() {
+    let html = read_site("getting-started/index.html");
+    assert!(
+        html.contains(CANONICAL_INSTALL_COMMAND),
+        "site/getting-started/index.html must present the canonical install command"
+    );
+    assert!(
+        html.contains("../assets/styles.css") && html.contains("../assets/docs.css"),
+        "the guide should reuse the shared styles and load its docs stylesheet"
+    );
+
+    let mut local_refs = attribute_values(&html, "href");
+    local_refs.extend(attribute_values(&html, "src"));
+    let base = site_dir().join("getting-started");
+    for reference in &local_refs {
+        assert_local_asset_exists(&base, "site/getting-started/index.html", reference);
+    }
+
+    let landing = read_site("index.html");
+    assert!(
+        landing.contains("getting-started/"),
+        "the landing page must link to the getting-started guide"
+    );
+
+    let readme = read_at_root("README.md");
+    assert!(
+        readme.contains("https://otavioabreu27.github.io/reality/getting-started/"),
+        "README.md must link to the hosted getting-started guide"
+    );
+}
+
+#[test]
+fn getting_started_guide_covers_project_skill_management_and_anchors() {
+    let html = read_site("getting-started/index.html");
+    let mut forbidden: Vec<&str> = LEGACY_OR_UNSUPPORTED_TERMS.to_vec();
+    forbidden.extend(["rlt use", "--env", "{env}", "env.toml"]);
+    assert_forbidden_terms_absent("site/getting-started/index.html", &html, &forbidden);
+
+    for required in [
+        "Reality",
+        "Reality Shift",
+        "Workspace",
+        "Skill",
+        "Skill Store",
+        "Editable Skill",
+        "Rule",
+        "Projection",
+        "Binding",
+        "rlt --version",
+        "rlt create work",
+        "rlt install ./skills/my-skill --reality work",
+        "rlt install owner/repo --reality work",
+        "rlt packages --reality work",
+        "rlt shift work",
+        "rlt status",
+        "rlt off",
+        "rlt update --reality work",
+        "rlt uninstall my-skill --reality work",
+        "rlt install --editable ./skills/my-skill --reality work",
+        "SKILL.md",
+        "rlt rule add",
+        "brew install otavioabreu27/tap/rlt",
+    ] {
+        assert!(
+            html.contains(required),
+            "site/getting-started/index.html must contain '{required}'"
+        );
+    }
+
+    for anchor in [
+        "install",
+        "create-reality",
+        "install-skills",
+        "shift",
+        "update-remove",
+        "editable",
+        "next-steps",
+    ] {
+        assert!(
+            html.contains(&format!("href=\"#{anchor}\"")),
+            "the guide TOC should link to '#{anchor}'"
+        );
+        assert!(
+            html.contains(&format!("id=\"{anchor}\"")),
+            "the guide should define section id '{anchor}'"
+        );
+    }
+}
+
+#[test]
+fn getting_started_guide_is_accessible_and_copy_controls_target_unique_ids() {
+    let html = read_site("getting-started/index.html");
+    for required in [
+        "<html lang=\"en\">",
+        "<header",
+        "<main",
+        "<footer",
+        "<h1",
+        "skip-link",
+        "aria-live=\"polite\"",
+        "role=\"status\"",
+        "type=\"button\"",
+        "data-copy-target=",
+    ] {
+        assert!(
+            html.contains(required),
+            "the getting-started guide must contain '{required}'"
+        );
+    }
+    assert_eq!(
+        html.matches("<h1").count(),
+        1,
+        "the getting-started guide should have exactly one h1"
+    );
+
+    let targets = attribute_values(&html, "data-copy-target");
+    assert!(
+        targets.len() >= 10,
+        "the guide should provide copy controls for its commands"
+    );
+    let mut seen = std::collections::HashSet::new();
+    for target in targets {
+        assert!(
+            seen.insert(target),
+            "duplicate data-copy-target value '{target}'"
+        );
+        assert!(
+            html.contains(&format!("id=\"{target}\"")),
+            "copy button targets missing element id '{target}'"
+        );
+    }
+    assert!(
+        html.contains("id=\"copy-status\""),
+        "the guide must include the shared copy status live region"
+    );
+
+    let styles = read_site("assets/styles.css");
+    let docs_styles = read_site("assets/docs.css");
+    assert!(
+        styles.contains("prefers-reduced-motion") && styles.contains(":focus-visible"),
+        "shared site styles must keep reduced-motion and focus styles"
+    );
+    assert!(
+        docs_styles.contains(".docs-toc") && docs_styles.contains("@media"),
+        "docs styles should include the guide layout and responsive rules"
+    );
+    let js = read_site("assets/site.js");
+    assert!(
+        js.contains("navigator.clipboard") && js.contains("writeText"),
+        "site.js should implement clipboard copying"
+    );
 }

@@ -2,7 +2,7 @@
 
 **Reality (`rlt`) gives every project its own isolated collection of AI coding agent Skills and Rules — shift your Workspace between Realities without leaking context from one project to another.**
 
-[GitHub repository](https://github.com/otavioabreu27/reality) · [Website](https://otavioabreu27.github.io/reality/) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[GitHub repository](https://github.com/otavioabreu27/reality) · [Website](https://otavioabreu27.github.io/reality/) · [Getting started](https://otavioabreu27.github.io/reality/getting-started/) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 AI coding agents discover Skills and Rules by merging user-global directories with each project's directories. Without isolation, every project sees every globally installed Skill, and two projects open side by side share the same context. Reality keeps global Agent Target directories empty by default and projects only the Skills and Rules of the active Reality into each bound Workspace, hidden from Git. Open as many projects as you like — each one stays in its own Reality.
 
@@ -71,7 +71,7 @@ rlt shift work
 2. `rlt install owner/repo --reality work` installs Skills from a local path or Git/GitHub specification into `work` through the **Skill Store**.
 3. `rlt shift work` performs a **Reality Shift**: it binds the current **Workspace** to `work` and projects its Skills and Rules into `.agents/` and `.claude/`.
 
-Check what is active with `rlt status`, or detach the Workspace with `rlt off`.
+Check what is active with `rlt status`, or detach the Workspace with `rlt off`. For the complete walkthrough — local and Git/GitHub Skills, Editable Skills, updating, removing, and shifting between Realities — read the [Getting started guide](https://otavioabreu27.github.io/reality/getting-started/).
 
 ## What `rlt` can do
 
@@ -85,13 +85,14 @@ Check what is active with `rlt status`, or detach the Workspace with `rlt off`.
 
 ## Documentation
 
+- [Getting started](https://otavioabreu27.github.io/reality/getting-started/) — a step-by-step guide to managing a project's Skills with `rlt`.
 - [CHANGELOG.md](CHANGELOG.md) — release notes for v0.1.0.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — build, test, and contribution workflow.
 - [GLOSSARY.md](GLOSSARY.md) — the vocabulary used throughout Reality: **Reality**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
 - [docs/adr/](docs/adr/) — architecture decisions, including the brand, closed-reality model, and distribution strategy.
 - [docs/deploy.md](docs/deploy.md) — maintainer deploy runbook for the deferred public launch steps.
 
-The planned public home is the [Reality website](https://otavioabreu27.github.io/reality/) and the source lives at [github.com/otavioabreu27/reality](https://github.com/otavioabreu27/reality).
+The public home is the [Reality website](https://otavioabreu27.github.io/reality/) and the source lives at [github.com/otavioabreu27/reality](https://github.com/otavioabreu27/reality).
 
 ## License
 
