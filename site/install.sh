@@ -88,7 +88,7 @@ parse_args() {
 
 parse_args "$@"
 
-base_url=${base_url_arg:-${RLT_RELEASE_BASE_URL:-${REALITY_RELEASE_BASE_URL:-$DEFAULT_BASE_URL}}}
+base_url=${base_url_arg:-${RLT_RELEASE_BASE_URL:-$DEFAULT_BASE_URL}}
 while [ "$base_url" != "${base_url%/}" ]; do
     base_url=${base_url%/}
 done
@@ -111,6 +111,12 @@ else
     release_url="$base_url/releases/latest/download"
 fi
 
+SUPPORTED_TARGETS="Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64."
+
+unsupported_platform() {
+    error "unsupported $1. Supported targets: $SUPPORTED_TARGETS"
+}
+
 TARGET=""
 PLATFORM_OS=""
 detect_platform() {
@@ -123,7 +129,7 @@ detect_platform() {
                 x86_64 | amd64) TARGET="x86_64-unknown-linux-musl" ;;
                 aarch64 | arm64) TARGET="aarch64-unknown-linux-musl" ;;
                 *)
-                    error "unsupported architecture '$machine' on Linux. Supported targets: Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64."
+                    unsupported_platform "architecture '$machine' on Linux"
                     ;;
             esac
             ;;
@@ -132,12 +138,12 @@ detect_platform() {
                 arm64 | aarch64) TARGET="aarch64-apple-darwin" ;;
                 x86_64 | amd64) TARGET="x86_64-apple-darwin" ;;
                 *)
-                    error "unsupported architecture '$machine' on macOS. Supported targets: Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64."
+                    unsupported_platform "architecture '$machine' on macOS"
                     ;;
             esac
             ;;
         *)
-            error "unsupported operating system '$PLATFORM_OS'. Supported targets: Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64."
+            unsupported_platform "operating system '$PLATFORM_OS'"
             ;;
     esac
 }

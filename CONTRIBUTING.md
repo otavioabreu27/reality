@@ -23,12 +23,16 @@ The binary is named `rlt`; you can try your build with `cargo run -- --help`.
 
 ## Hermetic tests
 
-The test suite is deterministic, offline, and hermetic. Integration tests live in `tests/` and drive the compiled `rlt` binary as a black box through the shared `TestEnv` fixture in `tests/common/mod.rs`. `TestEnv` creates a temporary `HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`, plus temporary Git and non-Git Workspaces, so tests never read or modify your real configuration, data, or agent directories.
+The test suite is deterministic, offline, and hermetic. Tests live in `tests/` and use the shared fixtures and contract helpers in `tests/common/`:
+
+- **Black-box CLI seam**: lifecycle, Skills, Rules, cloning/export, Adoption, global scope, doctor, prompt, and completion tests drive the compiled `rlt` binary through `TestEnv` and `assert_cmd`. `TestEnv` creates a temporary `HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`, plus temporary Git and non-Git Workspaces, so tests never read or modify your real configuration, data, or agent directories.
+- **Installer process seam**: `tests/installer.rs` runs `site/install.sh` as a subprocess against a local fixture release tree with a controlled `PATH` and stubbed platform tools, so installation tests require no network access.
+- **Distribution and landing contract checks**: `tests/distribution.rs`, `tests/public_docs.rs`, and `tests/landing_page.rs` are static contract checks that validate the cargo-dist configuration, workflow structure and permissions, documentation, licensing, and landing-page assets without a browser or deployment.
 
 When adding behavior:
 
-- Put integration tests at the CLI seam using `TestEnv` and `assert_cmd`, asserting observable results such as files, symlinks, manifests, Git status, exit codes, stdout/stderr, and JSON payloads.
-- Keep tests fast and self-contained: no network access, no reliance on machine-specific paths, and no mocks of internal helpers.
+- Put behavior integration tests at the public seam (the CLI via `TestEnv` and `assert_cmd`, or the installer script process for `site/install.sh`) and assert observable results such as files, symlinks, manifests, Git status, exit codes, stdout/stderr, and JSON payloads.
+- Keep tests fast and self-contained: no network access, no reliance on ambient machine-specific `PATH` values, and no mocks of internal helpers. Installer tests must fail clearly when a genuinely required standard tool is unavailable rather than silently skipping checks.
 - Run `cargo test` to execute both unit and integration tests.
 
 ## Project language and design docs
@@ -43,7 +47,7 @@ If a change would contradict an existing ADR, surface that conflict in the issue
 
 ## Issue workflow
 
-Work is tracked in GitHub Issues at `otavioabreu27/reality` using the `gh` CLI. Before starting substantial work, find or create the relevant issue and link it in your proposal. Issue conventions, including sub-issues, dependencies, labels, and comments, are documented in [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md), and the triage labels are listed in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
+Work is tracked in GitHub Issues at `otavioabreu27/context-switcher` using the `gh` CLI (the repository rename to `otavioabreu27/reality` is planned). Before starting substantial work, find or create the relevant issue and link it in your proposal. Issue conventions, including sub-issues, dependencies, labels, and comments, are documented in [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md), and the triage labels are listed in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
 ## Change checklist
 

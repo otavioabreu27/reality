@@ -1,6 +1,7 @@
 mod common;
 
 use std::fs;
+use std::path::Path;
 use std::time::Instant;
 
 use common::TestEnv;
@@ -238,6 +239,142 @@ fn prompt_help_falls_through_to_clap() {
     assert!(stdout.contains("--bare"));
     assert!(stdout.contains("{reality}"));
     assert!(out.stderr.is_empty());
+}
+
+fn bash_completion_candidates(
+    env: &TestEnv,
+    script_path: &Path,
+    words: &[&str],
+    cword: usize,
+) -> Vec<String> {
+    let words_literal = words
+        .iter()
+        .map(|word| format!("'{word}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let command = format!(
+        "source '{}'; COMP_WORDS=({words_literal}); COMP_CWORD={cword}; COMPREPLY=(); _rlt_with_realities >/dev/null 2>&1 || true; printf '%s\\n' \"${{COMPREPLY[@]}}\"",
+        script_path.display()
+    );
+    let output = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(command)
+        .env("HOME", &env.home)
+        .env("XDG_CONFIG_HOME", &env.config_home)
+        .env("XDG_DATA_HOME", &env.data_home)
+        .output()
+        .expect("run bash completion hook");
+    assert!(
+        output.status.success(),
+        "bash completion hook failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut candidates: Vec<String> = String::from_utf8(output.stdout)
+        .expect("utf8 completions")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    candidates.sort();
+    candidates
+}
+
+#[test]
+fn completion_hooks_offer_reality_names_for_shift_remove_export_and_global_use_only() {
+    let env = TestEnv::new();
+    env.rlt().args(["create", "alpha"]).assert().success();
+    env.rlt().args(["create", "beta"]).assert().success();
+    let expected = vec!["alpha".to_string(), "beta".to_string()];
+
+    let bash_out = env
+        .rlt()
+        .args(["completions", "bash"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let bash_script = String::from_utf8(bash_out.stdout).expect("utf8 bash completions");
+    let bash_path = env.workspaces_root.join("rlt_completion_contexts.bash");
+    fs::write(&bash_path, &bash_script).unwrap();
+
+    for words in [
+        vec!["rlt", "shift", ""],
+        vec!["rlt", "remove", ""],
+        vec!["rlt", "export", ""],
+        vec!["rlt", "global", "use", ""],
+        vec!["rlt", "packages", "--reality", ""],
+    ] {
+        let cword = words.len() - 1;
+        assert_eq!(
+            bash_completion_candidates(&env, &bash_path, &words, cword),
+            expected,
+            "bash should complete Reality names for {:?}",
+            words
+        );
+    }
+
+    // `rlt use` was removed, so top-level `use` is not a Reality-name context.
+    let top_level_use = bash_completion_candidates(&env, &bash_path, &["rlt", "use", ""], 2);
+    assert!(
+        top_level_use.is_empty(),
+        "bash must not complete Reality names for removed top-level `use`: {top_level_use:?}"
+    );
+
+    let zsh_out = env
+        .rlt()
+        .args(["completions", "zsh"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let zsh_script = String::from_utf8(zsh_out.stdout).expect("utf8 zsh completions");
+    let zsh_hook = zsh_script
+        .split_once("_rlt_reality_names() {")
+        .map(|(_, rest)| rest)
+        .expect("zsh script should include the dynamic realities hook");
+    assert!(
+        zsh_hook.contains("== (shift|remove|export)"),
+        "zsh should complete Reality names for shift, remove, and export"
+    );
+    assert!(
+        zsh_hook.contains("\"${words[2]}\" == \"global\" && \"${words[3]}\" == \"use\""),
+        "zsh should complete Reality names for global use: {zsh_hook}"
+    );
+    assert!(
+        !zsh_hook.contains("== (use|") && !zsh_hook.contains("|use)"),
+        "zsh must not treat top-level use as a Reality-name context: {zsh_hook}"
+    );
+
+    let fish_out = env
+        .rlt()
+        .args(["completions", "fish"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let fish_script = String::from_utf8(fish_out.stdout).expect("utf8 fish completions");
+    let fish_hook = fish_script
+        .split_once("function __fish_rlt_reality_names")
+        .map(|(_, rest)| rest)
+        .expect("fish script should include the dynamic realities hook");
+    assert!(
+        fish_hook.contains("__fish_seen_subcommand_from shift remove export"),
+        "fish should complete Reality names for shift, remove, and export"
+    );
+    assert!(
+        fish_hook
+            .contains("__fish_seen_subcommand_from global; and __fish_seen_subcommand_from use"),
+        "fish should complete Reality names for global use: {fish_hook}"
+    );
+    for line in fish_hook
+        .lines()
+        .filter(|line| line.contains("__fish_seen_subcommand_from use"))
+    {
+        assert!(
+            line.contains("__fish_seen_subcommand_from global"),
+            "fish must only complete Reality names for global use, not top-level use: {line}"
+        );
+    }
 }
 
 #[test]

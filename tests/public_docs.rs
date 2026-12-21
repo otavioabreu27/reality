@@ -1,31 +1,9 @@
-use std::fs;
-use std::path::Path;
+mod common;
 
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn read_at_root(file: &str) -> String {
-    let path = root().join(file);
-    fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("expected {} to exist: {err}", path.display()))
-}
-
-fn assert_no_legacy_vocabulary(file: &str, content: &str) {
-    let lower = content.to_lowercase();
-    for forbidden in [
-        "ctx",
-        "environment",
-        "crates.io",
-        "cargo-binstall",
-        "windows",
-    ] {
-        assert!(
-            !lower.contains(forbidden),
-            "{file} must not contain forbidden public term '{forbidden}'"
-        );
-    }
-}
+use common::{
+    assert_no_legacy_vocabulary, read_at_root, CANONICAL_INSTALL_COMMAND, HOMEBREW_INSTALL_COMMAND,
+    PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
+};
 
 #[test]
 fn dual_licenses_exist_with_standard_texts_and_copyright_holder() {
@@ -79,14 +57,8 @@ fn cargo_metadata_declares_v0_1_identity_and_distribution_links() {
             .collect::<Vec<_>>()),
         Some(vec!["Otavio Abreu"])
     );
-    assert_eq!(
-        package["repository"].as_str(),
-        Some("https://github.com/otavioabreu27/reality")
-    );
-    assert_eq!(
-        package["homepage"].as_str(),
-        Some("https://otavioabreu27.github.io/reality/")
-    );
+    assert_eq!(package["repository"].as_str(), Some(PLANNED_REPO_URL));
+    assert_eq!(package["homepage"].as_str(), Some(PLANNED_PAGES_URL));
     let description = package["description"]
         .as_str()
         .expect("Cargo.toml package description should be set");
@@ -112,13 +84,13 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
     assert_no_legacy_vocabulary("README.md", &readme);
 
     for required in [
-        "curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh",
-        "brew install otavioabreu27/tap/rlt",
-        "https://github.com/otavioabreu27/reality",
-        "https://otavioabreu27.github.io/reality/",
-        "rlt create",
-        "rlt install",
-        "rlt shift",
+        CANONICAL_INSTALL_COMMAND,
+        HOMEBREW_INSTALL_COMMAND,
+        PLANNED_REPO_URL,
+        PLANNED_PAGES_URL,
+        QUICKSTART_COMMANDS[0],
+        QUICKSTART_COMMANDS[1],
+        QUICKSTART_COMMANDS[2],
         "Open Anyway",
         "MIT OR Apache-2.0",
         "LICENSE-MIT",
@@ -156,10 +128,31 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "GLOSSARY.md",
         "docs/adr/",
         "GitHub Issues",
+        "TestEnv",
+        "assert_cmd",
+        "install.sh",
+        "static",
     ] {
         assert!(
             contributing.contains(required),
             "CONTRIBUTING.md should contain '{required}'"
+        );
+    }
+}
+
+#[test]
+fn operational_docs_point_issue_tracker_at_current_repository() {
+    for (name, content) in [
+        ("AGENTS.md", read_at_root("AGENTS.md")),
+        ("CONTRIBUTING.md", read_at_root("CONTRIBUTING.md")),
+        (
+            "docs/agents/issue-tracker.md",
+            read_at_root("docs/agents/issue-tracker.md"),
+        ),
+    ] {
+        assert!(
+            content.contains("otavioabreu27/context-switcher"),
+            "{name} should point operational issue tracking at the current repository"
         );
     }
 }

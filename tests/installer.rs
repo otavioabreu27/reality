@@ -1,8 +1,12 @@
+mod common;
+
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use common::archive;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -10,6 +14,12 @@ const LINUX_X86_64: &str = "x86_64-unknown-linux-musl";
 const LINUX_AARCH64: &str = "aarch64-unknown-linux-musl";
 const MACOS_AARCH64: &str = "aarch64-apple-darwin";
 const MACOS_X86_64: &str = "x86_64-apple-darwin";
+
+const BASE_HOST_TOOLS: &[&str] = &[
+    "awk", "cat", "chmod", "cp", "curl", "find", "head", "mkdir", "mktemp", "mv", "rm", "tar",
+    "tr", "xz",
+];
+const CHECKSUM_HOST_TOOLS: &[&str] = &["sha256sum", "shasum", "openssl"];
 
 fn script_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -59,12 +69,54 @@ fn assert_failure(output: &Output) {
     );
 }
 
+fn find_host_tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| {
+            candidate.is_file()
+                && fs::metadata(candidate)
+                    .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+        })
+}
+
+fn resolve_required_host_tools() -> BTreeMap<String, PathBuf> {
+    let mut tools = BTreeMap::new();
+    let mut missing = Vec::new();
+    for name in BASE_HOST_TOOLS {
+        match find_host_tool(name) {
+            Some(path) => {
+                tools.insert((*name).to_string(), path);
+            }
+            None => missing.push((*name).to_string()),
+        }
+    }
+    match CHECKSUM_HOST_TOOLS
+        .iter()
+        .find_map(|name| find_host_tool(name).map(|path| ((*name).to_string(), path)))
+    {
+        Some((name, path)) => {
+            tools.insert(name, path);
+        }
+        None => missing.push(format!("one of {}", CHECKSUM_HOST_TOOLS.join(", "))),
+    }
+    assert!(
+        missing.is_empty(),
+        "installer tests require standard host tools on PATH but could not find: {}",
+        missing.join(", ")
+    );
+    tools
+}
+
 struct Fixture {
     _tmp: TempDir,
     home: PathBuf,
     temp: PathBuf,
     releases: PathBuf,
     stubs: PathBuf,
+    tools: PathBuf,
+    host_tools: BTreeMap<String, PathBuf>,
     xattr_log: PathBuf,
     quarantine_state: PathBuf,
 }
@@ -111,15 +163,58 @@ impl Fixture {
         .expect("write xattr stub");
         set_executable(&xattr);
 
-        Self {
+        let host_tools = resolve_required_host_tools();
+        let mut fixture = Self {
             _tmp: tmp,
             home,
             temp,
             releases,
             stubs,
+            tools: PathBuf::new(),
+            host_tools,
             xattr_log,
             quarantine_state,
+        };
+        fixture.tools = fixture.create_tools_dir("tools", &[], true, &[]);
+        fixture
+    }
+
+    fn create_tools_dir(
+        &self,
+        name: &str,
+        excluded_host_tools: &[&str],
+        include_xattr_stub: bool,
+        overrides: &[(&str, &str)],
+    ) -> PathBuf {
+        let dir = self._tmp.path().join(name);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).expect("reset controlled tools directory");
         }
+        fs::create_dir_all(&dir).expect("create controlled tools directory");
+        for (tool_name, path) in &self.host_tools {
+            if excluded_host_tools.contains(&tool_name.as_str())
+                || overrides
+                    .iter()
+                    .any(|(override_name, _)| *override_name == tool_name.as_str())
+            {
+                continue;
+            }
+            symlink(path, dir.join(tool_name)).expect("link host tool into controlled PATH");
+        }
+        symlink(self.stubs.join("uname"), dir.join("uname")).expect("link uname stub");
+        if include_xattr_stub {
+            symlink(self.stubs.join("xattr"), dir.join("xattr")).expect("link xattr stub");
+        }
+        for (tool_name, script) in overrides {
+            let path = dir.join(tool_name);
+            fs::write(&path, script).expect("write tool override");
+            set_executable(&path);
+        }
+        dir
+    }
+
+    fn tool_path_without_xattr(&self) -> PathBuf {
+        self.create_tools_dir("tools-no-xattr", &[], false, &[])
     }
 
     fn base_url(&self) -> String {
@@ -137,13 +232,20 @@ impl Fixture {
         self.releases.join("releases").join("download").join(tag)
     }
 
-    fn configure_command(&self, command: &mut Command, system: &str, machine: &str) {
-        let host_path = std::env::var("PATH").unwrap_or_default();
+    fn default_install_dir(&self) -> PathBuf {
+        self.home.join(".local").join("bin")
+    }
+
+    fn installed_binary(&self) -> PathBuf {
+        self.default_install_dir().join("rlt")
+    }
+
+    fn configure_command(&self, command: &mut Command, tools: &Path, system: &str, machine: &str) {
         command
             .env_clear()
             .env("HOME", &self.home)
             .env("TMPDIR", &self.temp)
-            .env("PATH", format!("{}:{host_path}", self.stubs.display()))
+            .env("PATH", tools)
             .env("LC_ALL", "C")
             .env("TEST_UNAME_S", system)
             .env("TEST_UNAME_M", machine)
@@ -152,11 +254,15 @@ impl Fixture {
             .env("RLT_RELEASE_BASE_URL", self.base_url());
     }
 
-    fn command(&self, system: &str, machine: &str) -> Command {
+    fn command_with_tools(&self, tools: &Path, system: &str, machine: &str) -> Command {
         let mut command = Command::new("/bin/sh");
         command.arg(script_path());
-        self.configure_command(&mut command, system, machine);
+        self.configure_command(&mut command, tools, system, machine);
         command
+    }
+
+    fn command(&self, system: &str, machine: &str) -> Command {
+        self.command_with_tools(&self.tools, system, machine)
     }
 
     fn run(&self, system: &str, machine: &str, args: &[&str]) -> Output {
@@ -166,10 +272,23 @@ impl Fixture {
     }
 
     fn publish(&self, release_dir: &Path, target: &str, content: &str) -> Published {
-        self.publish_with(release_dir, target, content, true, true)
+        self.publish_with_checksums(release_dir, target, content, true, true)
     }
 
-    fn publish_with(
+    fn publish_sum_only(&self, release_dir: &Path, target: &str, content: &str) -> Published {
+        self.publish_with_checksums(release_dir, target, content, false, true)
+    }
+
+    fn publish_without_checksums(
+        &self,
+        release_dir: &Path,
+        target: &str,
+        content: &str,
+    ) -> Published {
+        self.publish_with_checksums(release_dir, target, content, false, false)
+    }
+
+    fn publish_with_checksums(
         &self,
         release_dir: &Path,
         target: &str,
@@ -180,27 +299,9 @@ impl Fixture {
         fs::create_dir_all(release_dir).expect("create release directory");
         let archive_name = format!("reality-{target}.tar.xz");
         let archive_path = release_dir.join(&archive_name);
-        let stage_root = self.temp.join("stage");
-        let package_dir = stage_root.join(format!("reality-{target}"));
-        if package_dir.exists() {
-            fs::remove_dir_all(&package_dir).expect("reset staging dir");
-        }
-        fs::create_dir_all(&package_dir).expect("create staging package dir");
-        let binary_path = package_dir.join("rlt");
-        fs::write(&binary_path, content).expect("write fixture binary");
-        set_executable(&binary_path);
-
-        let status = Command::new("tar")
-            .arg("-cJf")
-            .arg(&archive_path)
-            .arg("-C")
-            .arg(&stage_root)
-            .arg(format!("reality-{target}"))
-            .status()
-            .expect("run tar to create fixture archive");
-        assert!(status.success(), "tar failed creating fixture archive");
-
-        let archive_bytes = fs::read(&archive_path).expect("read fixture archive");
+        let archive_bytes =
+            archive::tar_xz_binary(&format!("reality-{target}/rlt"), content.as_bytes());
+        fs::write(&archive_path, &archive_bytes).expect("write fixture release archive");
         let hash = sha256_hex(&archive_bytes);
         if write_sidecar {
             fs::write(
@@ -221,55 +322,10 @@ impl Fixture {
             updated.push_str(&format!("{hash} *{archive_name}\n\n"));
             fs::write(&sum_path, updated).expect("write sha256.sum");
         }
-
         Published {
             archive_name,
             archive_path,
         }
-    }
-
-    fn restricted_tool_path(&self, dir_name: &str, excluded: &[&str]) -> PathBuf {
-        let tools = self._tmp.path().join(dir_name);
-        fs::create_dir_all(&tools).expect("create restricted tools directory");
-        for name in [
-            "awk",
-            "cat",
-            "chmod",
-            "cp",
-            "curl",
-            "env",
-            "find",
-            "head",
-            "mkdir",
-            "mktemp",
-            "mv",
-            "openssl",
-            "pwd",
-            "rm",
-            "sed",
-            "sha256sum",
-            "shasum",
-            "tar",
-            "tr",
-            "wget",
-            "xz",
-        ] {
-            if excluded.contains(&name) {
-                continue;
-            }
-            if let Some(found) = find_on_host_path(name) {
-                let link = tools.join(name);
-                if !link.exists() {
-                    symlink(found, &link).expect("link system tool");
-                }
-            }
-        }
-        symlink(self.stubs.join("uname"), tools.join("uname")).expect("link uname stub");
-        tools
-    }
-
-    fn tool_path_without_xattr(&self) -> PathBuf {
-        self.restricted_tool_path("tools-no-xattr", &["xattr"])
     }
 
     fn assert_no_install_temp(&self) {
@@ -284,7 +340,7 @@ impl Fixture {
     }
 
     fn assert_no_partial_install(&self) {
-        let installed = self.home.join(".local").join("bin").join("rlt");
+        let installed = self.installed_binary();
         assert!(
             !installed.exists(),
             "failed install must not leave rlt at {}",
@@ -297,13 +353,6 @@ impl Fixture {
 struct Published {
     archive_name: String,
     archive_path: PathBuf,
-}
-
-fn find_on_host_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
 }
 
 fn assert_checksum_failure(fixture: &Fixture, output: &Output) {
@@ -325,7 +374,7 @@ fn installs_linux_x86_64_into_default_local_bin() {
     let output = fixture.run("Linux", "x86_64", &[]);
     assert_success(&output);
 
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert_eq!(
         fs::read_to_string(&installed).expect("installed rlt binary should exist"),
         content
@@ -373,7 +422,7 @@ fn selects_archives_for_all_four_supported_targets() {
         let output = fixture.run(system, machine, &[]);
         assert_success(&output);
 
-        let installed = fixture.home.join(".local").join("bin").join("rlt");
+        let installed = fixture.installed_binary();
         assert_eq!(
             fs::read_to_string(&installed).expect("installed rlt binary should exist"),
             content,
@@ -411,7 +460,18 @@ fn rejects_unsupported_platforms_with_clear_errors() {
             err.contains(system) || err.contains(machine),
             "error should name the rejected platform: {err}"
         );
-        let installed = fixture.home.join(".local").join("bin").join("rlt");
+        assert_eq!(
+            err.matches("Supported targets:").count(),
+            1,
+            "error should list the supported targets once: {err}"
+        );
+        assert!(
+            err.contains(
+                "Supported targets: Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64."
+            ),
+            "error should list the supported targets: {err}"
+        );
+        let installed = fixture.installed_binary();
         assert!(
             !installed.exists(),
             "unsupported platform must not install rlt"
@@ -485,7 +545,7 @@ fn rejects_unknown_arguments_and_missing_option_values() {
             "unknown argument should produce a clear diagnostic: {err}"
         );
         assert!(
-            err.contains(&args[0]),
+            err.contains(args[0]),
             "diagnostic should name the offending argument: {err}"
         );
     }
@@ -507,7 +567,7 @@ fn rejects_unknown_arguments_and_missing_option_values() {
         );
     }
 
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert!(!installed.exists(), "argument errors must not install rlt");
 }
 
@@ -530,7 +590,7 @@ fn installs_into_custom_directory_with_dir() {
         content
     );
     assert!(
-        !fixture.home.join(".local").join("bin").join("rlt").exists(),
+        !fixture.installed_binary().exists(),
         "--dir should replace the default install directory"
     );
 
@@ -576,7 +636,7 @@ fn version_flag_pins_release_and_accepts_version_or_tag() {
 
     let output = fixture.run("Linux", "x86_64", &["--version", "0.9.9"]);
     assert_success(&output);
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert_eq!(
         fs::read_to_string(&installed).expect("pinned rlt should be installed"),
         pinned_content
@@ -605,7 +665,7 @@ fn prints_actionable_path_hint_only_when_install_dir_is_not_on_path() {
     let fixture = Fixture::new();
     let content = "#!/bin/sh\nprintf '%s\\n' 'rlt fixture path hint'\n";
     fixture.publish(&fixture.latest_download_dir(), LINUX_X86_64, content);
-    let default_dir = fixture.home.join(".local").join("bin");
+    let default_dir = fixture.default_install_dir();
 
     let output = fixture.run("Linux", "x86_64", &[]);
     assert_success(&output);
@@ -624,11 +684,7 @@ fn prints_actionable_path_hint_only_when_install_dir_is_not_on_path() {
         format!("{}/", default_dir.display()),
     ] {
         let mut command = fixture.command("Linux", "x86_64");
-        let host_path = std::env::var("PATH").unwrap_or_default();
-        command.env(
-            "PATH",
-            format!("{path_entry}:{}:{host_path}", fixture.stubs.display()),
-        );
+        command.env("PATH", format!("{path_entry}:{}", fixture.tools.display()));
         let output = command.output().expect("run installer with PATH");
         assert_success(&output);
         let out = stdout(&output);
@@ -647,25 +703,17 @@ fn prints_actionable_path_hint_only_when_install_dir_is_not_on_path() {
 fn verifies_checksum_from_sha256_sum_when_sidecar_is_absent() {
     let fixture = Fixture::new();
     let content = "#!/bin/sh\nprintf '%s\\n' 'rlt fixture sum checksum'\n";
-    fixture.publish_with(
+    fixture.publish_sum_only(
         &fixture.latest_download_dir(),
         LINUX_AARCH64,
         "#!/bin/sh\nprintf '%s\\n' 'other target'\n",
-        false,
-        true,
     );
-    fixture.publish_with(
-        &fixture.latest_download_dir(),
-        LINUX_X86_64,
-        content,
-        false,
-        true,
-    );
+    fixture.publish_sum_only(&fixture.latest_download_dir(), LINUX_X86_64, content);
 
     let output = fixture.run("Linux", "x86_64", &[]);
     assert_success(&output);
 
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert_eq!(
         fs::read_to_string(&installed).expect("rlt should be installed via sha256.sum"),
         content
@@ -702,13 +750,7 @@ fn checksum_mismatch_or_tampering_fails_without_installing() {
 
     // Tampered sha256.sum when the sidecar is absent.
     let fixture = Fixture::new();
-    let published = fixture.publish_with(
-        &fixture.latest_download_dir(),
-        LINUX_X86_64,
-        content,
-        false,
-        true,
-    );
+    let published = fixture.publish_sum_only(&fixture.latest_download_dir(), LINUX_X86_64, content);
     let sum_path = fixture.latest_download_dir().join("sha256.sum");
     fs::write(
         &sum_path,
@@ -724,13 +766,7 @@ fn missing_checksum_assets_fail_cleanly() {
     let content = "#!/bin/sh\nprintf '%s\\n' 'rlt fixture no checksum'\n";
 
     let fixture = Fixture::new();
-    fixture.publish_with(
-        &fixture.latest_download_dir(),
-        LINUX_X86_64,
-        content,
-        false,
-        false,
-    );
+    fixture.publish_without_checksums(&fixture.latest_download_dir(), LINUX_X86_64, content);
     let output = fixture.run("Linux", "x86_64", &[]);
     assert_failure(&output);
     let err = stderr(&output).to_lowercase();
@@ -742,13 +778,7 @@ fn missing_checksum_assets_fail_cleanly() {
 
     // sha256.sum exists, but has no entry for the requested archive.
     let fixture = Fixture::new();
-    fixture.publish_with(
-        &fixture.latest_download_dir(),
-        LINUX_X86_64,
-        content,
-        false,
-        false,
-    );
+    fixture.publish_without_checksums(&fixture.latest_download_dir(), LINUX_X86_64, content);
     fs::write(
         fixture.latest_download_dir().join("sha256.sum"),
         format!("{} *reality-{LINUX_AARCH64}.tar.xz\n\n", "a".repeat(64)),
@@ -799,7 +829,7 @@ fn clears_quarantine_attribute_on_macos_when_present() {
     let output = fixture.run("Darwin", "arm64", &[]);
     assert_success(&output);
 
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert_eq!(
         fs::read_to_string(&installed).expect("macOS rlt should be installed"),
         content
@@ -825,7 +855,7 @@ fn succeeds_on_macos_when_quarantine_attribute_is_absent() {
     let output = fixture.run("Darwin", "x86_64", &[]);
     assert_success(&output);
 
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert_eq!(
         fs::read_to_string(&installed).expect("macOS rlt should be installed"),
         content
@@ -847,13 +877,13 @@ fn succeeds_on_macos_when_xattr_tool_is_absent() {
     let content = "#!/bin/sh\nprintf '%s\\n' 'rlt fixture macos no xattr'\n";
     fixture.publish(&fixture.latest_download_dir(), MACOS_AARCH64, content);
     let tools = fixture.tool_path_without_xattr();
-
-    let mut command = fixture.command("Darwin", "arm64");
-    command.env("PATH", &tools);
-    let output = command.output().expect("run installer without xattr");
+    let output = fixture
+        .command_with_tools(&tools, "Darwin", "arm64")
+        .output()
+        .expect("run installer without xattr");
     assert_success(&output);
 
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert_eq!(
         fs::read_to_string(&installed).expect("macOS rlt should install without xattr"),
         content
@@ -879,22 +909,23 @@ fn failed_install_leaves_no_partial_binary_and_preserves_existing_rlt() {
     let fixture = Fixture::new();
     let content = "#!/bin/sh\nprintf '%s\\n' 'new binary'\n";
     fixture.publish(&fixture.latest_download_dir(), LINUX_X86_64, content);
-    let install_dir = fixture.home.join(".local").join("bin");
+    let install_dir = fixture.default_install_dir();
     fs::create_dir_all(&install_dir).expect("create install dir");
     let installed = install_dir.join("rlt");
     fs::write(&installed, "old binary").expect("write existing binary");
     set_executable(&installed);
 
     // Simulate a failed copy that leaves a partial temporary file behind.
-    let failing_cp = fixture.stubs.join("cp");
-    fs::write(
-        &failing_cp,
-        "#!/bin/sh\nprintf 'partial' > \"$2\"\nexit 1\n",
-    )
-    .expect("write failing cp stub");
-    set_executable(&failing_cp);
-
-    let output = fixture.run("Linux", "x86_64", &[]);
+    let tools = fixture.create_tools_dir(
+        "tools-failing-cp",
+        &[],
+        true,
+        &[("cp", "#!/bin/sh\nprintf 'partial' > \"$2\"\nexit 1\n")],
+    );
+    let output = fixture
+        .command_with_tools(&tools, "Linux", "x86_64")
+        .output()
+        .expect("run installer with failing cp");
     assert_failure(&output);
     assert!(
         stderr(&output).to_lowercase().contains("failed"),
@@ -924,7 +955,7 @@ fn successful_install_atomically_replaces_existing_binary() {
     let fixture = Fixture::new();
     let content = "#!/bin/sh\nprintf '%s\\n' 'replacement binary'\n";
     fixture.publish(&fixture.latest_download_dir(), LINUX_X86_64, content);
-    let install_dir = fixture.home.join(".local").join("bin");
+    let install_dir = fixture.default_install_dir();
     fs::create_dir_all(&install_dir).expect("create install dir");
     let installed = install_dir.join("rlt");
     fs::write(&installed, "old binary").expect("write existing binary");
@@ -945,12 +976,12 @@ fn runs_when_script_is_piped_through_stdin() {
     fixture.publish(&fixture.latest_download_dir(), LINUX_X86_64, content);
 
     let mut command = Command::new("/bin/sh");
-    fixture.configure_command(&mut command, "Linux", "x86_64");
+    fixture.configure_command(&mut command, &fixture.tools, "Linux", "x86_64");
     command.stdin(fs::File::open(script_path()).expect("open install.sh as stdin"));
     let output = command.output().expect("run piped installer");
     assert_success(&output);
 
-    let installed = fixture.home.join(".local").join("bin").join("rlt");
+    let installed = fixture.installed_binary();
     assert_eq!(
         fs::read_to_string(&installed).expect("piped install should install rlt"),
         content
@@ -958,7 +989,13 @@ fn runs_when_script_is_piped_through_stdin() {
 }
 
 #[test]
-fn honors_base_url_flag_and_release_base_url_alias() {
+fn honors_documented_base_url_controls_and_ignores_removed_alias() {
+    let script = fs::read_to_string(script_path()).expect("read install.sh");
+    assert!(
+        !script.contains("REALITY_RELEASE_BASE_URL"),
+        "install.sh must not expose the undocumented REALITY_RELEASE_BASE_URL alias"
+    );
+
     let content = "#!/bin/sh\nprintf '%s\\n' 'base url override'\n";
 
     // --base-url takes precedence over the environment variable.
@@ -972,24 +1009,57 @@ fn honors_base_url_flag_and_release_base_url_alias() {
     let output = command.output().expect("run installer with --base-url");
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(fixture.home.join(".local").join("bin").join("rlt"))
+        fs::read_to_string(fixture.installed_binary())
             .expect("rlt should be installed using --base-url"),
         content
     );
 
-    // REALITY_RELEASE_BASE_URL is accepted as an alias when RLT_RELEASE_BASE_URL is unset.
+    // RLT_RELEASE_BASE_URL is the documented environment override.
     let fixture = Fixture::new();
     fixture.publish(&fixture.latest_download_dir(), LINUX_X86_64, content);
     let mut command = fixture.command("Linux", "x86_64");
+    command.env("RLT_RELEASE_BASE_URL", fixture.base_url());
+    let output = command
+        .output()
+        .expect("run installer with RLT_RELEASE_BASE_URL");
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(fixture.installed_binary())
+            .expect("rlt should be installed using RLT_RELEASE_BASE_URL"),
+        content
+    );
+
+    // The removed alias is ignored: the installer falls back to the default URL.
+    let fixture = Fixture::new();
+    let curl_log = fixture._tmp.path().join("curl.log");
+    let curl_stub = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 1\n",
+        curl_log.display()
+    );
+    let tools = fixture.create_tools_dir(
+        "tools-removed-alias",
+        &[],
+        true,
+        &[("curl", curl_stub.as_str())],
+    );
+    let mut command = fixture.command_with_tools(&tools, "Linux", "x86_64");
     command
         .env_remove("RLT_RELEASE_BASE_URL")
         .env("REALITY_RELEASE_BASE_URL", fixture.base_url());
-    let output = command.output().expect("run installer with alias base URL");
-    assert_success(&output);
-    assert_eq!(
-        fs::read_to_string(fixture.home.join(".local").join("bin").join("rlt"))
-            .expect("rlt should be installed using alias base URL"),
-        content
+    let output = command
+        .output()
+        .expect("run installer with removed base URL alias");
+    assert_failure(&output);
+    let requested = fs::read_to_string(&curl_log).expect("stub curl should record requested URL");
+    assert!(
+        requested.contains(
+            "https://github.com/otavioabreu27/reality/releases/latest/download/reality-x86_64-unknown-linux-musl.tar.xz"
+        ),
+        "installer should ignore the removed alias and use the default release URL: {requested}"
+    );
+    assert!(
+        !requested.contains(&fixture.base_url()),
+        "installer must not honor the removed REALITY_RELEASE_BASE_URL alias: {requested}"
     );
 }
 
@@ -998,11 +1068,7 @@ fn falls_back_to_wget_when_curl_is_unavailable() {
     let fixture = Fixture::new();
     let content = "#!/bin/sh\nprintf '%s\\n' 'wget fallback'\n";
     fixture.publish(&fixture.latest_download_dir(), LINUX_X86_64, content);
-    let tools = fixture.restricted_tool_path("tools-wget", &["curl", "wget"]);
-    let wget = tools.join("wget");
-    fs::write(
-        &wget,
-        "#!/bin/sh\n\
+    let wget_stub = "#!/bin/sh\n\
          out=\"\"\n\
          url=\"\"\n\
          while [ $# -gt 0 ]; do\n\
@@ -1014,17 +1080,15 @@ fn falls_back_to_wget_when_curl_is_unavailable() {
          done\n\
          path=${url#file://}\n\
          [ -f \"$path\" ] || exit 1\n\
-         cp \"$path\" \"$out\"\n",
-    )
-    .expect("write wget stub");
-    set_executable(&wget);
-
-    let mut command = fixture.command("Linux", "x86_64");
-    command.env("PATH", &tools);
-    let output = command.output().expect("run installer with wget only");
+         cp \"$path\" \"$out\"\n";
+    let tools = fixture.create_tools_dir("tools-wget", &["curl"], true, &[("wget", wget_stub)]);
+    let output = fixture
+        .command_with_tools(&tools, "Linux", "x86_64")
+        .output()
+        .expect("run installer with wget only");
     assert_success(&output);
     assert_eq!(
-        fs::read_to_string(fixture.home.join(".local").join("bin").join("rlt"))
+        fs::read_to_string(fixture.installed_binary())
             .expect("rlt should be installed through wget fallback"),
         content
     );

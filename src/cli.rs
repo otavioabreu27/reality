@@ -604,7 +604,7 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     if ui.is_json() {
         let payload = serde_json::json!({
             "workspace": reported_workspace.display().to_string(),
-            "deactivated": previous_reality,
+            "previous_reality": previous_reality,
             "removed_paths": removed_paths,
         });
         ui.emit_json(&serde_json::to_string_pretty(&payload)?);
@@ -1383,7 +1383,7 @@ fn cmd_global_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
 
     if ui.is_json() {
         ui.emit_json(&serde_json::to_string_pretty(&report)?);
-    } else if let Some(reality_name) = report.deactivated {
+    } else if let Some(reality_name) = report.previous_reality {
         ui.success(
             &format!(
                 "Removed global projection for '{reality_name}' ({} link(s))",

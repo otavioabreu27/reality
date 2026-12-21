@@ -1,23 +1,13 @@
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-const CANONICAL_INSTALL_COMMAND: &str =
-    "curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh";
-const PLANNED_REPO_URL: &str = "https://github.com/otavioabreu27/reality";
-
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn site_dir() -> PathBuf {
-    root().join("site")
-}
-
-fn read_site(file: &str) -> String {
-    let path = site_dir().join(file);
-    fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("expected {} to exist: {err}", path.display()))
-}
+use common::{
+    assert_forbidden_terms_absent, job_block, job_permissions, read_at_root, read_site, site_dir,
+    top_level_permissions, trigger_block, CANONICAL_INSTALL_COMMAND, LEGACY_OR_UNSUPPORTED_TERMS,
+    PAGES_WORKFLOW, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
+};
 
 fn assert_local_asset_exists(base_dir: &Path, page: &str, reference: &str) {
     let trimmed = reference.trim_matches(|c| c == '"' || c == '\'');
@@ -100,25 +90,16 @@ fn landing_page_is_self_contained_with_canonical_install_command() {
 #[test]
 fn landing_page_uses_reality_vocabulary_and_real_commands() {
     let html = read_site("index.html");
-    let lower = html.to_lowercase();
-    for forbidden in [
-        "ctx",
-        "environment",
-        "windows",
-        "crates.io",
-        "cargo-binstall",
+    let mut forbidden: Vec<&str> = LEGACY_OR_UNSUPPORTED_TERMS.to_vec();
+    forbidden.extend([
         "gatekeeper",
         "notarized",
         "rlt use",
         "--env",
         "{env}",
         "env.toml",
-    ] {
-        assert!(
-            !lower.contains(forbidden),
-            "site/index.html must not contain forbidden legacy or unsupported term '{forbidden}'"
-        );
-    }
+    ]);
+    assert_forbidden_terms_absent("site/index.html", &html, &forbidden);
 
     for required in [
         "Reality",
@@ -128,9 +109,9 @@ fn landing_page_uses_reality_vocabulary_and_real_commands() {
         "Rule",
         "Projection",
         "Adoption",
-        "rlt create work",
-        "rlt install owner/repo --reality work",
-        "rlt shift work",
+        QUICKSTART_COMMANDS[0],
+        QUICKSTART_COMMANDS[1],
+        QUICKSTART_COMMANDS[2],
         "MIT OR Apache-2.0",
         "LICENSE-MIT",
         "LICENSE-APACHE",
@@ -146,6 +127,7 @@ fn landing_page_uses_reality_vocabulary_and_real_commands() {
 #[test]
 fn landing_page_has_semantic_accessible_copy_feedback_and_reduced_motion() {
     let html = read_site("index.html");
+    let styles = read_site("assets/styles.css");
     for required in [
         "<html lang=\"en\">",
         "<header",
@@ -157,27 +139,23 @@ fn landing_page_has_semantic_accessible_copy_feedback_and_reduced_motion() {
         "data-copy-target=\"install-command\"",
         "type=\"button\"",
         "skip-link",
-        "prefers-reduced-motion",
     ] {
-        let haystack = if required == "prefers-reduced-motion" {
-            read_site("assets/styles.css")
-        } else {
-            html.clone()
-        };
         assert!(
-            haystack.contains(required),
-            "landing page assets must contain '{required}'"
+            html.contains(required),
+            "landing page markup must contain '{required}'"
         );
     }
+    assert!(
+        styles.contains("prefers-reduced-motion"),
+        "the stylesheet must respect prefers-reduced-motion"
+    );
     assert_eq!(
         html.matches("<h1").count(),
         1,
         "the landing page should have exactly one h1"
     );
-
-    let css = read_site("assets/styles.css");
     assert!(
-        css.contains(":focus-visible"),
+        styles.contains(":focus-visible"),
         "the stylesheet should define visible keyboard focus states"
     );
 
@@ -190,25 +168,64 @@ fn landing_page_has_semantic_accessible_copy_feedback_and_reduced_motion() {
 
 #[test]
 fn pages_workflow_deploys_static_site_with_minimal_permissions() {
-    let workflow_path = root().join(".github/workflows/pages.yml");
-    let workflow = fs::read_to_string(&workflow_path)
-        .unwrap_or_else(|err| panic!("expected {} to exist: {err}", workflow_path.display()));
-
-    for required in [
-        "pages: write",
-        "id-token: write",
-        "contents: read",
-        "workflow_dispatch",
-        "main",
-        "actions/upload-pages-artifact",
-        "path: site",
-        "actions/deploy-pages",
-    ] {
+    let workflow = read_at_root(PAGES_WORKFLOW);
+    let trigger = trigger_block(&workflow);
+    for required in ["push:", "workflow_dispatch", "main"] {
         assert!(
-            workflow.contains(required),
-            "pages workflow must contain '{required}'"
+            trigger.contains(required),
+            "pages workflow trigger must contain '{required}': {trigger}"
         );
     }
+    assert_eq!(
+        top_level_permissions(&workflow)
+            .get("contents")
+            .map(String::as_str),
+        Some("read"),
+        "pages workflow should keep contents read-only at the top level"
+    );
+
+    let build = job_block(&workflow, "build").expect("pages workflow should have a build job");
+    let build_permissions = job_permissions(build);
+    assert_eq!(
+        build_permissions.get("contents").map(String::as_str),
+        Some("read"),
+        "the build job must keep contents: read for checkout: {build}"
+    );
+    assert_eq!(
+        build_permissions.get("pages").map(String::as_str),
+        Some("write"),
+        "the build job must have pages: write for actions/configure-pages and artifact upload: {build}"
+    );
+    assert_eq!(
+        build_permissions.get("id-token").map(String::as_str),
+        Some("write"),
+        "the build job should follow the GitHub Pages starter permissions: {build}"
+    );
+    assert!(
+        build.contains("actions/configure-pages"),
+        "the build job should configure GitHub Pages"
+    );
+    assert!(
+        build.contains("actions/upload-pages-artifact") && build.contains("path: site"),
+        "the build job should upload the static site directory"
+    );
+
+    let deploy = job_block(&workflow, "deploy").expect("pages workflow should have a deploy job");
+    let deploy_permissions = job_permissions(deploy);
+    assert_eq!(
+        deploy_permissions.get("pages").map(String::as_str),
+        Some("write"),
+        "the deploy job needs pages: write"
+    );
+    assert_eq!(
+        deploy_permissions.get("id-token").map(String::as_str),
+        Some("write"),
+        "the deploy job needs id-token: write"
+    );
+    assert!(
+        deploy.contains("actions/deploy-pages") && deploy.contains("needs:"),
+        "the deploy job should deploy after the build job"
+    );
     assert!(
         !workflow.contains("secrets."),
         "pages workflow must not reference repository secrets"
