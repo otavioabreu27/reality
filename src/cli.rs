@@ -18,7 +18,7 @@ use crate::git_source::{
     classify_install_target, install_git_skills, resolve_git_skills, select_skills, short_sha,
     update_reality_git_skills, InstallTarget, UpdateStatus,
 };
-use crate::global::{adopt_global, global_off, global_restore, global_use, init_global};
+use crate::global::{adopt_global, global_off, global_restore, global_shift, init_global};
 use crate::projection::{reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace};
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
@@ -73,20 +73,32 @@ pub enum Commands {
         force: bool,
     },
 
-    /// Shift the current workspace to a Reality.
+    /// Shift a Workspace, or the Global Scope with --global, to a Reality.
     Shift {
         /// Reality name to shift to.
         name: String,
-        /// Override active agent targets for this workspace binding (repeatable).
+        /// Shift the machine-global Global Scope instead of the current Workspace.
+        #[arg(long)]
+        global: bool,
+        /// Override active Agent Targets for this binding (repeatable).
         #[arg(long = "target", value_enum)]
         targets: Vec<AgentTarget>,
     },
 
-    /// Remove the active Reality projection and binding in the current workspace.
-    Off,
+    /// Remove the active Reality projection and binding in the current Workspace,
+    /// or clear the Global Scope with --global.
+    Off {
+        /// Clear the machine-global Global Scope instead of the current Workspace.
+        #[arg(long)]
+        global: bool,
+    },
 
-    /// Show the current workspace's active Reality, targets, and projected items.
-    Status,
+    /// Show the current Workspace's or Global Scope's active Reality, targets, and projected items.
+    Status {
+        /// Show the machine-global Global Scope instead of the current Workspace.
+        #[arg(long)]
+        global: bool,
+    },
 
     /// Audit Realities, skill store references, workspace bindings, and local Git exclusions.
     Doctor {
@@ -110,12 +122,13 @@ pub enum Commands {
         command: RuleCommands,
     },
 
-    /// Print the active Reality name for shell prompts (fast, side-effect-free).
+    /// Print the active Reality name for shell prompts (Workspace Current Reality first,
+    /// then Global Scope with a `global:` prefix).
     Prompt {
         /// Output template supporting `{reality}` placeholder.
         #[arg(long, default_value = DEFAULT_PROMPT_FORMAT)]
         format: String,
-        /// Omit scope prefix (e.g. `global:`) when resolved from global scope.
+        /// Omit scope prefix (e.g. `global:`) when resolved from Global Scope.
         #[arg(long)]
         bare: bool,
     },
@@ -137,7 +150,7 @@ pub enum Commands {
         /// Install all discovered skills from a multi-skill Git repository without prompting.
         #[arg(long)]
         all: bool,
-        /// Target Reality name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long)]
         reality: Option<String>,
     },
@@ -146,14 +159,14 @@ pub enum Commands {
     Update {
         /// Optional skill name to update (defaults to all Git-backed skills in the Reality).
         skill: Option<String>,
-        /// Target Reality name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long)]
         reality: Option<String>,
     },
 
     /// List all skills installed in a Reality.
     Packages {
-        /// Target Reality name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long)]
         reality: Option<String>,
     },
@@ -162,7 +175,7 @@ pub enum Commands {
     Uninstall {
         /// Skill name to uninstall.
         skill: String,
-        /// Target Reality name (defaults to current workspace's active binding).
+        /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long)]
         reality: Option<String>,
     },
@@ -184,7 +197,7 @@ pub enum Commands {
         into: Option<String>,
     },
 
-    /// Manage the explicit, reversible machine-global scope (`~/.agents`, `~/.claude`).
+    /// Manage machine-global snapshot restore for the Global Scope (`~/.agents`, `~/.claude`).
     Global {
         #[command(subcommand)]
         command: GlobalCommands,
@@ -193,16 +206,7 @@ pub enum Commands {
 
 #[derive(Debug, Subcommand)]
 pub enum GlobalCommands {
-    /// Explicitly project a Reality into global agent target folders (with leakage warning).
-    Use {
-        /// Reality name to project globally.
-        reality: String,
-    },
-
-    /// Remove managed global projections and return to strict per-workspace isolation.
-    Off,
-
-    /// Unproject managed global links and restore real global files from a snapshot Reality.
+    /// Unproject managed Global Scope links and restore real global files from a snapshot Reality.
     Restore {
         /// Snapshot Reality name to restore (defaults to `pre-reality-global`).
         snapshot: Option<String>,
@@ -221,14 +225,14 @@ pub enum RuleCommands {
         /// Link the source file directly so edits take effect immediately.
         #[arg(short, long)]
         editable: bool,
-        /// Target Reality (defaults to the active workspace Reality).
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
         #[arg(long)]
         reality: Option<String>,
     },
 
     /// List rules configured in a Reality.
     List {
-        /// Target Reality (defaults to the active workspace Reality).
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
         #[arg(long)]
         reality: Option<String>,
     },
@@ -237,7 +241,7 @@ pub enum RuleCommands {
     Remove {
         /// Rule slug to remove.
         slug: String,
-        /// Target Reality (defaults to the active workspace Reality).
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
         #[arg(long)]
         reality: Option<String>,
     },
@@ -257,6 +261,17 @@ struct RealitySummaryJson {
 struct StatusJson {
     workspace: String,
     bound: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reality: Option<String>,
+    targets: Vec<String>,
+    projected_paths: Vec<String>,
+    collisions: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct GlobalStatusJson {
+    scope: String,
+    active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reality: Option<String>,
     targets: Vec<String>,
@@ -297,9 +312,31 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
         ),
         Commands::List => cmd_list(paths, ui),
         Commands::Remove { name, force } => cmd_remove(paths, ui, &name, force),
-        Commands::Shift { name, targets } => cmd_shift(paths, ui, &name, targets),
-        Commands::Off => cmd_off(paths, ui),
-        Commands::Status => cmd_status(paths, ui),
+        Commands::Shift {
+            name,
+            global,
+            targets,
+        } => {
+            if global {
+                cmd_shift_global(paths, ui, &name, targets)
+            } else {
+                cmd_shift(paths, ui, &name, targets)
+            }
+        }
+        Commands::Off { global } => {
+            if global {
+                cmd_off_global(paths, ui)
+            } else {
+                cmd_off(paths, ui)
+            }
+        }
+        Commands::Status { global } => {
+            if global {
+                cmd_status_global(paths, ui)
+            } else {
+                cmd_status(paths, ui)
+            }
+        }
         Commands::Doctor { fix } => cmd_doctor(paths, ui, fix),
         Commands::Export { name, output } => cmd_export(paths, ui, &name, output.as_deref()),
         Commands::Rule { command } => match command {
@@ -334,8 +371,6 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
         Commands::Init { into, yes } => cmd_init(paths, ui, into.as_deref(), yes),
         Commands::Adopt { into } => cmd_adopt(paths, ui, into.as_deref()),
         Commands::Global { command } => match command {
-            GlobalCommands::Use { reality } => cmd_global_use(paths, ui, &reality),
-            GlobalCommands::Off => cmd_global_off(paths, ui),
             GlobalCommands::Restore { snapshot } => {
                 cmd_global_restore(paths, ui, snapshot.as_deref())
             }
@@ -578,6 +613,38 @@ fn cmd_shift<U: Ui>(
     Ok(())
 }
 
+fn cmd_shift_global<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    name: &str,
+    target_overrides: Vec<AgentTarget>,
+) -> Result<()> {
+    let started = Instant::now();
+    let report = ui.with_spinner(
+        &format!("Projecting '{name}' into the Global Scope"),
+        || global_shift(paths, name, &target_overrides),
+    )?;
+
+    for collision in &report.collisions {
+        ui.warn(&format!("skipped {collision}"));
+    }
+    ui.warn(&report.warning);
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+    } else {
+        let targets_str = report.targets.join(", ");
+        ui.success(
+            &format!(
+                "Shifted Global Scope to Reality '{}' (targets: {targets_str})",
+                report.reality
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
 fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
@@ -615,6 +682,29 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
         );
     } else {
         ui.println("No reality is active in this workspace.");
+    }
+    Ok(())
+}
+
+fn cmd_off_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
+    let started = Instant::now();
+    let report = global_off(paths)?;
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+    } else if let Some(reality_name) = &report.previous_reality {
+        ui.success(
+            &format!(
+                "Cleared Global Scope (removed projection for '{}', {} link(s))",
+                reality_name,
+                report.removed_paths.len()
+            ),
+            Some(started.elapsed()),
+        );
+    } else {
+        ui.println(
+            "No global reality is currently active; Global Scope is already unset with no managed projection to remove.",
+        );
     }
     Ok(())
 }
@@ -684,6 +774,72 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
         }
         None => {
             ui.println(&format!("Workspace:   {}", workspace.display()));
+            ui.println("Reality:     (none)");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_status_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
+    let state = BindingsState::load(paths)?;
+    let binding = state.global;
+
+    if ui.is_json() {
+        let status = match binding {
+            Some(binding) => GlobalStatusJson {
+                scope: "global".to_string(),
+                active: true,
+                reality: Some(binding.reality),
+                targets: binding
+                    .targets
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
+                projected_paths: binding.projected_paths,
+                collisions: binding.collisions,
+            },
+            None => GlobalStatusJson {
+                scope: "global".to_string(),
+                active: false,
+                reality: None,
+                targets: Vec::new(),
+                projected_paths: Vec::new(),
+                collisions: Vec::new(),
+            },
+        };
+        ui.emit_json(&serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+
+    ui.println("Scope:       global");
+    match binding {
+        Some(binding) => {
+            let targets_str = binding
+                .targets
+                .iter()
+                .map(AgentTarget::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.println("Status:      active");
+            ui.println(&format!("Reality:     {}", binding.reality));
+            ui.println(&format!("Targets:     {targets_str}"));
+            if binding.projected_paths.is_empty() {
+                ui.println("Projected:   (none)");
+            } else {
+                ui.println("Projected:");
+                for p in &binding.projected_paths {
+                    ui.println(&format!("  - {p}"));
+                }
+            }
+            if !binding.collisions.is_empty() {
+                ui.println("Collisions:");
+                for c in &binding.collisions {
+                    ui.println(&format!("  - {c}"));
+                }
+            }
+        }
+        None => {
+            ui.println("Status:      unset");
             ui.println("Reality:     (none)");
         }
     }
@@ -1351,55 +1507,9 @@ fn cmd_adopt<U: Ui>(paths: &XdgPaths, ui: &U, into: Option<&str>) -> Result<()> 
     Ok(())
 }
 
-fn cmd_global_use<U: Ui>(paths: &XdgPaths, ui: &U, reality_name: &str) -> Result<()> {
-    let started = Instant::now();
-    let report = ui.with_spinner(&format!("Projecting '{reality_name}' globally"), || {
-        global_use(paths, reality_name)
-    })?;
-
-    for collision in &report.collisions {
-        ui.warn(&format!("skipped {collision}"));
-    }
-    ui.warn(&report.warning);
-
-    if ui.is_json() {
-        ui.emit_json(&serde_json::to_string_pretty(&report)?);
-    } else {
-        let targets_str = report.targets.join(", ");
-        ui.success(
-            &format!(
-                "Shifted global scope to Reality '{}' (targets: {targets_str})",
-                report.reality
-            ),
-            Some(started.elapsed()),
-        );
-    }
-    Ok(())
-}
-
-fn cmd_global_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
-    let started = Instant::now();
-    let report = global_off(paths)?;
-
-    if ui.is_json() {
-        ui.emit_json(&serde_json::to_string_pretty(&report)?);
-    } else if let Some(reality_name) = report.previous_reality {
-        ui.success(
-            &format!(
-                "Removed global projection for '{reality_name}' ({} link(s))",
-                report.removed_paths.len()
-            ),
-            Some(started.elapsed()),
-        );
-    } else {
-        ui.println("No global reality is currently active.");
-    }
-    Ok(())
-}
-
 fn cmd_global_restore<U: Ui>(paths: &XdgPaths, ui: &U, snapshot: Option<&str>) -> Result<()> {
     let started = Instant::now();
-    let report = ui.with_spinner("Restoring global agent folders", || {
+    let report = ui.with_spinner("Restoring Global Scope snapshot", || {
         global_restore(paths, snapshot)
     })?;
 

@@ -171,12 +171,6 @@ _rlt_with_realities() {
                 COMPREPLY=( $(compgen -W "$(_rlt_reality_names)" -- "$cur") )
                 return 0
                 ;;
-            use)
-                if [[ $COMP_CWORD -ge 3 && "${COMP_WORDS[COMP_CWORD-2]}" == "global" ]]; then
-                    COMPREPLY=( $(compgen -W "$(_rlt_reality_names)" -- "$cur") )
-                    return 0
-                fi
-                ;;
         esac
     fi
     _rlt "$@"
@@ -205,10 +199,6 @@ _rlt_with_realities() {
             _rlt_reality_names
             return
         fi
-        if (( CURRENT == 4 )) && [[ "${words[2]}" == "global" && "${words[3]}" == "use" ]]; then
-            _rlt_reality_names
-            return
-        fi
     fi
     _rlt "$@"
 }
@@ -232,7 +222,6 @@ function __fish_rlt_reality_names
     end
 end
 
-complete -c rlt -f -n "__fish_seen_subcommand_from shift remove export; and not __fish_seen_subcommand_from global" -a "(__fish_rlt_reality_names)" -d "Reality"
-complete -c rlt -f -n "__fish_seen_subcommand_from global; and __fish_seen_subcommand_from use" -a "(__fish_rlt_reality_names)" -d "Reality"
+complete -c rlt -f -n "__fish_seen_subcommand_from shift remove export" -a "(__fish_rlt_reality_names)" -d "Reality"
 complete -c rlt -f -l reality -a "(__fish_rlt_reality_names)" -d "Reality"
 "#;
