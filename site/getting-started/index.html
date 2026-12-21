@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Getting started — Reality (rlt)</title>
-  <meta name="description" content="A step-by-step guide to managing a project's Skills with Reality (rlt): install rlt, create a Reality, shift your Workspace into it, install Skills into the Current Reality, update, remove, or author Skills, and opt into the Global Scope.">
+  <meta name="description" content="A step-by-step guide to managing a project's Skills and Rules with Reality (rlt): install rlt, create a Reality, shift your Workspace into it, install Skills into the Current Reality, update, remove, or author Skills, share a portable Reality Manifest, and opt into the Global Scope.">
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="../assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
@@ -50,7 +50,7 @@
     <div class="container docs-hero">
       <p class="eyebrow">Getting started</p>
       <h1 id="guide-title">Manage your project&rsquo;s Skills.</h1>
-      <p class="lede">Reality gives every project its own isolated set of <strong>Skills</strong> and optional <strong>Rules</strong>. In this guide you will create a <strong>Reality</strong>, shift your <strong>Workspace</strong> into it, install Skills into its <strong>Current Reality</strong>, keep them up to date, and opt into the <strong>Global Scope</strong> when you need machine-wide Skills and Rules.</p>
+      <p class="lede">Reality gives every project its own isolated set of <strong>Skills</strong> and optional <strong>Rules</strong>. In this guide you will create a <strong>Reality</strong>, shift your <strong>Workspace</strong> into it, install Skills into its <strong>Current Reality</strong>, keep them up to date, share a portable <strong>Reality Manifest</strong>, and opt into the <strong>Global Scope</strong> when you need machine-wide Skills and Rules.</p>
     </div>
 
     <div class="container docs-layout">
@@ -64,6 +64,7 @@
             <li><a href="#install-skills">Install Skills</a></li>
             <li><a href="#update-remove">Update and remove</a></li>
             <li><a href="#editable">Editable Skills</a></li>
+            <li><a href="#manifest">Reality Manifest</a></li>
             <li><a href="#global-scope">Global Scope</a></li>
             <li><a href="#next-steps">Next steps</a></li>
           </ol>
@@ -411,8 +412,108 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
           <p>Check the source tag with <code>rlt packages</code>; Editable Skills show <code>[editable]</code>. Editable mode is for local directories only; Git/GitHub installs remain cached <code>[store]</code> entries.</p>
         </section>
 
-        <section class="docs-section" id="global-scope" aria-labelledby="global-scope-title">
+        <section class="docs-section" id="manifest" aria-labelledby="manifest-title">
           <p class="docs-kicker">07</p>
+          <h2 id="manifest-title">Share a Reality Manifest</h2>
+          <p>A <strong>Reality Manifest</strong> is a portable, declarative <code>reality.toml</code> file you can commit to a project. It describes a <strong>Reality</strong>&rsquo;s <strong>Skills</strong>, <strong>Rules</strong>, and their sources so teammates or another machine can recreate or reconcile the same Reality. It contains only portable source descriptors: no machine-local <strong>Skill Store</strong> or cache paths, no <code>resolved_path</code>, and no <code>created_at</code>.</p>
+
+          <h3>Export a Reality</h3>
+          <p>Export the Current Reality (<code>work</code>) to a project-root manifest:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — export a Reality Manifest</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-manifest-export" data-copy-text="rlt export work --output reality.toml" aria-label="Copy Reality Manifest export command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-manifest-export"><span class="prompt" aria-hidden="true">$</span> rlt export work --output reality.toml</code></pre>
+          </figure>
+          <p>Without <code>--output</code>, <code>rlt export work</code> writes pure TOML to standard output, suitable for piping. Relative <code>local-store</code> and <code>editable</code> paths are computed relative to the output file&rsquo;s directory (or the current directory for standard output), stored Rules are written inline as Markdown <code>content</code>, and Git entries include their <code>url</code>, <code>subpath</code>, <code>git_ref</code>, resolved <code>commit</code>, and available hashes such as <code>content_hash</code>. Export fails clearly when a local or Editable source path no longer exists.</p>
+
+          <h3>Create or reconcile from a manifest</h3>
+          <p>Commit <code>reality.toml</code> and run one command from the project root or any subdirectory:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — create from a Reality Manifest</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-manifest-create" data-copy-text="rlt create .&#10;rlt create --from-file=&lt;path&gt;" aria-label="Copy Reality Manifest create commands">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-manifest-create"><span class="prompt" aria-hidden="true">$</span> rlt create .
+<span class="prompt" aria-hidden="true">$</span> rlt create --from-file=&lt;path&gt;</code></pre>
+          </figure>
+          <p><code>rlt create .</code> discovers the nearest regular <code>reality.toml</code> starting in the current directory and walking ancestors up to the nearest Git repository root (or the filesystem root outside Git). The nearest manifest wins, and finding none within that boundary fails with a clear error. Relative <code>local-store</code> and <code>editable</code> paths resolve against the manifest&rsquo;s directory, regardless of the subdirectory you invoke it from. <code>rlt create --from-file=&lt;path&gt;</code> reads an explicit manifest path instead; <code>--file</code> remains a silent alias for <code>--from-file</code> and is hidden from help.</p>
+          <p>The manifest&rsquo;s required <code>name</code> is the default Reality name. Pass <code>--name &lt;reality&gt;</code> to override it, or a positional name, which takes precedence over the manifest name while <code>--name</code> wins over both. Creating from a manifest does not shift the Workspace by default and never modifies the Global Scope. Importing validates and fetches every source before mutating installed state, so a failed import leaves no partial Reality; without <code>--replace</code>, an existing Reality with the resolved name fails with <code>already exists</code>.</p>
+          <p>Use <code>--replace</code> when you want the Reality to match the manifest as exact desired state. It creates the Reality when missing, and otherwise adds missing entries, updates changed entries, and removes entries absent from the manifest, refreshing every bound Workspace Projection and the Global Scope Projection when the Reality is active there. Reconciliation preserves <code>created_at</code> and preserves the existing description when the manifest omits it. <code>--replace</code> is valid only with a manifest source, has no <code>--force</code> alias, and leaves existing state untouched when validation or fetching fails. Add <code>--shift</code> to perform a Workspace Reality Shift after success; it is opt-in, never runs on failure, and never affects the Global Scope. Combine them as <code>rlt create . --replace --shift</code>.</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — reconcile and optionally shift</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-manifest-reconcile" data-copy-text="rlt create . --replace&#10;rlt create . --shift&#10;rlt create . --replace --shift" aria-label="Copy Reality Manifest reconcile and shift commands">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-manifest-reconcile"><span class="prompt" aria-hidden="true">$</span> rlt create . --replace
+<span class="prompt" aria-hidden="true">$</span> rlt create . --shift
+<span class="prompt" aria-hidden="true">$</span> rlt create . --replace --shift</code></pre>
+          </figure>
+
+          <h3>Manifest sources and inline Rules</h3>
+          <p>A manifest has a required <code>name</code>, an optional <code>description</code>, and optional <code>skills</code> and <code>rules</code> arrays. Here is a short example with local, Editable, and Git Skills plus stored and Editable Rules:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">reality.toml</span>
+            </div>
+            <pre class="code-card__pre"><code>name = "work"
+description = "Project Skills and Rules"
+
+[[skills]]
+name = "my-skill"
+description = "Example local Skill"
+kind = "local-store"
+origin = "skills/my-skill"
+
+[[skills]]
+name = "my-editable"
+description = "Skill under active authoring"
+kind = "editable"
+path = "skills/my-editable"
+
+[[skills]]
+name = "frontend-design"
+description = "Guidance for visual design"
+kind = "git"
+url = "https://github.com/anthropics/skills"
+subpath = "skills/frontend-design"
+git_ref = "main"
+commit = "c82f95bc9d46"
+
+[[rules]]
+slug = "style"
+description = "Project style rule"
+content = "# Style\n\nFollow the project style guide.\n"
+
+[[rules]]
+slug = "authoring"
+description = "Editable authoring rule"
+path = "rules/authoring.md"</code></pre>
+          </figure>
+          <ul>
+            <li><strong>Git sources</strong> (<code>kind = "git"</code>) are fetched from <code>url</code> at the pinned <code>commit</code> when present, otherwise <code>git_ref</code>, otherwise the repository&rsquo;s default branch, and cached in the Skill Store. Multiple Skills from one repository share the fetch and cache. Missing or unresolvable upstream sources fail clearly.</li>
+            <li><strong>Local store Skills</strong> (<code>kind = "local-store"</code>) copy the directory at <code>origin</code> into the Skill Store and Reality like a normal stored install; relative paths resolve from the manifest directory and absolute paths are accepted. A missing path fails validation.</li>
+            <li><strong>Editable Skills and Rules</strong> (<code>kind = "editable"</code> or a rule with <code>path</code>) link directly to the local authoring source; relative paths resolve from the manifest directory and absolute paths are accepted. A missing path fails validation, and Git sources are never Editable.</li>
+            <li><strong>Stored Rules</strong> travel inline as Markdown <code>content</code> and are written into the Reality as stored Rules. Rules and Skills without required sources, duplicate slugs or names, malformed TOML, and unknown <code>extends</code> inheritance are rejected.</li>
+          </ul>
+          <p>Exported manifests pin resolved Git commits and hashes directly in the single file, so there is no separate lockfile to commit. Relative path dependencies are portable when the manifest and referenced folders travel together; Git sources are portable across machines because import fetches missing Skills into the Skill Store.</p>
+        </section>
+
+        <section class="docs-section" id="global-scope" aria-labelledby="global-scope-title">
+          <p class="docs-kicker">08</p>
           <h2 id="global-scope-title">Use the Global Scope</h2>
           <p>The <strong>Global Scope</strong> is the explicit machine-global scope for one Reality. It starts unset, and global <strong>Agent Target</strong> directories (<code>~/.agents/</code> and <code>~/.claude/</code>) stay empty by default, so Reality never leaks Skills or Rules into every Workspace on its own.</p>
           <p>Opt in deliberately from any directory with <code>rlt shift &lt;reality&gt; --global</code>. For example, to project <code>work</code> into the global Agent Target directories:</p>
@@ -502,18 +603,18 @@ Projected:
         </section>
 
         <section class="docs-section" id="next-steps" aria-labelledby="next-steps-title">
-          <p class="docs-kicker">08</p>
+          <p class="docs-kicker">09</p>
           <h2 id="next-steps-title">Next steps</h2>
           <p>You now have a project-specific Reality with its own Skills. From here:</p>
 
           <div class="docs-next-grid">
             <article class="docs-next-card">
               <h3>Add Rules</h3>
-              <p>Rules are persistent Markdown instructions bound to a Reality and projected as <code>rlt-&lt;slug&gt;.md</code>. Add one to the Current Reality with <code>rlt rule add ./rules/style.md</code> and inspect them with <code>rlt rule list</code>.</p>
+              <p>Rules are persistent Markdown instructions bound to a Reality and projected as <code>rlt-&lt;slug&gt;.md</code>. Add one to the Current Reality with <code>rlt rule add ./rules/style.md</code> and inspect them with <code>rlt rule list</code>. Stored Rules travel inline in a Reality Manifest; see <a href="#manifest">Reality Manifest</a>.</p>
             </article>
             <article class="docs-next-card">
               <h3>Share a Reality</h3>
-              <p>Export a declarative manifest with <code>rlt export work --output reality.toml</code>, clone a Reality with <code>rlt create work-copy --from work</code>, or recreate one from a manifest with <code>rlt create work-copy --file reality.toml</code>.</p>
+              <p>Export a portable Reality Manifest with <code>rlt export work --output reality.toml</code>, then recreate or reconcile it anywhere with <code>rlt create .</code> or <code>rlt create --from-file=&lt;path&gt;</code>, using <code>--replace</code> for desired-state reconciliation and <code>--shift</code> to shift the Workspace. You can also clone a Reality with <code>rlt create work-copy --from work</code>.</p>
             </article>
             <article class="docs-next-card">
               <h3>Onboard existing Skills</h3>

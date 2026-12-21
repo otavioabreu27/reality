@@ -7,7 +7,10 @@ use common::{
     assert_forbidden_terms_absent, assert_in_order, job_block, job_permissions, read_at_root,
     read_site, site_dir, top_level_permissions, trigger_block, CANONICAL_INSTALL_COMMAND,
     GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND,
-    LEGACY_OR_UNSUPPORTED_TERMS, PAGES_WORKFLOW, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
+    LEGACY_MANIFEST_IMPORT_PHRASES, LEGACY_OR_UNSUPPORTED_TERMS, MANIFEST_ALIAS_FLAG,
+    MANIFEST_CREATE_DISCOVERY_COMMAND, MANIFEST_CREATE_FROM_FILE_COMMAND_HTML,
+    MANIFEST_EXPORT_WORK_COMMAND, MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND,
+    MANIFEST_SHIFT_COMMAND, PAGES_WORKFLOW, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
     REMOVED_GLOBAL_COMMANDS,
 };
 
@@ -314,6 +317,7 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
     let mut forbidden: Vec<&str> = LEGACY_OR_UNSUPPORTED_TERMS.to_vec();
     forbidden.extend(["rlt use", "--env", "{env}", "env.toml"]);
     forbidden.extend(REMOVED_GLOBAL_COMMANDS);
+    forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
     assert_forbidden_terms_absent("site/getting-started/index.html", &html, &forbidden);
     assert!(
         !html.contains("--reality work"),
@@ -322,6 +326,7 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
 
     for required in [
         "Reality",
+        "Reality Manifest",
         "Reality Shift",
         "Workspace",
         "Skill",
@@ -350,6 +355,26 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "rlt rule list",
         "rlt packages --reality personal",
         "--reality",
+        MANIFEST_EXPORT_WORK_COMMAND,
+        MANIFEST_CREATE_DISCOVERY_COMMAND,
+        MANIFEST_CREATE_FROM_FILE_COMMAND_HTML,
+        MANIFEST_REPLACE_COMMAND,
+        MANIFEST_SHIFT_COMMAND,
+        MANIFEST_REPLACE_SHIFT_COMMAND,
+        MANIFEST_ALIAS_FLAG,
+        "silent alias",
+        "Git repository root",
+        "filesystem root",
+        "created_at",
+        "resolved_path",
+        "local-store",
+        "editable",
+        "git_ref",
+        "commit",
+        "content_hash",
+        "inline",
+        "already exists",
+        "desired state",
         "rlt shift work --global",
         "rlt packages --global",
         "codex-override",
@@ -374,6 +399,18 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
             "rlt install ./skills/my-skill",
         ],
     );
+    assert_in_order(
+        "site/getting-started/index.html",
+        &html,
+        &[
+            MANIFEST_EXPORT_WORK_COMMAND,
+            MANIFEST_CREATE_DISCOVERY_COMMAND,
+            MANIFEST_CREATE_FROM_FILE_COMMAND_HTML,
+            MANIFEST_REPLACE_COMMAND,
+            MANIFEST_SHIFT_COMMAND,
+            MANIFEST_REPLACE_SHIFT_COMMAND,
+        ],
+    );
 
     let anchors = [
         "install",
@@ -382,6 +419,7 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "install-skills",
         "update-remove",
         "editable",
+        "manifest",
         "global-scope",
         "next-steps",
     ];

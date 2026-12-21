@@ -25,7 +25,7 @@ The binary is named `rlt`; you can try your build with `cargo run -- --help`.
 
 The test suite is deterministic, offline, and hermetic. Tests live in `tests/` and use the shared fixtures and contract helpers in `tests/common/`:
 
-- **Black-box CLI seam**: lifecycle, Skills, Rules, cloning/export, Adoption, global scope, doctor, prompt, and completion tests drive the compiled `rlt` binary through `TestEnv` and `assert_cmd`. `TestEnv` creates a temporary `HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`, plus temporary Git and non-Git Workspaces, so tests never read or modify your real configuration, data, or agent directories.
+- **Black-box CLI seam**: lifecycle, Skills, Rules, cloning, portable Reality Manifest export/import/discovery/reconciliation, Adoption, global scope, doctor, prompt, and completion tests drive the compiled `rlt` binary through `TestEnv` and `assert_cmd`. `TestEnv` creates a temporary `HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`, plus temporary Git and non-Git Workspaces, so tests never read or modify your real configuration, data, or agent directories.
 - **Installer process seam**: `tests/installer.rs` runs `site/install.sh` as a subprocess against a local fixture release tree with a controlled `PATH` and stubbed platform tools, so installation tests require no network access.
 - **Distribution and landing contract checks**: `tests/distribution.rs`, `tests/public_docs.rs`, and `tests/landing_page.rs` are static contract checks that validate the cargo-dist configuration, workflow structure and permissions, documentation, licensing, and landing-page assets without a browser or deployment.
 
@@ -34,13 +34,14 @@ When adding behavior:
 - Put behavior integration tests at the public seam (the CLI via `TestEnv` and `assert_cmd`, or the installer script process for `site/install.sh`) and assert observable results such as files, symlinks, manifests, Git status, exit codes, stdout/stderr, and JSON payloads.
 - Keep tests fast and self-contained: no network access, no reliance on ambient machine-specific `PATH` values, and no mocks of internal helpers. Installer tests must fail clearly when a genuinely required standard tool is unavailable rather than silently skipping checks.
 - Run `cargo test` to execute both unit and integration tests.
+- Keep public documentation aligned with the Reality Manifest workflow when commands or vocabulary change: update the README, `site/getting-started/index.html`, `CHANGELOG.md`, `GLOSSARY.md`, and the matching ADR, and extend the static contract checks in `tests/public_docs.rs` and `tests/landing_page.rs` (with shared commands in `tests/common/mod.rs`) so docs examples stay true to the CLI.
 
 ## Project language and design docs
 
 Before changing behavior or user-facing text, read the project's domain documentation:
 
-- [`GLOSSARY.md`](GLOSSARY.md) defines the canonical vocabulary — **Reality**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**. Use these terms in code, tests, help output, and documentation, and respect each term's `_Avoid_` list.
-- [`docs/adr/`](docs/adr/) records architecture decisions 0001–0005, covering per-Workspace projection, closed Realities, the Reality/`rlt` brand, the distribution strategy, and the two-scope Current Reality model.
+- [`GLOSSARY.md`](GLOSSARY.md) defines the canonical vocabulary — **Reality**, **Reality Manifest**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**. Use these terms in code, tests, help output, and documentation, and respect each term's `_Avoid_` list.
+- [`docs/adr/`](docs/adr/) records architecture decisions 0001–0006, covering per-Workspace projection, closed Realities, the Reality/`rlt` brand, the distribution strategy, the two-scope Current Reality model, and the portable Reality Manifest.
 - [`AGENTS.md`](AGENTS.md) and [`docs/agents/domain.md`](docs/agents/domain.md) describe how to consume the domain docs.
 
 If a change would contradict an existing ADR, surface that conflict in the issue or pull request instead of silently overriding it.
@@ -52,7 +53,7 @@ Work is tracked in GitHub Issues at `otavioabreu27/reality` using the `gh` CLI. 
 ## Change checklist
 
 - Keep the change focused on its issue and avoid unrelated refactors.
-- Update user-facing help, README, CHANGELOG, or ADRs when behavior or vocabulary changes.
+- Update user-facing help, README, `site/getting-started/index.html`, CHANGELOG, GLOSSARY, or ADRs when behavior or vocabulary changes.
 - Add or update integration tests for behavior changes.
 - Ensure `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test` pass.
 - Use English for code comments, commit messages, and documentation.
