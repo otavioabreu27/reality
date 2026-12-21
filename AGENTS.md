@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Issues and specs are tracked in GitHub Issues (`otavioabreu27/context-switcher`) via `gh` (the repository rename to `otavioabreu27/reality` is planned). See `docs/agents/issue-tracker.md`.
+Issues and specs are tracked in GitHub Issues (`otavioabreu27/reality`) via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

@@ -2,7 +2,7 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
-The operational repository is currently `otavioabreu27/context-switcher`; the public rename to `otavioabreu27/reality` is planned. Use the current repository for issues until the rename happens.
+The operational repository is `otavioabreu27/reality`.
 
 ## Conventions
 

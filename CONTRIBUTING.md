@@ -47,7 +47,7 @@ If a change would contradict an existing ADR, surface that conflict in the issue
 
 ## Issue workflow
 
-Work is tracked in GitHub Issues at `otavioabreu27/context-switcher` using the `gh` CLI (the repository rename to `otavioabreu27/reality` is planned). Before starting substantial work, find or create the relevant issue and link it in your proposal. Issue conventions, including sub-issues, dependencies, labels, and comments, are documented in [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md), and the triage labels are listed in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
+Work is tracked in GitHub Issues at `otavioabreu27/reality` using the `gh` CLI. Before starting substantial work, find or create the relevant issue and link it in your proposal. Issue conventions, including sub-issues, dependencies, labels, and comments, are documented in [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md), and the triage labels are listed in [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
 ## Change checklist
 

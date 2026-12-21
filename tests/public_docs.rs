@@ -151,7 +151,7 @@ fn operational_docs_point_issue_tracker_at_current_repository() {
         ),
     ] {
         assert!(
-            content.contains("otavioabreu27/context-switcher"),
+            content.contains("otavioabreu27/reality"),
             "{name} should point operational issue tracking at the current repository"
         );
     }
