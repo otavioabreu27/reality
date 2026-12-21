@@ -792,7 +792,7 @@ fn landing_only_motion_styles_are_scoped_to_the_landing_body_class() {
         &fine_pointer,
         &[
             ".landing .button--primary:hover",
-            "box-shadow: 0 10px 22px rgba(26, 70, 255, 0.22);",
+            "box-shadow: 0 14px 28px rgba(26, 70, 255, 0.3);",
             ".landing .wordmark .logo-mark__ghost",
             ".landing .wordmark:hover .logo-mark__ghost",
             ".landing .feature-card:hover",
@@ -864,9 +864,9 @@ fn motion_script_implements_field_lifecycle_gating_and_accessibility_hooks() {
             "getContext(\"2d\")",
             "devicePixelRatio",
             "MAX_DPR = 2",
-            "MAX_PARALLAX = 12",
-            "MIN_PARTICLES = 60",
-            "MAX_PARTICLES = 90",
+            "MAX_PARALLAX = 18",
+            "MIN_PARTICLES = 90",
+            "MAX_PARTICLES = 140",
             "requestAnimationFrame",
             "cancelAnimationFrame",
             "IntersectionObserver",
@@ -949,9 +949,9 @@ fn reveal_hooks_microinteractions_and_reduced_motion_gating_are_present() {
         &styles,
         &[
             ".motion-enhanced .landing [data-reveal]:not(.is-revealed)",
-            "translate: 0 16px",
+            "translate: 0 22px",
             "@keyframes reveal-rise",
-            "420ms",
+            "520ms",
             "--reveal-delay",
             ".motion-enhanced .landing [data-reveal].is-revealed",
             ".landing .terminal-caret",
@@ -977,8 +977,8 @@ fn reveal_hooks_microinteractions_and_reduced_motion_gating_are_present() {
         "}",
     );
     assert!(
-        hidden_rule.contains("opacity: 0") && hidden_rule.contains("translate: 0 16px"),
-        "the reveal hidden state must be scoped behind the JS motion class and translate 16px: {hidden_rule}"
+        hidden_rule.contains("opacity: 0") && hidden_rule.contains("translate: 0 22px"),
+        "the reveal hidden state must be scoped behind the JS motion class and translate 22px: {hidden_rule}"
     );
     assert!(
         !styles.contains("[data-reveal] {\n  opacity: 0"),

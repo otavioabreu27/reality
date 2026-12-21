@@ -40,12 +40,12 @@
 
     const TAU = Math.PI * 2;
     const MAX_DPR = 2;
-    const MAX_PARALLAX = 12;
-    const MIN_PARTICLES = 60;
-    const MAX_PARTICLES = 90;
-    const LINK_DISTANCE = 116;
-    const LINK_ALPHA = 0.13;
-    const ORB_COUNT = 4;
+    const MAX_PARALLAX = 18;
+    const MIN_PARTICLES = 90;
+    const MAX_PARTICLES = 140;
+    const LINK_DISTANCE = 150;
+    const LINK_ALPHA = 0.34;
+    const ORB_COUNT = 5;
     const OVERSCAN = 12;
     const COLORS = {
       blue: "26, 70, 255",
@@ -73,15 +73,16 @@
     const rand = (min, max) => min + Math.random() * (max - min);
 
     const makeParticle = () => {
-      const blue = Math.random() < 0.68;
+      const blue = Math.random() < 0.72;
       const angle = Math.random() * TAU;
-      const speed = rand(3, 10);
+      const speed = rand(5, 16);
       return {
         x: Math.random() * width,
         y: Math.random() * height,
-        radius: blue ? rand(0.8, 2.2) : rand(0.7, 1.8),
+        radius: blue ? rand(1.4, 3.2) : rand(1.1, 2.4),
         tone: blue ? "blue" : "ink",
-        alpha: blue ? rand(0.2, 0.44) : rand(0.13, 0.28),
+        alpha: blue ? rand(0.34, 0.72) : rand(0.2, 0.46),
+        halo: blue && Math.random() < 0.32,
         vx: Math.cos(angle) * speed,
         vy: Math.sin(angle) * speed,
       };
@@ -93,9 +94,9 @@
         orbs.push({
           x: Math.random(),
           y: Math.random(),
-          scale: rand(0.2, 0.36),
+          scale: rand(0.26, 0.46),
           tone: blue ? "blue" : "ink",
-          alpha: blue ? rand(0.045, 0.075) : rand(0.03, 0.05),
+          alpha: blue ? rand(0.11, 0.19) : rand(0.06, 0.11),
           vx: rand(-0.009, 0.009),
           vy: rand(-0.006, 0.006),
         });
@@ -120,16 +121,19 @@
       if (!orbs.length) createOrbs();
     };
 
-    const drawOrbs = () => {
+    const drawOrbs = (time = 0) => {
       const span = Math.max(width, height);
-      for (const orb of orbs) {
+      for (let index = 0; index < orbs.length; index += 1) {
+        const orb = orbs[index];
         const cx = orb.x * width;
         const cy = orb.y * height;
-        const radius = Math.max(48, span * orb.scale);
+        const pulse = 1 + Math.sin(time * 0.0007 + index * 1.7) * 0.08;
+        const radius = Math.max(64, span * orb.scale * pulse);
         const color = COLORS[orb.tone];
+        const alpha = orb.alpha * (0.9 + 0.1 * Math.sin(time * 0.0009 + index));
         const gradient = context.createRadialGradient(cx, cy, 0, cx, cy, radius);
-        gradient.addColorStop(0, "rgba(" + color + ", " + orb.alpha + ")");
-        gradient.addColorStop(0.5, "rgba(" + color + ", " + (orb.alpha * 0.38).toFixed(3) + ")");
+        gradient.addColorStop(0, "rgba(" + color + ", " + alpha.toFixed(3) + ")");
+        gradient.addColorStop(0.5, "rgba(" + color + ", " + (alpha * 0.4).toFixed(3) + ")");
         gradient.addColorStop(1, "rgba(" + color + ", 0)");
         context.fillStyle = gradient;
         context.beginPath();
@@ -140,7 +144,7 @@
 
     const drawLinks = () => {
       const maxDistanceSq = linkDistance * linkDistance;
-      context.lineWidth = 0.8;
+      context.lineWidth = 1.15;
       for (let first = 0; first < particles.length; first += 1) {
         const a = particles[first];
         for (let second = first + 1; second < particles.length; second += 1) {
@@ -162,6 +166,13 @@
 
     const drawParticles = () => {
       for (const particle of particles) {
+        if (particle.halo) {
+          context.fillStyle =
+            "rgba(" + COLORS[particle.tone] + ", " + (particle.alpha * 0.22).toFixed(3) + ")";
+          context.beginPath();
+          context.arc(particle.x, particle.y, particle.radius * 4.2, 0, TAU);
+          context.fill();
+        }
         context.fillStyle = "rgba(" + COLORS[particle.tone] + ", " + particle.alpha + ")";
         context.beginPath();
         context.arc(particle.x, particle.y, particle.radius, 0, TAU);
@@ -169,11 +180,11 @@
       }
     };
 
-    const drawFrame = () => {
+    const drawFrame = (time = 0) => {
       if (!width || !height) return;
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
       context.clearRect(0, 0, width, height);
-      drawOrbs();
+      drawOrbs(time);
       drawLinks();
       drawParticles();
     };
@@ -227,7 +238,7 @@
       lastTime = time;
       updateParallax(dt);
       stepField(dt);
-      drawFrame();
+      drawFrame(time);
       frameId = window.requestAnimationFrame(render);
     };
 
@@ -286,7 +297,7 @@
       width = Math.max(1, Math.round(rect.width + OVERSCAN * 2));
       height = Math.max(1, Math.round(rect.height + OVERSCAN * 2));
       const area = width * height;
-      linkDistance = Math.max(64, Math.min(LINK_DISTANCE, Math.sqrt(area) * 0.105));
+      linkDistance = Math.max(72, Math.min(LINK_DISTANCE, Math.sqrt(area) * 0.15));
       dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
@@ -384,7 +395,7 @@
       groups.forEach((group) => {
         if (group.length < 2) return;
         group.forEach((element, index) => {
-          element.style.setProperty("--reveal-delay", Math.min(index, 4) * 80 + "ms");
+          element.style.setProperty("--reveal-delay", Math.min(index, 4) * 100 + "ms");
         });
       });
     };

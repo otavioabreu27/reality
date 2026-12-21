@@ -246,7 +246,7 @@ svg {
   content: "";
   position: absolute;
   inset: auto 0 0 0;
-  height: 42%;
+  height: 34%;
   background: linear-gradient(to bottom, rgba(247, 248, 250, 0), var(--paper) 92%);
   pointer-events: none;
 }
@@ -266,16 +266,17 @@ svg {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(38rem 26rem at 78% 18%, rgba(26, 70, 255, 0.12), transparent 68%),
-    radial-gradient(30rem 22rem at 16% 62%, rgba(11, 13, 18, 0.06), transparent 70%),
-    radial-gradient(24rem 18rem at 58% 88%, rgba(26, 70, 255, 0.08), transparent 74%);
+    radial-gradient(42rem 30rem at 78% 16%, rgba(26, 70, 255, 0.2), transparent 68%),
+    radial-gradient(34rem 26rem at 14% 64%, rgba(11, 13, 18, 0.08), transparent 70%),
+    radial-gradient(30rem 22rem at 58% 92%, rgba(26, 70, 255, 0.16), transparent 74%),
+    radial-gradient(48rem 36rem at 48% 46%, rgba(26, 70, 255, 0.07), transparent 72%);
   opacity: 1;
   pointer-events: none;
   transition: opacity 0.5s ease;
 }
 
 .landing .hero-field.is-live .hero-field__fallback {
-  opacity: 0;
+  opacity: 0.65;
 }
 
 .hero-top {
@@ -312,7 +313,7 @@ h1 {
   color: var(--accent);
   transform-box: fill-box;
   transform-origin: center;
-  animation: ghost-drift 7.5s ease-in-out infinite alternate;
+  animation: ghost-drift 6.2s ease-in-out infinite alternate;
 }
 
 @keyframes ghost-drift {
@@ -321,7 +322,7 @@ h1 {
   }
 
   to {
-    transform: translate(1.6px, -1.2px);
+    transform: translate(5px, -3px);
   }
 }
 
@@ -1076,17 +1077,17 @@ h2 {
 
 .motion-enhanced .landing [data-reveal]:not(.is-revealed) {
   opacity: 0;
-  translate: 0 16px;
+  translate: 0 22px;
 }
 
 .motion-enhanced .landing [data-reveal].is-revealed {
-  animation: reveal-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms) both;
+  animation: reveal-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms) both;
 }
 
 @keyframes reveal-rise {
   from {
     opacity: 0;
-    translate: 0 16px;
+    translate: 0 22px;
   }
 
   to {
@@ -1097,11 +1098,11 @@ h2 {
 
 @media (hover: hover) and (pointer: fine) {
   .landing .button--primary:hover {
-    box-shadow: 0 10px 22px rgba(26, 70, 255, 0.22);
+    box-shadow: 0 14px 28px rgba(26, 70, 255, 0.3);
   }
 
   .landing .feature-card {
-    transition: transform 200ms ease;
+    transition: transform 220ms ease;
   }
 
   .landing .feature-card h3 {
@@ -1109,7 +1110,7 @@ h2 {
   }
 
   .landing .feature-card:hover {
-    transform: translateY(-3px);
+    transform: translateY(-4px);
   }
 
   .landing .feature-card:hover h3 {
@@ -1129,7 +1130,7 @@ h2 {
   }
 
   .landing .step:hover {
-    transform: translateX(3px);
+    transform: translateX(5px);
   }
 
   .landing .step-command {
@@ -1145,7 +1146,7 @@ h2 {
   }
 
   .landing .wordmark:hover .logo-mark__ghost {
-    transform: translate(1.2px, 0.8px);
+    transform: translate(2.4px, 1.6px);
   }
 
   .landing .shift-option:not([aria-pressed="true"]):hover {
