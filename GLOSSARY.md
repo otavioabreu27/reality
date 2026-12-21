@@ -8,8 +8,16 @@ Manages isolated, switchable collections of user-installed agent capabilities an
 A named, self-contained collection of **Skills** and optional **Rules** that is isolated from all other **Realities** (analogous to a Python virtualenv).
 _Avoid_: Environment, context window, janela de contexto, profile, layer, mixin
 
+**Current Reality**:
+The single **Reality** targeted by default for Skill and Rule operations in a **Workspace** or the **Global Scope**, unset until a **Reality Shift** binds that scope.
+_Avoid_: Default environment, active profile, selected context
+
+**Global Scope**:
+The explicit machine-wide scope that projects one bound **Reality**'s **Skills** and **Rules** into shared **Agent Target** directories for every **Workspace** on the machine.
+_Avoid_: Global default, machine profile, global Reality
+
 **Reality Shift**:
-The act of binding a **Workspace** to a **Reality** and projecting its **Skills** and **Rules** into it.
+The act of binding a **Workspace** or the **Global Scope** to a **Reality** and projecting that **Reality**'s **Skills** and **Rules** into it.
 _Avoid_: Switch, use, activate
 
 **Skill**:
@@ -37,11 +45,11 @@ A **Skill** linked directly from its local authoring directory into a **Reality*
 _Avoid_: Dev dependency, live skill
 
 **Projection**:
-The materialized representation of an active **Reality** inside a **Workspace** (or global default scope) in the native directory layout expected by each **Agent Target**, coexisting non-destructively with repository-tracked files.
+The materialized representation of an active **Reality** inside a **Workspace** or the **Global Scope** in the native directory layout expected by each **Agent Target**, coexisting non-destructively with repository-tracked files.
 _Avoid_: Mount, deployment, sync
 
 **Binding**:
-The active association between a **Workspace** and at most one **Reality**, through which updates to the **Reality** propagate to that **Workspace**'s **Projection**.
+The active association between a **Workspace** or the **Global Scope** and at most one **Reality**, through which updates to the **Reality** propagate to that scope's **Projection**.
 _Avoid_: Link, attachment, session
 
 **Adoption**:

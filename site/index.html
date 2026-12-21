@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Reality — isolated Skills and Rules for every AI coding Workspace</title>
-  <meta name="description" content="Reality (rlt) keeps AI coding agent Skills and Rules isolated per Workspace. Create a Reality, install its Skills, and shift your project into it.">
+  <meta name="description" content="Reality (rlt) keeps AI coding agent Skills and Rules isolated per Workspace. Create a Reality, shift your Workspace into it, and install Skills into the Current Reality.">
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
@@ -53,7 +53,7 @@
 
       <div class="hero-bottom">
         <div class="hero-intro">
-          <p class="lede">Reality (<code>rlt</code>) is a command-line tool for AI coding agent Skills and Rules. Keep each Workspace isolated, shift it into a Reality, and project only that Reality&rsquo;s Skills and Rules into the project.</p>
+          <p class="lede">Reality (<code>rlt</code>) is a command-line tool for AI coding agent Skills and Rules. Keep each Workspace isolated, shift it into a Reality, and project only that Reality&rsquo;s Skills and Rules into the project. Content commands then target the Workspace&rsquo;s Current Reality automatically.</p>
           <div class="hero-actions">
             <a class="button button--primary" href="#install">Install rlt</a>
             <a class="text-link" href="getting-started/">Read the getting-started guide</a>
@@ -102,12 +102,12 @@
           </article>
           <article class="feature-card">
             <h3>Shift between Realities</h3>
-            <p><code>rlt shift work</code> binds the current Workspace to a Reality and projects its Skills and Rules as symlinks hidden through <code>.git/info/exclude</code>. Repository-tracked files stay untouched.</p>
-            <p class="feature-detail">Non-destructive Projection, invisible to Git</p>
+            <p><code>rlt shift work</code> binds the current Workspace to a Reality and makes it the Workspace&rsquo;s Current Reality, projecting its Skills and Rules as symlinks hidden through <code>.git/info/exclude</code>. Repository-tracked files stay untouched, and content commands target the Current Reality without repeating <code>--reality</code>.</p>
+            <p class="feature-detail">Non-destructive Projection; <code>--reality &lt;name&gt;</code> is only an optional override</p>
           </article>
           <article class="feature-card">
-            <h3>Adoption stays reversible</h3>
-            <p><code>rlt init</code> snapshots unmanaged global Skills and Rules into <code>pre-reality-global</code> before adopting them into a managed Reality. <code>rlt global restore</code> puts the originals back when you need them.</p>
+            <h3>Global Scope and Adoption</h3>
+            <p>Global Agent Target directories stay empty by default. <code>rlt init</code> snapshots unmanaged global Skills and Rules into <code>pre-reality-global</code> before adopting them, and <code>rlt global restore</code> puts the originals back. Opt into machine-wide projection deliberately with <code>rlt shift work --global</code>, target it with content commands using <code>--global</code>, inspect it with <code>rlt status --global</code>, and clear it with <code>rlt off --global</code>.</p>
             <p class="feature-detail"><code>rlt adopt</code> sweeps up later global additions</p>
           </article>
         </div>
@@ -117,30 +117,30 @@
     <section class="section section--quickstart" id="quickstart" aria-labelledby="quickstart-title">
       <div class="container quickstart-inner">
         <div class="quickstart-intro">
-          <h2 id="quickstart-title">Three commands, then shift.</h2>
-          <p>Run these inside your project directory after installing <code>rlt</code>. Each step builds on the last.</p>
-          <p class="quickstart-foot">Check what is active with <code>rlt status</code>, or detach the Workspace with <code>rlt off</code>. <a class="text-link" href="getting-started/">Read the full getting-started guide</a>.</p>
+          <h2 id="quickstart-title">Create, shift, then install.</h2>
+          <p>Run these inside your project directory after installing <code>rlt</code>. Shifting first makes <code>work</code> the Workspace&rsquo;s Current Reality, so content commands target it without <code>--reality</code>.</p>
+          <p class="quickstart-foot">Check what is active with <code>rlt status</code>, or detach the Workspace with <code>rlt off</code>. <code>--reality &lt;name&gt;</code> remains an optional override on content commands. For machine-wide Skills and Rules, opt into the Global Scope with <code>rlt shift work --global</code>, manage it with <code>--global</code> commands, inspect it with <code>rlt status --global</code>, and return to strict isolation with <code>rlt off --global</code>; <code>rlt global restore</code> restores a <code>pre-reality-global</code> adoption snapshot. <a class="text-link" href="getting-started/">Read the full getting-started guide</a>.</p>
         </div>
         <ol class="steps">
           <li class="step">
             <span class="step-number" aria-hidden="true">1</span>
             <div class="step-content">
               <code class="step-command">rlt create work</code>
-              <p>Create a closed Reality named <code>work</code>.</p>
+              <p>Create a closed Reality named <code>work</code>. Creating a Reality leaves the Current Reality unset.</p>
             </div>
           </li>
           <li class="step">
             <span class="step-number" aria-hidden="true">2</span>
             <div class="step-content">
-              <code class="step-command">rlt install owner/repo --reality work</code>
-              <p>Install Skills from a local path or Git repository into <code>work</code>.</p>
+              <code class="step-command">rlt shift work</code>
+              <p>Perform a Reality Shift: bind the Workspace to <code>work</code> and project its Skills and Rules into the project. <code>work</code> is now the Workspace&rsquo;s Current Reality.</p>
             </div>
           </li>
           <li class="step">
             <span class="step-number" aria-hidden="true">3</span>
             <div class="step-content">
-              <code class="step-command">rlt shift work</code>
-              <p>Perform a Reality Shift: bind the Workspace to <code>work</code> and project its Skills and Rules into the project.</p>
+              <code class="step-command">rlt install owner/repo</code>
+              <p>Install Skills from a local path or Git repository into the Current Reality without repeating <code>--reality</code>. Local paths work the same way: <code>rlt install ./skills/my-skill</code>.</p>
             </div>
           </li>
         </ol>

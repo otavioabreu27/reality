@@ -59,28 +59,38 @@ v0.1 macOS binaries are unsigned and unnotarized. If you download a release arch
 
 ## Quickstart
 
-Run these three commands inside your project directory:
+Run these commands inside your project directory:
 
 ```sh
 rlt create work
-rlt install owner/repo --reality work
 rlt shift work
+rlt install owner/repo
 ```
 
-1. `rlt create work` creates a new, closed **Reality**.
-2. `rlt install owner/repo --reality work` installs Skills from a local path or Git/GitHub specification into `work` through the **Skill Store**.
-3. `rlt shift work` performs a **Reality Shift**: it binds the current **Workspace** to `work` and projects its Skills and Rules into `.agents/` and `.claude/`.
+1. `rlt create work` creates a new, closed **Reality**. Creating a Reality does not change the Current Reality of the Workspace or the Global Scope.
+2. `rlt shift work` performs a **Reality Shift**: it binds the current **Workspace** to `work` and projects its Skills and Rules into `.agents/` and `.claude/`. `work` becomes the Workspace's **Current Reality**.
+3. `rlt install owner/repo` installs Skills from a local path or Git/GitHub specification into the Current Reality (`work`) through the **Skill Store**. Local Skills use the same flow, for example `rlt install ./skills/my-skill`.
+
+Once the Workspace is shifted, content commands (`rlt update`, `rlt packages`, `rlt uninstall my-skill`, and `rlt rule add/list/remove`) target the Current Reality without repeating `--reality`. Pass `--reality <name>` as an optional explicit override when you want a content command to target another Reality without shifting, for example `rlt packages --reality personal`.
 
 Check what is active with `rlt status`, or detach the Workspace with `rlt off`. For the complete walkthrough — local and Git/GitHub Skills, Editable Skills, updating, removing, and shifting between Realities — read the [Getting started guide](https://otavioabreu27.github.io/reality/getting-started/).
 
+## Global Scope
+
+The **Global Scope** is the explicit machine-global scope for one Reality. It starts unset, and global **Agent Target** directories (`~/.agents/`, `~/.claude/`) stay empty by default, so a fresh installation never leaks Skills or Rules into every project.
+
+Opt in deliberately with `rlt shift <reality> --global` — for example, `rlt shift work --global`. This projects the Reality's Skills and Rules into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace's Current Reality. Pass `--target` to choose global Agent Targets explicitly.
+
+While the Global Scope is active, content commands with `--global` target its Current Reality, for example `rlt install owner/repo --global`, `rlt update --global`, `rlt packages --global`, and `rlt rule list --global`. `--global` cannot be combined with `--reality`. Inspect the Global Scope with `rlt status --global` (or `rlt status --global --json`), and return to strict per-Workspace isolation with `rlt off --global`, which removes the global Projection and leaves the Global Scope unset; repeating `rlt off --global` is a safe no-op. `rlt global restore` restores real global files from the `pre-reality-global` snapshot created by `rlt init`, unprojecting managed Global Scope links first.
+
 ## What `rlt` can do
 
-- **Reality lifecycle**: create Realities empty, by cloning another Reality with `--from`, or by importing a declarative `reality.toml` manifest with `--file`; list and remove Realities.
-- **Skills**: install from local directories, Git/GitHub repositories, or multi-Skill repositories (`--all`); link an **Editable Skill** from its authoring directory with `--editable`; update Git-backed Skills, uninstall them, and list installed packages.
+- **Reality lifecycle**: create Realities empty, by cloning another Reality with `--from`, or by importing a declarative `reality.toml` manifest with `--file`; list and remove Realities. Creating a Reality never shifts a Workspace or the Global Scope.
+- **Skills**: target the Workspace's **Current Reality** by default after a shift; install from local directories, Git/GitHub repositories, or multi-Skill repositories (`--all`); link an **Editable Skill** from its authoring directory with `--editable`; update Git-backed Skills, uninstall them, and list installed packages. Content commands accept optional `--reality <name>` as an explicit override or `--global` for the Global Scope.
 - **Rules**: add, list, and remove persistent Markdown **Rules** bound to a Reality; Rules project as `rlt-<slug>.md`.
 - **Workspace Binding and Projection**: shift a Workspace to a Reality, inspect or detach it, and target `.agents`-compatible agents, Claude Code, or the opt-in Codex local override. Projected files are symlinks ignored through `.git/info/exclude`, so repository-tracked files stay untouched.
 - **Portability**: export a Reality to a `reality.toml` manifest, clone a Reality into an independent copy, or import a manifest into a new Reality.
-- **Adoption and global scope**: `rlt init` snapshots and adopts unmanaged global Skills and Rules into a managed Reality (`pre-reality-global` snapshot); `rlt adopt` sweeps newly added unmanaged global items; `rlt global use`, `rlt global off`, and `rlt global restore` manage the explicit, reversible machine-global scope.
+- **Adoption and Global Scope**: `rlt init` snapshots and adopts unmanaged global Skills and Rules into a managed Reality (`pre-reality-global` snapshot); `rlt adopt` sweeps newly added unmanaged global items; the explicit, reversible **Global Scope** starts unset and is managed with `rlt shift <reality> --global`, content commands with `--global`, `rlt status --global`, and `rlt off --global`, while `rlt global restore` restores the snapshot.
 - **Auditing and shell integration**: `rlt doctor --fix` audits Realities, Skill Store references, Workspace bindings, and Git exclusions; `rlt prompt` renders the active Reality quickly with `{reality}` in its format string; `rlt completions bash|zsh|fish` generates completions with dynamic Reality names. `--json` and `--quiet` support scripting.
 
 ## Documentation
@@ -88,8 +98,8 @@ Check what is active with `rlt status`, or detach the Workspace with `rlt off`. 
 - [Getting started](https://otavioabreu27.github.io/reality/getting-started/) — a step-by-step guide to managing a project's Skills with `rlt`.
 - [CHANGELOG.md](CHANGELOG.md) — release notes for v0.1.0.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — build, test, and contribution workflow.
-- [GLOSSARY.md](GLOSSARY.md) — the vocabulary used throughout Reality: **Reality**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
-- [docs/adr/](docs/adr/) — architecture decisions, including the brand, closed-reality model, and distribution strategy.
+- [GLOSSARY.md](GLOSSARY.md) — the vocabulary used throughout Reality: **Reality**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
+- [docs/adr/](docs/adr/) — architecture decisions 0001–0005, including the two-scope Current Reality model, brand, closed-reality model, and distribution strategy.
 - [docs/deploy.md](docs/deploy.md) — maintainer deploy runbook for the deferred public launch steps.
 
 The public home is the [Reality website](https://otavioabreu27.github.io/reality/) and the source lives at [github.com/otavioabreu27/reality](https://github.com/otavioabreu27/reality).

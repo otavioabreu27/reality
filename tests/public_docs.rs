@@ -1,8 +1,10 @@
 mod common;
 
 use common::{
-    assert_no_legacy_vocabulary, read_at_root, CANONICAL_INSTALL_COMMAND, HOMEBREW_INSTALL_COMMAND,
-    PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
+    assert_forbidden_terms_absent, assert_in_order, assert_no_legacy_vocabulary, read_at_root,
+    CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND,
+    GLOBAL_SCOPE_SHIFT_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND, HOMEBREW_INSTALL_COMMAND,
+    PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
 };
 
 #[test]
@@ -82,6 +84,7 @@ fn cargo_metadata_declares_v0_1_identity_and_distribution_links() {
 fn readme_presents_pitch_isolation_quickstart_install_and_license() {
     let readme = read_at_root("README.md");
     assert_no_legacy_vocabulary("README.md", &readme);
+    assert_forbidden_terms_absent("README.md", &readme, &REMOVED_GLOBAL_COMMANDS);
 
     for required in [
         CANONICAL_INSTALL_COMMAND,
@@ -91,6 +94,17 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         QUICKSTART_COMMANDS[0],
         QUICKSTART_COMMANDS[1],
         QUICKSTART_COMMANDS[2],
+        "rlt install ./skills/my-skill",
+        "rlt packages --reality personal",
+        "--reality",
+        "Current Reality",
+        "Global Scope",
+        "rlt shift work --global",
+        "rlt install owner/repo --global",
+        GLOBAL_SCOPE_SHIFT_COMMAND,
+        GLOBAL_SCOPE_STATUS_COMMAND,
+        GLOBAL_SCOPE_OFF_COMMAND,
+        GLOBAL_SCOPE_RESTORE_COMMAND,
         "Open Anyway",
         "MIT OR Apache-2.0",
         "LICENSE-MIT",
@@ -108,6 +122,15 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
             "README.md should contain '{required}'"
         );
     }
+    assert_in_order(
+        "README.md",
+        &readme,
+        &[
+            QUICKSTART_COMMANDS[0],
+            QUICKSTART_COMMANDS[1],
+            QUICKSTART_COMMANDS[2],
+        ],
+    );
     assert!(
         readme.contains("```"),
         "README.md should include a fenced isolation diagram"
@@ -132,6 +155,9 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "assert_cmd",
         "install.sh",
         "static",
+        "Current Reality",
+        "Global Scope",
+        "0005",
     ] {
         assert!(
             contributing.contains(required),
@@ -161,6 +187,7 @@ fn operational_docs_point_issue_tracker_at_current_repository() {
 fn changelog_records_v0_1_0_capabilities_and_identity() {
     let changelog = read_at_root("CHANGELOG.md");
     assert_no_legacy_vocabulary("CHANGELOG.md", &changelog);
+    assert_forbidden_terms_absent("CHANGELOG.md", &changelog, &REMOVED_GLOBAL_COMMANDS);
 
     assert!(
         changelog.contains("0.1.0"),
@@ -175,6 +202,12 @@ fn changelog_records_v0_1_0_capabilities_and_identity() {
         "Workspace",
         "Projection",
         "Adoption",
+        "Current Reality",
+        "Global Scope",
+        GLOBAL_SCOPE_SHIFT_COMMAND,
+        GLOBAL_SCOPE_STATUS_COMMAND,
+        GLOBAL_SCOPE_OFF_COMMAND,
+        GLOBAL_SCOPE_RESTORE_COMMAND,
     ] {
         assert!(
             changelog.contains(required),
@@ -185,4 +218,109 @@ fn changelog_records_v0_1_0_capabilities_and_identity() {
         !changelog.contains("## [0.0"),
         "CHANGELOG.md should not invent pre-0.1 release history"
     );
+}
+
+fn definition_section<'a>(glossary: &'a str, term: &str) -> &'a str {
+    let header = format!("**{term}**:");
+    let start = glossary
+        .find(&header)
+        .unwrap_or_else(|| panic!("GLOSSARY.md should define {term}"));
+    let rest = &glossary[start + header.len()..];
+    let end = rest.find("\n\n").unwrap_or(rest.len());
+    &rest[..end]
+}
+
+#[test]
+fn glossary_defines_current_reality_and_global_scope_without_implementation_details() {
+    let glossary = read_at_root("GLOSSARY.md");
+
+    let current_reality = definition_section(&glossary, "Current Reality");
+    assert!(
+        current_reality.contains("Reality")
+            && current_reality.contains("Workspace")
+            && current_reality.contains("Global Scope"),
+        "Current Reality should describe the default target of a Workspace and the Global Scope"
+    );
+    let global_scope = definition_section(&glossary, "Global Scope");
+    assert!(
+        global_scope.contains("Reality") && global_scope.contains("Agent Target"),
+        "Global Scope should describe the machine-wide projection of a Reality"
+    );
+    let reality_shift = definition_section(&glossary, "Reality Shift");
+    assert!(
+        reality_shift.contains("Workspace") && reality_shift.contains("Global Scope"),
+        "Reality Shift should cover both Workspace and Global Scope activation"
+    );
+
+    assert!(
+        glossary.matches("_Avoid_:").count() >= 13,
+        "GLOSSARY.md should keep an _Avoid_ list for every canonical term"
+    );
+    for implementation_detail in [
+        "rlt ",
+        "--global",
+        "--reality",
+        "rlt global use",
+        "rlt global off",
+    ] {
+        assert!(
+            !glossary.contains(implementation_detail),
+            "GLOSSARY.md must stay free of implementation detail '{implementation_detail}'"
+        );
+    }
+}
+
+#[test]
+fn adr_0005_records_two_scope_model_and_removed_global_commands_are_aligned() {
+    let adr5 = read_at_root("docs/adr/0005-current-reality-and-global-scope.md");
+    for required in [
+        "Current Reality",
+        "Global Scope",
+        "rlt shift <reality> --global",
+        "rlt off --global",
+        "rlt global restore",
+        "rlt global use",
+        "rlt global off",
+        "separate global Skill store",
+        "install-only",
+        "ADR-0001",
+        "empty",
+    ] {
+        assert!(
+            adr5.contains(required),
+            "ADR-0005 should contain '{required}'"
+        );
+    }
+
+    let adr1 = read_at_root("docs/adr/0001-workspace-projection-over-global-switching.md");
+    for required in [
+        "empty by default",
+        "rlt shift <reality> --global",
+        "ADR-0005",
+    ] {
+        assert!(
+            adr1.contains(required),
+            "ADR-0001 should contain '{required}'"
+        );
+    }
+    for removed in REMOVED_GLOBAL_COMMANDS {
+        assert!(
+            !adr1.contains(removed),
+            "ADR-0001 must not describe removed command '{removed}' as current"
+        );
+    }
+
+    let adr3 = read_at_root("docs/adr/0003-reality-brand-and-rlt-cli.md");
+    for required in ["ADR-0005", "rlt shift <reality> --global"] {
+        assert!(
+            adr3.contains(required),
+            "ADR-0003 should contain '{required}'"
+        );
+    }
+    for removed in REMOVED_GLOBAL_COMMANDS {
+        assert!(
+            !adr3.contains(removed),
+            "ADR-0003 must not describe removed command '{removed}' as current"
+        );
+    }
 }

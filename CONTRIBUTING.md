@@ -39,8 +39,8 @@ When adding behavior:
 
 Before changing behavior or user-facing text, read the project's domain documentation:
 
-- [`GLOSSARY.md`](GLOSSARY.md) defines the canonical vocabulary — **Reality**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**. Use these terms in code, tests, help output, and documentation, and respect each term's `_Avoid_` list.
-- [`docs/adr/`](docs/adr/) records architecture decisions 0001–0004, covering per-Workspace projection, closed Realities, the Reality/`rlt` brand, and the distribution strategy.
+- [`GLOSSARY.md`](GLOSSARY.md) defines the canonical vocabulary — **Reality**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**. Use these terms in code, tests, help output, and documentation, and respect each term's `_Avoid_` list.
+- [`docs/adr/`](docs/adr/) records architecture decisions 0001–0005, covering per-Workspace projection, closed Realities, the Reality/`rlt` brand, the distribution strategy, and the two-scope Current Reality model.
 - [`AGENTS.md`](AGENTS.md) and [`docs/agents/domain.md`](docs/agents/domain.md) describe how to consume the domain docs.
 
 If a change would contradict an existing ADR, surface that conflict in the issue or pull request instead of silently overriding it.
