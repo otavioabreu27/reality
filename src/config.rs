@@ -144,6 +144,11 @@ pub struct Config {
     /// Runtime-managed global folder patterns ignored during adoption scans.
     #[serde(default = "default_ignored_global_patterns")]
     pub ignored_global_patterns: Vec<String>,
+
+    /// Optional base URL override for `owner/repo` Git shorthands (defaults to `https://github.com`).
+    /// Overridden by the `CTX_GIT_BASE_URL` environment variable when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_base_url: Option<String>,
 }
 
 impl Default for Config {
@@ -151,6 +156,7 @@ impl Default for Config {
         Self {
             default_targets: default_targets(),
             ignored_global_patterns: default_ignored_global_patterns(),
+            git_base_url: None,
         }
     }
 }
@@ -163,6 +169,25 @@ impl Config {
                 .any(|c| c.as_os_str().to_string_lossy() == *pattern)
                 || path_str.contains(pattern)
         })
+    }
+
+    /// Resolve the effective Git base URL for `owner/repo` shorthands.
+    ///
+    /// Precedence: `CTX_GIT_BASE_URL` env var -> `config.git_base_url` -> `https://github.com`.
+    pub fn effective_git_base_url(&self) -> String {
+        if let Ok(env_url) = env::var("CTX_GIT_BASE_URL") {
+            let trimmed = env_url.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Some(cfg_url) = &self.git_base_url {
+            let trimmed = cfg_url.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        "https://github.com".to_string()
     }
 }
 
