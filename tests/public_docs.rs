@@ -4,6 +4,9 @@ use common::{
     assert_forbidden_terms_absent, assert_in_order, assert_no_legacy_vocabulary, read_at_root,
     root, CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND,
     GLOBAL_SCOPE_SHIFT_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND, HOMEBREW_INSTALL_COMMAND,
+    LEGACY_MANIFEST_IMPORT_PHRASES, MANIFEST_ALIAS_FLAG, MANIFEST_CREATE_DISCOVERY_COMMAND,
+    MANIFEST_CREATE_FROM_FILE_COMMAND, MANIFEST_EXPORT_COMMAND, MANIFEST_EXPORT_WORK_COMMAND,
+    MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND, MANIFEST_SHIFT_COMMAND,
     PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
 };
 
@@ -84,7 +87,9 @@ fn cargo_metadata_declares_v0_1_identity_and_distribution_links() {
 fn readme_presents_pitch_isolation_quickstart_install_and_license() {
     let readme = read_at_root("README.md");
     assert_no_legacy_vocabulary("README.md", &readme);
-    assert_forbidden_terms_absent("README.md", &readme, &REMOVED_GLOBAL_COMMANDS);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
+    assert_forbidden_terms_absent("README.md", &readme, &forbidden);
 
     for required in [
         CANONICAL_INSTALL_COMMAND,
@@ -107,6 +112,30 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         GLOBAL_SCOPE_STATUS_COMMAND,
         GLOBAL_SCOPE_OFF_COMMAND,
         GLOBAL_SCOPE_RESTORE_COMMAND,
+        "Reality Manifest",
+        MANIFEST_EXPORT_COMMAND,
+        MANIFEST_EXPORT_WORK_COMMAND,
+        MANIFEST_CREATE_DISCOVERY_COMMAND,
+        MANIFEST_CREATE_FROM_FILE_COMMAND,
+        MANIFEST_REPLACE_COMMAND,
+        MANIFEST_SHIFT_COMMAND,
+        MANIFEST_REPLACE_SHIFT_COMMAND,
+        MANIFEST_ALIAS_FLAG,
+        "silent alias",
+        "--name",
+        "--replace",
+        "--shift",
+        "local-store",
+        "editable",
+        "git",
+        "origin",
+        "content",
+        "commit",
+        "git_ref",
+        "Git repository root",
+        "filesystem root",
+        "created_at",
+        "resolved_path",
         "Open Anyway",
         "MIT OR Apache-2.0",
         "LICENSE-MIT",
@@ -131,6 +160,17 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
             QUICKSTART_COMMANDS[0],
             QUICKSTART_COMMANDS[1],
             QUICKSTART_COMMANDS[2],
+        ],
+    );
+    assert_in_order(
+        "README.md",
+        &readme,
+        &[
+            MANIFEST_EXPORT_WORK_COMMAND,
+            MANIFEST_CREATE_DISCOVERY_COMMAND,
+            MANIFEST_CREATE_FROM_FILE_COMMAND,
+            MANIFEST_REPLACE_COMMAND,
+            MANIFEST_SHIFT_COMMAND,
         ],
     );
     assert!(
@@ -188,13 +228,19 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "static",
         "Current Reality",
         "Global Scope",
-        "0005",
+        "Reality Manifest",
+        "0006",
+        "getting-started",
     ] {
         assert!(
             contributing.contains(required),
             "CONTRIBUTING.md should contain '{required}'"
         );
     }
+    assert!(
+        !contributing.contains("0001–0005"),
+        "CONTRIBUTING.md should advertise the ADR range through 0006"
+    );
 }
 
 #[test]
@@ -218,7 +264,9 @@ fn operational_docs_point_issue_tracker_at_current_repository() {
 fn changelog_records_v0_1_0_capabilities_and_identity() {
     let changelog = read_at_root("CHANGELOG.md");
     assert_no_legacy_vocabulary("CHANGELOG.md", &changelog);
-    assert_forbidden_terms_absent("CHANGELOG.md", &changelog, &REMOVED_GLOBAL_COMMANDS);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
+    assert_forbidden_terms_absent("CHANGELOG.md", &changelog, &forbidden);
 
     assert!(
         changelog.contains("0.1.0"),
@@ -235,6 +283,19 @@ fn changelog_records_v0_1_0_capabilities_and_identity() {
         "Adoption",
         "Current Reality",
         "Global Scope",
+        "Reality Manifest",
+        MANIFEST_EXPORT_COMMAND,
+        MANIFEST_CREATE_DISCOVERY_COMMAND,
+        MANIFEST_CREATE_FROM_FILE_COMMAND,
+        MANIFEST_REPLACE_SHIFT_COMMAND,
+        MANIFEST_ALIAS_FLAG,
+        "--replace",
+        "--shift",
+        "--name",
+        "local-store",
+        "editable",
+        "inline",
+        "commit",
         GLOBAL_SCOPE_SHIFT_COMMAND,
         GLOBAL_SCOPE_STATUS_COMMAND,
         GLOBAL_SCOPE_OFF_COMMAND,
@@ -284,7 +345,7 @@ fn glossary_defines_current_reality_and_global_scope_without_implementation_deta
     );
 
     assert!(
-        glossary.matches("_Avoid_:").count() >= 13,
+        glossary.matches("_Avoid_:").count() >= 14,
         "GLOSSARY.md should keep an _Avoid_ list for every canonical term"
     );
     for implementation_detail in [
@@ -297,6 +358,125 @@ fn glossary_defines_current_reality_and_global_scope_without_implementation_deta
         assert!(
             !glossary.contains(implementation_detail),
             "GLOSSARY.md must stay free of implementation detail '{implementation_detail}'"
+        );
+    }
+}
+
+#[test]
+fn glossary_defines_reality_manifest_concisely_without_implementation_details() {
+    let glossary = read_at_root("GLOSSARY.md");
+    let manifest = definition_section(&glossary, "Reality Manifest");
+    for required in [
+        "Reality",
+        "Skill",
+        "Rule",
+        "Workspace",
+        "machine",
+        "_Avoid_:",
+        "lockfile",
+    ] {
+        assert!(
+            manifest.contains(required),
+            "Reality Manifest glossary definition should contain '{required}'"
+        );
+    }
+    for implementation_detail in [
+        "rlt ",
+        "reality.toml",
+        "TOML",
+        "--from-file",
+        "--replace",
+        "--shift",
+        "--file",
+        "local-store",
+    ] {
+        assert!(
+            !manifest.contains(implementation_detail),
+            "Reality Manifest glossary definition must stay free of implementation detail '{implementation_detail}'"
+        );
+    }
+}
+
+#[test]
+fn adr_0002_uses_reality_manifest_flow_instead_of_legacy_file_primary_wording() {
+    let adr2 = read_at_root("docs/adr/0002-closed-realities-without-runtime-inheritance.md");
+    assert_no_legacy_vocabulary("ADR-0002", &adr2);
+    for required in [
+        "extends",
+        "--from",
+        "Reality Manifest",
+        MANIFEST_CREATE_FROM_FILE_COMMAND,
+        MANIFEST_CREATE_DISCOVERY_COMMAND,
+        "ADR-0006",
+    ] {
+        assert!(
+            adr2.contains(required),
+            "ADR-0002 should contain '{required}'"
+        );
+    }
+    for stale in ["exported manifest file", "(`--file`)"] {
+        assert!(
+            !adr2.contains(stale),
+            "ADR-0002 should not keep legacy manifest wording '{stale}'"
+        );
+    }
+}
+
+#[test]
+fn adr_0006_records_portable_reality_manifest_decisions_and_rejected_alternatives() {
+    let adr6 = read_at_root("docs/adr/0006-portable-reality-manifest.md");
+    assert_no_legacy_vocabulary("ADR-0006", &adr6);
+    assert_forbidden_terms_absent("ADR-0006", &adr6, &REMOVED_GLOBAL_COMMANDS);
+    for required in [
+        "Reality Manifest",
+        "reality.toml",
+        "source manifest",
+        "bundle",
+        "skills",
+        "rules",
+        "local-store",
+        "origin",
+        "editable",
+        "path",
+        "git",
+        "url",
+        "subpath",
+        "git_ref",
+        "commit",
+        "content_hash",
+        "inline",
+        "content",
+        "created_at",
+        "resolved_path",
+        "Skill Store",
+        "Projection",
+        "Global Scope",
+        MANIFEST_EXPORT_WORK_COMMAND,
+        "stdout",
+        MANIFEST_CREATE_FROM_FILE_COMMAND,
+        MANIFEST_ALIAS_FLAG,
+        "silent alias",
+        MANIFEST_CREATE_DISCOVERY_COMMAND,
+        "--name",
+        "--replace",
+        "--shift",
+        "desired state",
+        "Git repository root",
+        "filesystem root",
+        "single file",
+        "lockfile",
+        "Bundle local content",
+        "Separate lockfile",
+        "separate sync/apply command",
+        "Auto-shift",
+        "`--force` as an alias",
+        "ADR-0002",
+        "--from",
+        "`--file` accepts the portable schema only",
+    ] {
+        assert!(
+            adr6.contains(required),
+            "ADR-0006 should contain '{required}'"
         );
     }
 }
@@ -315,16 +495,23 @@ fn adr_0005_records_two_scope_model_and_removed_global_commands_are_aligned() {
         "separate global Skill store",
         "install-only",
         "ADR-0001",
+        "ADR-0006",
         "empty",
         "backward-compatible",
         "collisions",
         "Workspace-only",
+        "--shift",
+        "by default",
     ] {
         assert!(
             adr5.contains(required),
             "ADR-0005 should contain '{required}'"
         );
     }
+    assert!(
+        !adr5.contains("rlt create` still only creates a Reality and never shifts a scope"),
+        "ADR-0005 should reflect the opt-in --shift flag on create"
+    );
 
     let adr1 = read_at_root("docs/adr/0001-workspace-projection-over-global-switching.md");
     for required in [

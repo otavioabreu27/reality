@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
 use crate::domain::{RealityManifest, SkillEntry, SkillSource};
+use crate::store_txn::StoreTxn;
 
 /// Validated metadata extracted from a Skill package's `SKILL.md` frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +206,16 @@ pub fn store_skill_dir(
     skill_name: &str,
     skill_dir: &Path,
 ) -> Result<StoredSkill> {
+    store_skill_dir_txn(paths, skill_name, skill_dir, None)
+}
+
+/// Transactional variant of [`store_skill_dir`] that records new store entries for rollback.
+pub(crate) fn store_skill_dir_txn(
+    paths: &XdgPaths,
+    skill_name: &str,
+    skill_dir: &Path,
+    txn: Option<&StoreTxn>,
+) -> Result<StoredSkill> {
     let hex = compute_dir_hash(skill_dir)?;
     let content_hash = format!("sha256:{hex}");
     let bucket_dir = paths.store_dir().join("skills").join(skill_name);
@@ -216,6 +227,10 @@ pub fn store_skill_dir(
             content_hash,
             reused_cache: true,
         });
+    }
+
+    if let Some(txn) = txn {
+        txn.guard_path(&dest_dir)?;
     }
 
     fs::create_dir_all(&bucket_dir).with_context(|| {

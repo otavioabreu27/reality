@@ -79,7 +79,53 @@ rlt install owner/repo
 > [!TIP]
 > Once the Workspace is shifted, content commands (`rlt update`, `rlt packages`, `rlt uninstall my-skill`, and `rlt rule add/list/remove`) target the Current Reality automatically. Pass `--reality <name>` only when you want a content command to target another Reality without shifting, for example `rlt packages --reality personal`.
 
-Check what is active with `rlt status`, and detach the Workspace with `rlt off`. For a complete walkthrough — local and Git/GitHub Skills, Editable Skills, updating, removing, and shifting between Realities — read the [Getting started guide](https://otavioabreu27.github.io/reality/getting-started/).
+Check what is active with `rlt status`, and detach the Workspace with `rlt off`. If your project already has a `reality.toml`, `rlt create . --shift` discovers it, imports it, and shifts the Workspace in one command. For a complete walkthrough — local and Git/GitHub Skills, Editable Skills, Rules, Reality Manifests, updating, removing, and shifting between Realities — read the [Getting started guide](https://otavioabreu27.github.io/reality/getting-started/).
+
+## Reality Manifest
+
+A **Reality Manifest** is a portable, declarative `reality.toml` file you can commit to a project. It describes a Reality's Skills, Rules, and their sources, and recreates or reconciles that Reality on another machine or Workspace:
+
+```sh
+rlt export work --output reality.toml
+rlt create .
+rlt create --from-file=<path> --name work-copy
+rlt create . --replace
+rlt create . --shift
+```
+
+- `rlt export work --output reality.toml` writes the portable manifest; `rlt export <reality> --output reality.toml` is the same form for any Reality. Without `--output`, `rlt export work` writes pure TOML to stdout. Exports contain no Skill Store or cache paths, `resolved_path`, or `created_at`.
+- `rlt create .` discovers the nearest `reality.toml` from the current directory up to the Git repository root (or filesystem root outside Git) and fails clearly when none is found. `rlt create --from-file=<path>` reads an explicit manifest; `--file` remains a silent alias for `--from-file`, and `--name <reality>` overrides the manifest `name`. Relative paths resolve from the manifest's directory.
+- Importing creates the Reality without shifting the Workspace by default. `--replace` reconciles an existing Reality to the manifest as exact desired state, adding, updating, and removing entries and refreshing Projections; `--shift` opts into a Workspace Reality Shift after success (compose them as `rlt create . --replace --shift`). Neither ever modifies the Global Scope.
+- Skills can be `git` (fetched from upstream at the pinned `commit`, or `git_ref`, or the default branch), `local-store` (a relative or absolute `origin` copied into the Skill Store), or `editable` (a relative or absolute `path` linked directly). Stored Rules travel inline as Markdown `content` with `kind = "store"`; Editable Rules use `kind = "editable"` and `path`. Every Skill and Rule entry requires an explicit `kind`, and unknown fields, absent kinds, and legacy nested `source` shapes are rejected. Local-store and Editable Skills are validated as Skill packages (required `SKILL.md` frontmatter and matching `name`), and omitted descriptions derive from `SKILL.md`. Exported Git entries record their resolved `commit` and available hashes in the single file — there is no separate lockfile.
+
+```toml
+name = "work"
+description = "Project Skills and Rules"
+
+[[skills]]
+name = "my-skill"
+kind = "local-store"
+origin = "skills/my-skill"
+
+[[skills]]
+name = "my-editable"
+kind = "editable"
+path = "skills/my-editable"
+
+[[skills]]
+name = "frontend-design"
+kind = "git"
+url = "https://github.com/anthropics/skills"
+subpath = "skills/frontend-design"
+commit = "c82f95bc9d46"
+
+[[rules]]
+slug = "style"
+kind = "store"
+content = "# Style\n\nFollow the project style guide.\n"
+```
+
+[Getting started](https://otavioabreu27.github.io/reality/getting-started/#manifest) covers the full workflow, including Editable sources and reconciliation.
 
 ## Global Scope
 
@@ -108,21 +154,21 @@ rlt off --global
 
 ## What `rlt` can do
 
-- **Reality lifecycle** — create Realities empty, by cloning another Reality with `--from`, or by importing a declarative `reality.toml` manifest with `--file`; list and remove Realities. Creating a Reality never shifts a Workspace or the Global Scope.
+- **Reality lifecycle** — create Realities empty, by cloning another Reality with `--from`, or by importing a portable **Reality Manifest** with `rlt create --from-file=<path>` or `rlt create .`; override the imported name with `--name`, reconcile an existing Reality with `--replace`, and opt into a Workspace Reality Shift with `--shift`; list and remove Realities. Creating a Reality never shifts the Workspace or Global Scope unless `--shift` is passed.
 - **Skills** — target the Workspace's **Current Reality** by default after a shift; install from local directories, Git/GitHub repositories, or multi-Skill repositories (`--all`); link an **Editable Skill** from its authoring directory with `--editable`; update Git-backed Skills, uninstall them, and list installed packages. Content commands accept optional `--reality <name>` as an explicit override or `--global` for the Global Scope.
-- **Rules** — add, list, and remove persistent Markdown **Rules** bound to a Reality; Rules project as `rlt-<slug>.md`.
+- **Rules** — add, list, and remove persistent Markdown **Rules** bound to a Reality; Rules project as `rlt-<slug>.md`. Stored Rules travel inline in a Reality Manifest, while Editable Rules travel as path dependencies.
 - **Workspace Binding and Projection** — shift a Workspace to a Reality, inspect or detach it, and target `.agents`-compatible agents, Claude Code, or the opt-in Codex local override. Projected files are symlinks ignored through `.git/info/exclude`, so repository-tracked files stay untouched.
-- **Portability** — export a Reality to a `reality.toml` manifest, clone a Reality into an independent copy, or import a manifest into a new Reality.
+- **Portability** — export a portable Reality Manifest with `rlt export <reality> --output reality.toml` (or pure TOML on stdout), clone a Reality into an independent copy with `--from`, import or reconcile a manifest with `rlt create .`/`--from-file`, and reproduce Git sources at their pinned `commit`.
 - **Adoption and Global Scope** — `rlt init` snapshots and adopts unmanaged global Skills and Rules into a managed Reality (`pre-reality-global` snapshot); `rlt adopt` sweeps newly added unmanaged global items; the explicit, reversible **Global Scope** starts unset and is managed with `rlt shift <reality> --global`, content commands with `--global`, `rlt status --global`, and `rlt off --global`, while `rlt global restore` restores the snapshot.
 - **Auditing and shell integration** — `rlt doctor --fix` audits Realities, Skill Store references, Workspace bindings, and Git exclusions; `rlt prompt` renders the Current Reality quickly with `{reality}` in its format string; `rlt completions bash|zsh|fish` generates completions with dynamic Reality names. `--json` and `--quiet` support scripting.
 
 ## Documentation
 
-- **[Getting started](https://otavioabreu27.github.io/reality/getting-started/)** — a step-by-step guide to managing a project's Skills with `rlt`.
+- **[Getting started](https://otavioabreu27.github.io/reality/getting-started/)** — a step-by-step guide to managing a project's Skills and Rules with `rlt`, including the Reality Manifest workflow.
 - **[CHANGELOG.md](CHANGELOG.md)** — release notes for v0.1.0.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — build, test, and contribution workflow.
-- **[GLOSSARY.md](GLOSSARY.md)** — the vocabulary used throughout Reality: **Reality**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
-- **[docs/adr/](docs/adr/)** — architecture decisions 0001–0005, including the two-scope Current Reality model, brand, closed-reality model, and distribution strategy.
+- **[GLOSSARY.md](GLOSSARY.md)** — the vocabulary used throughout Reality: **Reality**, **Reality Manifest**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
+- **[docs/adr/](docs/adr/)** — architecture decisions 0001–0006, including the portable Reality Manifest, the two-scope Current Reality model, brand, closed-reality model, and distribution strategy.
 - **[docs/deploy.md](docs/deploy.md)** — maintainer deploy runbook for the deferred public launch steps.
 
 ## License

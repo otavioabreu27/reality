@@ -1,0 +1,307 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+
+use crate::domain::validate_reality_name;
+use crate::manifest::paths::{
+    canonical_local_source, resolve_manifest_local_path, LocalSourceKind,
+};
+use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill};
+use crate::store::{validate_skill_dir, validate_skill_name};
+
+/// Portable manifest validated against schema, local paths, and Skill packages.
+pub(crate) struct ValidatedManifest {
+    pub name: String,
+    pub description: Option<String>,
+    pub skills: Vec<ValidatedSkill>,
+    pub rules: Vec<ValidatedRule>,
+}
+
+pub(crate) struct ValidatedSkill {
+    pub name: String,
+    pub description: Option<String>,
+    pub source: ValidatedSkillSource,
+}
+
+pub(crate) enum ValidatedSkillSource {
+    Git {
+        url: String,
+        subpath: Option<String>,
+        git_ref: Option<String>,
+        commit: Option<String>,
+    },
+    LocalStore {
+        source: PathBuf,
+    },
+    Editable {
+        source: PathBuf,
+    },
+}
+
+pub(crate) struct ValidatedRule {
+    pub slug: String,
+    pub description: Option<String>,
+    pub source: ValidatedRuleSource,
+}
+
+pub(crate) enum ValidatedRuleSource {
+    Store { content: String },
+    Editable { source: PathBuf },
+}
+
+pub(crate) fn validate_portable_manifest(
+    manifest: &PortableManifest,
+    manifest_dir: &Path,
+    manifest_path: &Path,
+) -> Result<ValidatedManifest> {
+    let display = manifest_path.display();
+    validate_reality_name(&manifest.name)
+        .with_context(|| format!("invalid manifest {display}: invalid Reality name"))?;
+
+    let mut seen_skills = BTreeSet::new();
+    let mut skills = Vec::with_capacity(manifest.skills.len());
+    for skill in &manifest.skills {
+        let name = skill.name();
+        if name.trim().is_empty() {
+            bail!("invalid manifest {display}: skill entry has an empty name");
+        }
+        validate_skill_name(name)
+            .with_context(|| format!("invalid manifest {display}: invalid skill entry '{name}'"))?;
+        if !seen_skills.insert(name) {
+            bail!("invalid manifest {display}: duplicate skill entry '{name}'");
+        }
+        skills.push(validate_skill(skill, manifest_dir, manifest_path)?);
+    }
+
+    let mut seen_rules = BTreeSet::new();
+    let mut rules = Vec::with_capacity(manifest.rules.len());
+    for rule in &manifest.rules {
+        let slug = rule.slug();
+        if slug.trim().is_empty() {
+            bail!("invalid manifest {display}: rule entry has an empty slug");
+        }
+        validate_rule_slug(slug)
+            .with_context(|| format!("invalid manifest {display}: invalid rule entry '{slug}'"))?;
+        if !seen_rules.insert(slug) {
+            bail!("invalid manifest {display}: duplicate rule entry '{slug}'");
+        }
+        rules.push(validate_rule(rule, manifest_dir, manifest_path)?);
+    }
+
+    Ok(ValidatedManifest {
+        name: manifest.name.clone(),
+        description: manifest.description.clone(),
+        skills,
+        rules,
+    })
+}
+
+fn validate_skill(
+    skill: &PortableSkill,
+    manifest_dir: &Path,
+    manifest_path: &Path,
+) -> Result<ValidatedSkill> {
+    let display = manifest_path.display();
+    let name = skill.name().to_string();
+    let description = skill.description().map(ToString::to_string);
+    let source = match skill {
+        PortableSkill::Git {
+            url,
+            subpath,
+            git_ref,
+            commit,
+            content_hash,
+            ..
+        } => {
+            if url.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: skill '{name}' has incomplete git source: url is required"
+                );
+            }
+            for (field, value) in [
+                ("subpath", subpath),
+                ("git_ref", git_ref),
+                ("commit", commit),
+                ("content_hash", content_hash),
+            ] {
+                if let Some(value) = value {
+                    if value.trim().is_empty() {
+                        bail!(
+                            "invalid manifest {display}: skill '{name}' has incomplete git source: {field} cannot be empty"
+                        );
+                    }
+                }
+            }
+            ValidatedSkillSource::Git {
+                url: url.clone(),
+                subpath: subpath.clone(),
+                git_ref: git_ref.clone(),
+                commit: commit.clone(),
+            }
+        }
+        PortableSkill::LocalStore {
+            origin,
+            content_hash,
+            ..
+        } => {
+            if origin.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: local-store skill '{name}' origin cannot be empty"
+                );
+            }
+            if let Some(content_hash) = content_hash {
+                if content_hash.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: local-store skill '{name}' content_hash cannot be empty"
+                    );
+                }
+            }
+            let (source, description) = validate_local_skill_package(
+                manifest_dir,
+                manifest_path,
+                &name,
+                description,
+                origin,
+                &format!("skill '{name}' local-store source"),
+            )?;
+            return Ok(ValidatedSkill {
+                name,
+                description,
+                source: ValidatedSkillSource::LocalStore { source },
+            });
+        }
+        PortableSkill::Editable { path, .. } => {
+            if path.trim().is_empty() {
+                bail!("invalid manifest {display}: editable skill '{name}' path cannot be empty");
+            }
+            let (source, description) = validate_local_skill_package(
+                manifest_dir,
+                manifest_path,
+                &name,
+                description,
+                path,
+                &format!("skill '{name}' editable source"),
+            )?;
+            return Ok(ValidatedSkill {
+                name,
+                description,
+                source: ValidatedSkillSource::Editable { source },
+            });
+        }
+    };
+    Ok(ValidatedSkill {
+        name,
+        description,
+        source,
+    })
+}
+
+fn validate_local_skill_package(
+    manifest_dir: &Path,
+    manifest_path: &Path,
+    name: &str,
+    manifest_description: Option<String>,
+    raw_path: &str,
+    source_label: &str,
+) -> Result<(PathBuf, Option<String>)> {
+    let source = resolve_manifest_local_path(manifest_dir, raw_path);
+    let label = format!(
+        "invalid manifest {}: {source_label} path",
+        manifest_path.display()
+    );
+    let canonical = canonical_local_source(&source, LocalSourceKind::Directory, &label)?;
+    let metadata = validate_skill_package(&canonical, name, manifest_path)?;
+    Ok((
+        canonical,
+        manifest_description.or(Some(metadata.description)),
+    ))
+}
+
+/// Validate the package and enforce that the manifest entry name matches `SKILL.md`.
+fn validate_skill_package(
+    skill_dir: &Path,
+    expected_name: &str,
+    manifest_path: &Path,
+) -> Result<crate::store::SkillMetadata> {
+    let display = manifest_path.display();
+    let metadata = validate_skill_dir(skill_dir).with_context(|| {
+        format!(
+            "invalid manifest {display}: skill '{expected_name}' has an invalid Skill package at {}",
+            skill_dir.display()
+        )
+    })?;
+    if metadata.name != expected_name {
+        bail!(
+            "invalid manifest {display}: skill '{expected_name}' does not match SKILL.md name '{}' at {}",
+            metadata.name,
+            skill_dir.display()
+        );
+    }
+    Ok(metadata)
+}
+
+fn validate_rule(
+    rule: &PortableRule,
+    manifest_dir: &Path,
+    manifest_path: &Path,
+) -> Result<ValidatedRule> {
+    let display = manifest_path.display();
+    let slug = rule.slug().to_string();
+    let description = rule.description().map(ToString::to_string);
+    let source = match rule {
+        PortableRule::Store {
+            content,
+            content_hash,
+            ..
+        } => {
+            if content.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: invalid stored rule '{slug}': content cannot be empty"
+                );
+            }
+            if let Some(content_hash) = content_hash {
+                if content_hash.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: stored rule '{slug}' content_hash cannot be empty"
+                    );
+                }
+            }
+            ValidatedRuleSource::Store {
+                content: content.clone(),
+            }
+        }
+        PortableRule::Editable { path, .. } => {
+            if path.trim().is_empty() {
+                bail!("invalid manifest {display}: editable rule '{slug}' path cannot be empty");
+            }
+            let source = resolve_manifest_local_path(manifest_dir, path);
+            let label = format!("invalid manifest {display}: rule '{slug}' editable source path");
+            let canonical = canonical_local_source(&source, LocalSourceKind::File, &label)?;
+            ValidatedRuleSource::Editable { source: canonical }
+        }
+    };
+    Ok(ValidatedRule {
+        slug,
+        description,
+        source,
+    })
+}
+
+fn validate_rule_slug(slug: &str) -> Result<()> {
+    if slug.is_empty() {
+        bail!("rule slug cannot be empty");
+    }
+    if slug.len() > 64 {
+        bail!("invalid rule slug '{slug}': must be 64 characters or fewer");
+    }
+    let mut chars = slug.chars();
+    let first = chars.next().unwrap();
+    if !first.is_ascii_alphanumeric() {
+        bail!("invalid rule slug '{slug}': must start with an ASCII letter or digit");
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        bail!("invalid rule slug '{slug}': only ASCII letters, digits, '-', and '_' are allowed");
+    }
+    Ok(())
+}

@@ -1,6 +1,6 @@
 # Keep Realities strictly closed without runtime inheritance
 
-Each Reality contains the complete, explicit set of skills and rules active when that Reality is selected, with no runtime `extends` chain or multi-Reality layer stacking. Reuse across Realities happens at creation or import time by cloning an existing Reality (`--from`) or installing from an exported manifest file (`--file`).
+Each Reality contains the complete, explicit set of skills and rules active when that Reality is selected, with no runtime `extends` chain or multi-Reality layer stacking. Reuse across Realities happens at creation or import time by cloning an existing Reality (`--from`) or importing a portable **Reality Manifest** with `rlt create --from-file=<path>` or `rlt create .` (see [ADR-0006](0006-portable-reality-manifest.md)). Manifest import and desired-state reconciliation (`--replace`) still produce a closed Reality whose contents are explicit in the manifest, never runtime inheritance.
 
 ## Considered Options
 

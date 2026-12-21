@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{is_symlink, write_rule, write_skill, TestEnv};
+use common::{commit_all, init_git_repo, is_symlink, parse_json, write_rule, write_skill, TestEnv};
 use serde_json::Value;
 
 fn manifest_snapshot(env: &TestEnv, realities: &[&str]) -> Vec<(String, String)> {
@@ -1138,19 +1138,6 @@ fn workspace_and_global_content_commands_stay_independent() {
     );
 }
 
-fn init_git_repo(env: &TestEnv, dir: &Path) {
-    fs::create_dir_all(dir).expect("create git fixture dir");
-    env.git(dir, &["init", "-b", "main"]);
-    env.git(dir, &["config", "user.email", "test@example.com"]);
-    env.git(dir, &["config", "user.name", "Test User"]);
-}
-
-fn commit_all(env: &TestEnv, dir: &Path, msg: &str) -> String {
-    env.git(dir, &["add", "."]);
-    env.git(dir, &["commit", "-m", msg]);
-    env.git(dir, &["rev-parse", "HEAD"]).trim().to_string()
-}
-
 #[test]
 fn git_install_and_update_with_global_refresh_global_and_bound_workspace_projections() {
     let env = TestEnv::new();
@@ -1498,8 +1485,4 @@ fn init_and_adopt_into_keep_workspace_and_global_scopes_unset() {
     assert_eq!(global_status["active"], false);
     assert!(!ws.join(".agents").exists());
     assert!(!env.home.join(".agents/skills/later-skill").exists());
-}
-
-fn parse_json(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).expect("valid json output")
 }

@@ -23,6 +23,7 @@ use crate::global::{
     adopt_global, clear_global_scope_binding, global_off, global_restore, global_shift,
     init_global, reconcile_global_projection, GlobalRefreshReport,
 };
+use crate::manifest::{create_from_manifest, discover_manifest_path, export_reality};
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
@@ -52,19 +53,31 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Create a new closed Reality (empty, cloned via --from, or imported via --file).
+    /// Create a new closed Reality (empty, cloned via --from, or imported from a Reality Manifest).
     Create {
-        /// Reality name (ASCII alphanumeric, `-`, `_`).
-        name: String,
+        /// Reality name, or `.` to discover the nearest reality.toml up to the Git root
+        /// (required unless --from-file supplies one; ASCII alphanumeric, `-`, `_`).
+        name: Option<String>,
         /// Optional description stored in the Reality manifest.
         #[arg(short, long)]
         description: Option<String>,
         /// Clone skills and rules from an existing Reality into a new independent copy.
-        #[arg(long, conflicts_with = "file")]
+        #[arg(long, conflicts_with = "from_file")]
         from: Option<String>,
-        /// Import skills and rules from a declarative TOML manifest file.
-        #[arg(long, conflicts_with = "from")]
-        file: Option<PathBuf>,
+        /// Import skills and rules from a portable Reality Manifest file.
+        #[arg(long = "from-file", alias = "file", conflicts_with = "from")]
+        from_file: Option<PathBuf>,
+        /// Override the Reality name when importing a Reality Manifest (`--from-file` or `.`).
+        #[arg(long = "name", value_name = "REALITY")]
+        name_override: Option<String>,
+        /// Perform a Workspace Reality Shift to the created Reality after success
+        /// (never affects the Global Scope).
+        #[arg(long)]
+        shift: bool,
+        /// Reconcile an existing Reality to the Reality Manifest as exact desired state
+        /// (creates it when missing; requires --from-file or positional `.`).
+        #[arg(long)]
+        replace: bool,
     },
 
     /// List all managed Realities with package and bound workspace counts.
@@ -373,14 +386,22 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             name,
             description,
             from,
-            file,
+            from_file,
+            name_override,
+            shift,
+            replace,
         } => cmd_create(
             paths,
             ui,
-            &name,
-            description,
-            from.as_deref(),
-            file.as_deref(),
+            CreateOptions {
+                name: name.as_deref(),
+                description,
+                from: from.as_deref(),
+                from_file: from_file.as_deref(),
+                name_override: name_override.as_deref(),
+                shift,
+                replace,
+            },
         ),
         Commands::List => cmd_list(paths, ui),
         Commands::Remove { name, force } => cmd_remove(paths, ui, &name, force),
@@ -483,40 +504,215 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
     }
 }
 
-fn cmd_create<U: Ui>(
-    paths: &XdgPaths,
-    ui: &U,
-    name: &str,
+struct CreateOptions<'a> {
+    name: Option<&'a str>,
     description: Option<String>,
-    from: Option<&str>,
-    file: Option<&Path>,
-) -> Result<()> {
-    let started = Instant::now();
-    let label = match (from, file) {
-        (Some(src), _) => format!("Cloning reality '{src}' into '{name}'"),
-        (_, Some(path)) => format!("Importing reality '{name}' from {}", path.display()),
-        (None, None) => format!("Creating reality '{name}'"),
+    from: Option<&'a str>,
+    from_file: Option<&'a Path>,
+    name_override: Option<&'a str>,
+    shift: bool,
+    replace: bool,
+}
+
+/// Positional `create` name input; `.` is a discovery marker rather than a Reality name.
+enum PositionalName<'a> {
+    Absent,
+    Discover,
+    Named(&'a str),
+}
+
+impl<'a> PositionalName<'a> {
+    fn parse(name: Option<&'a str>) -> Self {
+        match name {
+            None => Self::Absent,
+            Some(".") => Self::Discover,
+            Some(name) => Self::Named(name),
+        }
+    }
+
+    fn is_discover(&self) -> bool {
+        matches!(self, Self::Discover)
+    }
+
+    fn name(&self) -> Option<&'a str> {
+        match self {
+            Self::Named(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+enum CreatePlan {
+    Empty {
+        name: String,
+    },
+    Clone {
+        name: String,
+        source: String,
+    },
+    Manifest {
+        path: PathBuf,
+        target_name: Option<String>,
+    },
+}
+
+struct CreateOutcome {
+    manifest: RealityManifest,
+    message: String,
+}
+
+impl CreatePlan {
+    fn label(&self) -> String {
+        match self {
+            Self::Empty { name } => format!("Creating reality '{name}'"),
+            Self::Clone { name, source } => format!("Cloning reality '{source}' into '{name}'"),
+            Self::Manifest { path, .. } => format!("Importing reality from {}", path.display()),
+        }
+    }
+
+    fn execute<U: Ui>(
+        &self,
+        paths: &XdgPaths,
+        description: Option<String>,
+        replace: bool,
+        ui: &U,
+    ) -> Result<CreateOutcome> {
+        match self {
+            Self::Empty { name } => {
+                let manifest = RealityManifest::create_empty(paths, name, description)?;
+                Ok(CreateOutcome {
+                    message: format!("Created reality '{}'", manifest.name),
+                    manifest,
+                })
+            }
+            Self::Clone { name, source } => {
+                let manifest = RealityManifest::clone_from(paths, name, source, description)?;
+                Ok(CreateOutcome {
+                    message: format!("Cloned reality '{source}' into '{}'", manifest.name),
+                    manifest,
+                })
+            }
+            Self::Manifest { path, target_name } => {
+                let manifest = create_from_manifest(
+                    paths,
+                    target_name.as_deref(),
+                    path,
+                    description,
+                    replace,
+                    ui,
+                )?;
+                Ok(CreateOutcome {
+                    message: format!(
+                        "Imported reality '{}' from {}",
+                        manifest.name,
+                        path.display()
+                    ),
+                    manifest,
+                })
+            }
+        }
+    }
+}
+
+fn plan_create(options: &CreateOptions<'_>) -> Result<CreatePlan> {
+    let positional = PositionalName::parse(options.name);
+    if positional.is_discover() && options.from_file.is_some() {
+        anyhow::bail!(
+            "positional '.' cannot be combined with --from-file/--file; pass the manifest path explicitly"
+        );
+    }
+    if positional.is_discover() && options.from.is_some() {
+        anyhow::bail!(
+            "positional '.' selects Reality Manifest discovery and cannot be combined with --from"
+        );
+    }
+    if options.replace && options.from.is_some() {
+        anyhow::bail!(
+            "--replace cannot be used with --from cloning; it requires a Reality Manifest source (--from-file or positional '.')"
+        );
+    }
+    if options.replace && options.from_file.is_none() && !positional.is_discover() {
+        anyhow::bail!(
+            "--replace can only be used with a Reality Manifest source (--from-file or positional '.')"
+        );
+    }
+    if options.name_override.is_some() && !positional.is_discover() && options.from_file.is_none() {
+        anyhow::bail!(
+            "--name can only be used with a Reality Manifest source (--from-file or positional '.')"
+        );
+    }
+
+    let manifest_path = if let Some(path) = options.from_file {
+        Some(path.to_path_buf())
+    } else if positional.is_discover() {
+        let cwd = env::current_dir().context("failed to determine current directory")?;
+        Some(discover_manifest_path(&cwd)?)
+    } else {
+        None
     };
-    let manifest = ui.with_spinner(&label, || match (from, file) {
-        (Some(src), _) => RealityManifest::clone_from(paths, name, src, description),
-        (_, Some(path)) => RealityManifest::create_from_file(paths, name, path, description),
-        (None, None) => RealityManifest::create_empty(paths, name, description),
+
+    if let Some(source) = options.from {
+        let name = positional
+            .name()
+            .ok_or_else(|| anyhow::anyhow!("a Reality name is required when using --from"))?;
+        return Ok(CreatePlan::Clone {
+            name: name.to_string(),
+            source: source.to_string(),
+        });
+    }
+    if let Some(path) = manifest_path {
+        let target_name = options
+            .name_override
+            .or_else(|| positional.name())
+            .map(ToString::to_string);
+        return Ok(CreatePlan::Manifest { path, target_name });
+    }
+    let name = positional
+        .name()
+        .ok_or_else(|| anyhow::anyhow!("a Reality name is required unless --from-file is used"))?;
+    Ok(CreatePlan::Empty {
+        name: name.to_string(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct CreateJson<'a> {
+    #[serde(flatten)]
+    manifest: &'a RealityManifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shift: Option<StatusJson>,
+}
+
+fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Result<()> {
+    let started = Instant::now();
+    let shift = options.shift;
+    let replace = options.replace;
+    let plan = plan_create(&options)?;
+    let outcome = ui.with_spinner(&plan.label(), || {
+        plan.execute(paths, options.description, replace, ui)
     })?;
 
-    if ui.is_json() {
-        let json = serde_json::to_string_pretty(&manifest)?;
-        ui.emit_json(&json);
+    let shift_outcome = if shift {
+        let outcome = perform_workspace_shift(paths, ui, &outcome.manifest.name, Vec::new())?;
+        warn_shift_collisions(ui, &outcome);
+        Some(outcome)
     } else {
-        let msg = match (from, file) {
-            (Some(src), _) => format!("Cloned reality '{src}' into '{}'", manifest.name),
-            (_, Some(path)) => format!(
-                "Imported reality '{}' from {}",
-                manifest.name,
-                path.display()
-            ),
-            (None, None) => format!("Created reality '{}'", manifest.name),
+        None
+    };
+
+    if ui.is_json() {
+        let payload = CreateJson {
+            manifest: &outcome.manifest,
+            shift: shift_outcome
+                .as_ref()
+                .map(WorkspaceShiftOutcome::status_json),
         };
-        ui.success(&msg, Some(started.elapsed()));
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        ui.success(&outcome.message, Some(started.elapsed()));
+    }
+    if let Some(outcome) = &shift_outcome {
+        emit_shift_success(ui, outcome, started);
     }
     Ok(())
 }
@@ -671,13 +867,40 @@ fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Resul
     Ok(())
 }
 
-fn cmd_shift<U: Ui>(
+struct WorkspaceShiftOutcome {
+    workspace: PathBuf,
+    reality: String,
+    targets: Vec<AgentTarget>,
+    report: ReconcileReport,
+}
+
+impl WorkspaceShiftOutcome {
+    fn status_json(&self) -> StatusJson {
+        let collision_labels: Vec<String> = self
+            .report
+            .collisions
+            .iter()
+            .map(|c| format!("{}: {}", c.rel_path, c.reason))
+            .collect();
+        StatusJson {
+            workspace: self.workspace.display().to_string(),
+            bound: true,
+            reality: Some(self.reality.clone()),
+            projection: ProjectionJson::from_slices(
+                &self.targets,
+                &self.report.projected_paths,
+                &collision_labels,
+            ),
+        }
+    }
+}
+
+fn perform_workspace_shift<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     name: &str,
     target_overrides: Vec<AgentTarget>,
-) -> Result<()> {
-    let started = Instant::now();
+) -> Result<WorkspaceShiftOutcome> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
     let reality = RealityManifest::load(paths, name)?;
@@ -698,13 +921,6 @@ fn cmd_shift<U: Ui>(
         || reconcile_workspace(paths, &reality, &workspace, &targets, previous.as_ref()),
     )?;
 
-    for collision in &report.collisions {
-        ui.warn(&format!(
-            "skipped '{}' ({})",
-            collision.rel_path, collision.reason
-        ));
-    }
-
     let collision_labels: Vec<String> = report
         .collisions
         .iter()
@@ -714,33 +930,62 @@ fn cmd_shift<U: Ui>(
         reality: reality.name.clone(),
         targets: targets.clone(),
         projected_paths: report.projected_paths.clone(),
-        collisions: collision_labels.clone(),
+        collisions: collision_labels,
     };
     state.workspaces.insert(workspace.clone(), binding);
     state.save(paths)?;
 
+    Ok(WorkspaceShiftOutcome {
+        workspace,
+        reality: reality.name,
+        targets,
+        report,
+    })
+}
+
+fn warn_shift_collisions<U: Ui>(ui: &U, outcome: &WorkspaceShiftOutcome) {
+    for collision in &outcome.report.collisions {
+        ui.warn(&format!(
+            "skipped '{}' ({})",
+            collision.rel_path, collision.reason
+        ));
+    }
+}
+
+fn emit_shift_success<U: Ui>(ui: &U, outcome: &WorkspaceShiftOutcome, started: Instant) {
     if ui.is_json() {
-        let status = StatusJson {
-            workspace: workspace.display().to_string(),
-            bound: true,
-            reality: Some(reality.name),
-            projection: ProjectionJson::from_slices(
-                &targets,
-                &report.projected_paths,
-                &collision_labels,
-            ),
-        };
+        return;
+    }
+    let targets_str = outcome
+        .targets
+        .iter()
+        .map(AgentTarget::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    ui.success(
+        &format!(
+            "Shifted to '{}' (targets: {})",
+            outcome.reality, targets_str
+        ),
+        Some(started.elapsed()),
+    );
+}
+
+fn cmd_shift<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    name: &str,
+    target_overrides: Vec<AgentTarget>,
+) -> Result<()> {
+    let started = Instant::now();
+    let outcome = perform_workspace_shift(paths, ui, name, target_overrides)?;
+    warn_shift_collisions(ui, &outcome);
+
+    if ui.is_json() {
+        let status = outcome.status_json();
         ui.emit_json(&serde_json::to_string_pretty(&status)?);
     } else {
-        let targets_str = targets
-            .iter()
-            .map(AgentTarget::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        ui.success(
-            &format!("Shifted to '{}' (targets: {})", reality.name, targets_str),
-            Some(started.elapsed()),
-        );
+        emit_shift_success(ui, &outcome, started);
     }
     Ok(())
 }
@@ -973,7 +1218,23 @@ fn cmd_doctor<U: Ui>(paths: &XdgPaths, ui: &U, fix: bool) -> Result<()> {
 fn cmd_export<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, output: Option<&Path>) -> Result<()> {
     let started = Instant::now();
     let manifest = RealityManifest::load(paths, name)?;
-    let toml_str = manifest.to_toml_string()?;
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let base_dir = match output {
+        Some(path) => {
+            let absolute = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            };
+            absolute
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| cwd.clone())
+        }
+        None => cwd,
+    };
+    let portable = export_reality(paths, &manifest, &base_dir)?;
+    let toml_str = portable.to_toml_string()?;
 
     match output {
         Some(path) => {
@@ -1277,7 +1538,9 @@ fn cmd_install_git<U: Ui>(
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
 
     ui.step(&format!("Resolving Git source {}", spec.url));
-    let (snapshot, reused_cache) = resolve_git_skills(paths, &spec, ui)?;
+    let resolved = resolve_git_skills(paths, &spec, ui)?;
+    let snapshot = resolved.snapshot;
+    let reused_cache = resolved.reused_cache;
     if reused_cache {
         ui.step(&format!(
             "Reused cached revision {} from Skill Store",

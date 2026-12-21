@@ -8,6 +8,10 @@ Manages isolated, switchable collections of user-installed agent capabilities an
 A named, self-contained collection of **Skills** and optional **Rules** that is isolated from all other **Realities** (analogous to a Python virtualenv).
 _Avoid_: Environment, context window, janela de contexto, profile, layer, mixin
 
+**Reality Manifest**:
+A portable, declarative file describing a **Reality**'s **Skills**, **Rules**, and their sources, used to create or reconcile that **Reality** in another **Workspace** or machine.
+_Avoid_: Environment file, profile file, lockfile
+
 **Current Reality**:
 The single **Reality** targeted by default for Skill and Rule operations in a **Workspace** or the **Global Scope**, unset until a **Reality Shift** binds that scope.
 _Avoid_: Default environment, active profile, selected context
