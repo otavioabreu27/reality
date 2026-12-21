@@ -5,8 +5,6 @@ use std::path::Path;
 use std::time::Instant;
 
 use common::TestEnv;
-use reality::config::XdgPaths;
-use reality::domain::{AgentTarget, BindingsState, GlobalBinding};
 
 #[test]
 fn prompt_prints_reality_for_bound_workspace_and_nested_subdirs() {
@@ -105,18 +103,11 @@ fn prompt_indicates_global_scope_when_unbound_and_global_active() {
         .assert()
         .success();
 
-    let paths = XdgPaths::from_roots(
-        env.home.clone(),
-        env.config_home.clone(),
-        env.data_home.clone(),
-    );
-    let mut state = BindingsState::load(&paths).unwrap();
-    state.global = Some(GlobalBinding {
-        reality: "base".to_string(),
-        targets: vec![AgentTarget::Agents],
-        projected_paths: Vec::new(),
-    });
-    state.save(&paths).unwrap();
+    // Activate the Global Scope through the public CLI lifecycle.
+    env.rlt()
+        .args(["shift", "base", "--global"])
+        .assert()
+        .success();
 
     // Unbound dir shows global scope by default.
     let global_out = env
@@ -280,7 +271,7 @@ fn bash_completion_candidates(
 }
 
 #[test]
-fn completion_hooks_offer_reality_names_for_shift_remove_export_and_global_use_only() {
+fn completion_hooks_offer_reality_names_and_omit_removed_global_commands() {
     let env = TestEnv::new();
     env.rlt().args(["create", "alpha"]).assert().success();
     env.rlt().args(["create", "beta"]).assert().success();
@@ -301,8 +292,8 @@ fn completion_hooks_offer_reality_names_for_shift_remove_export_and_global_use_o
         vec!["rlt", "shift", ""],
         vec!["rlt", "remove", ""],
         vec!["rlt", "export", ""],
-        vec!["rlt", "global", "use", ""],
         vec!["rlt", "packages", "--reality", ""],
+        vec!["rlt", "rule", "list", "--reality", ""],
     ] {
         let cword = words.len() - 1;
         assert_eq!(
@@ -313,11 +304,23 @@ fn completion_hooks_offer_reality_names_for_shift_remove_export_and_global_use_o
         );
     }
 
-    // `rlt use` was removed, so top-level `use` is not a Reality-name context.
+    // Removed commands are not Reality-name contexts.
+    let removed_global_use =
+        bash_completion_candidates(&env, &bash_path, &["rlt", "global", "use", ""], 3);
+    assert!(
+        removed_global_use
+            .iter()
+            .all(|name| !expected.contains(name)),
+        "bash must not complete Reality names for removed `global use`: {removed_global_use:?}"
+    );
     let top_level_use = bash_completion_candidates(&env, &bash_path, &["rlt", "use", ""], 2);
     assert!(
         top_level_use.is_empty(),
         "bash must not complete Reality names for removed top-level `use`: {top_level_use:?}"
+    );
+    assert!(
+        !bash_script.contains("global use"),
+        "bash completions must not reference removed `global use`"
     );
 
     let zsh_out = env
@@ -337,12 +340,16 @@ fn completion_hooks_offer_reality_names_for_shift_remove_export_and_global_use_o
         "zsh should complete Reality names for shift, remove, and export"
     );
     assert!(
-        zsh_hook.contains("\"${words[2]}\" == \"global\" && \"${words[3]}\" == \"use\""),
-        "zsh should complete Reality names for global use: {zsh_hook}"
+        zsh_hook.contains("== \"--reality\""),
+        "zsh should complete Reality names for --reality: {zsh_hook}"
     );
     assert!(
-        !zsh_hook.contains("== (use|") && !zsh_hook.contains("|use)"),
-        "zsh must not treat top-level use as a Reality-name context: {zsh_hook}"
+        !zsh_hook.contains("global") && !zsh_hook.contains("use"),
+        "zsh hook must not reference removed global use: {zsh_hook}"
+    );
+    assert!(
+        !zsh_script.contains("global use"),
+        "zsh completions must not reference removed `global use`"
     );
 
     let fish_out = env
@@ -362,19 +369,17 @@ fn completion_hooks_offer_reality_names_for_shift_remove_export_and_global_use_o
         "fish should complete Reality names for shift, remove, and export"
     );
     assert!(
-        fish_hook
-            .contains("__fish_seen_subcommand_from global; and __fish_seen_subcommand_from use"),
-        "fish should complete Reality names for global use: {fish_hook}"
+        fish_hook.contains("-l reality"),
+        "fish should complete Reality names for --reality: {fish_hook}"
     );
-    for line in fish_hook
-        .lines()
-        .filter(|line| line.contains("__fish_seen_subcommand_from use"))
-    {
-        assert!(
-            line.contains("__fish_seen_subcommand_from global"),
-            "fish must only complete Reality names for global use, not top-level use: {line}"
-        );
-    }
+    assert!(
+        !fish_hook.contains("global") && !fish_hook.contains(" use"),
+        "fish hook must not reference removed global use: {fish_hook}"
+    );
+    assert!(
+        !fish_script.contains("global use"),
+        "fish completions must not reference removed `global use`"
+    );
 }
 
 #[test]
@@ -420,10 +425,10 @@ fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
                 "{shell} completion script missing subcommand '{subcommand}'"
             );
         }
-        let (format_flag, bare_flag) = if shell == "fish" {
-            ("-l format", "-l bare")
+        let (format_flag, bare_flag, global_flag) = if shell == "fish" {
+            ("-l format", "-l bare", "-l global")
         } else {
-            ("--format", "--bare")
+            ("--format", "--bare", "--global")
         };
         assert!(
             script.contains(format_flag),
@@ -432,6 +437,18 @@ fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
         assert!(
             script.contains(bare_flag),
             "{shell} completion script missing bare flag ({bare_flag})"
+        );
+        assert!(
+            script.contains(global_flag),
+            "{shell} completion script missing global scope flag ({global_flag})"
+        );
+        assert!(
+            !script.contains("global use"),
+            "{shell} completion script must not reference removed `global use`"
+        );
+        assert!(
+            script.contains("restore"),
+            "{shell} completion script missing preserved `global restore` command"
         );
         assert!(
             script.contains(expected_hook),

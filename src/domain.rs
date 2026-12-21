@@ -554,13 +554,15 @@ pub struct WorkspaceBinding {
     pub collisions: Vec<String>,
 }
 
-/// Optional explicit machine-global scope binding (`rlt global use <reality>`).
+/// Optional explicit machine-global scope binding (`rlt shift <reality> --global`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalBinding {
     pub reality: String,
     pub targets: Vec<AgentTarget>,
     #[serde(default)]
     pub projected_paths: Vec<String>,
+    #[serde(default)]
+    pub collisions: Vec<String>,
 }
 
 impl BindingsState {
@@ -640,7 +642,7 @@ pub fn resolve_target_reality(
     }
 
     bail!(
-        "no active reality in current workspace '{}'; pass --reality <reality> or shift to one with `rlt shift <reality>`",
+        "no active reality in current Workspace '{}'; run `rlt shift <reality>` to set the Current Reality or pass --reality <reality>",
         canonical.display()
     )
 }
