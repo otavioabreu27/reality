@@ -174,6 +174,16 @@ pub const GLOBAL_SCOPE_SHIFT_COMMAND: &str = "rlt shift <reality> --global";
 pub const GLOBAL_SCOPE_STATUS_COMMAND: &str = "rlt status --global";
 pub const GLOBAL_SCOPE_OFF_COMMAND: &str = "rlt off --global";
 pub const GLOBAL_SCOPE_RESTORE_COMMAND: &str = "rlt global restore";
+pub const MANIFEST_EXPORT_COMMAND: &str = "rlt export <reality> --output reality.toml";
+pub const MANIFEST_EXPORT_WORK_COMMAND: &str = "rlt export work --output reality.toml";
+pub const MANIFEST_CREATE_DISCOVERY_COMMAND: &str = "rlt create .";
+pub const MANIFEST_CREATE_FROM_FILE_COMMAND: &str = "rlt create --from-file=<path>";
+pub const MANIFEST_CREATE_FROM_FILE_COMMAND_HTML: &str = "rlt create --from-file=&lt;path&gt;";
+pub const MANIFEST_REPLACE_COMMAND: &str = "rlt create . --replace";
+pub const MANIFEST_SHIFT_COMMAND: &str = "rlt create . --shift";
+pub const MANIFEST_REPLACE_SHIFT_COMMAND: &str = "rlt create . --replace --shift";
+pub const MANIFEST_ALIAS_FLAG: &str = "--file";
+pub const LEGACY_MANIFEST_IMPORT_PHRASES: [&str; 2] = ["rlt create --file", "--file reality.toml"];
 pub const REMOVED_GLOBAL_COMMANDS: [&str; 2] = ["rlt global use", "rlt global off"];
 pub const TARGETS: [&str; 4] = [
     "x86_64-unknown-linux-musl",
