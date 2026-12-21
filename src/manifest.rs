@@ -16,6 +16,8 @@ use crate::domain::{
 use crate::git_source::{
     normalize_git_url, short_sha, CommitSnapshot, DiscoveredSkill, GitResolver,
 };
+use crate::global::reconcile_global_projection;
+use crate::projection::reconcile_all_bound_workspaces;
 use crate::rules::resolve_rule_path;
 use crate::store::{store_skill_dir, validate_skill_name};
 use crate::ui::Ui;
@@ -377,6 +379,7 @@ pub fn create_from_manifest<U: Ui>(
     target_name: Option<&str>,
     manifest_path: &Path,
     description_override: Option<String>,
+    replace: bool,
     ui: &U,
 ) -> Result<RealityManifest> {
     let raw = fs::read_to_string(manifest_path)
@@ -399,18 +402,40 @@ pub fn create_from_manifest<U: Ui>(
 
     let resolved_name = target_name.unwrap_or(&portable.name);
     validate_reality_name(resolved_name)?;
-    if paths.reality_manifest_file(resolved_name).exists() {
-        return Err(DomainError::RealityAlreadyExists(resolved_name.to_string()).into());
-    }
+    let existing = if paths.reality_manifest_file(resolved_name).exists() {
+        if !replace {
+            return Err(DomainError::RealityAlreadyExists(resolved_name.to_string()).into());
+        }
+        Some(RealityManifest::load(paths, resolved_name)?)
+    } else {
+        None
+    };
 
     paths.ensure_dirs()?;
     let prepared = prepare_reality(paths, &portable, manifest_dir, resolved_name, ui)?;
-    commit_prepared_reality(
-        paths,
-        resolved_name,
-        description_override.or(portable.description),
-        prepared,
-    )
+    match existing {
+        None => commit_prepared_reality(
+            paths,
+            resolved_name,
+            description_override.or(portable.description),
+            prepared,
+        ),
+        Some(existing) => {
+            let description = description_override
+                .or(portable.description)
+                .or(existing.description);
+            let manifest = replace_prepared_reality(
+                paths,
+                resolved_name,
+                existing.created_at,
+                description,
+                prepared,
+            )?;
+            reconcile_all_bound_workspaces(paths, resolved_name)?;
+            reconcile_global_projection(paths, resolved_name)?;
+            Ok(manifest)
+        }
+    }
 }
 
 fn validate_portable_manifest(
@@ -741,9 +766,18 @@ fn prepare_reality<U: Ui>(
     let base_url = config.effective_git_base_url();
     let mut resolver = GitResolver::new();
 
-    let mut skills = Vec::with_capacity(manifest.skills.len());
+    enum PendingSkill {
+        Ready(SkillEntry),
+        LocalStore {
+            name: String,
+            description: Option<String>,
+            source: PathBuf,
+        },
+    }
+
+    let mut pending_skills = Vec::with_capacity(manifest.skills.len());
     for skill in &manifest.skills {
-        let entry = match skill.kind {
+        match skill.kind {
             PortableSkillKind::Git => {
                 let raw_url = skill.url.as_deref().unwrap_or("");
                 let url = normalize_git_url(raw_url, &base_url)?;
@@ -760,7 +794,7 @@ fn prepare_reality<U: Ui>(
                     skill.subpath.as_deref(),
                     &url,
                 )?;
-                SkillEntry {
+                pending_skills.push(PendingSkill::Ready(SkillEntry {
                     name: skill.name.clone(),
                     description: skill
                         .description
@@ -774,7 +808,7 @@ fn prepare_reality<U: Ui>(
                         content_hash: Some(discovered.content_hash.clone()),
                     },
                     resolved_path: Some(discovered.store_path.clone()),
-                }
+                }));
             }
             PortableSkillKind::LocalStore => {
                 let raw = skill.origin.as_deref().unwrap_or("");
@@ -787,16 +821,11 @@ fn prepare_reality<U: Ui>(
                             resolve_manifest_local_path(manifest_dir, raw).display()
                         )
                     })?;
-                let stored = store_skill_dir(paths, &skill.name, &source)?;
-                SkillEntry {
+                pending_skills.push(PendingSkill::LocalStore {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
-                    source: SkillSource::LocalStore {
-                        origin: source,
-                        content_hash: Some(stored.content_hash),
-                    },
-                    resolved_path: Some(stored.store_path),
-                }
+                    source,
+                });
             }
             PortableSkillKind::Editable => {
                 let raw = skill.path.as_deref().unwrap_or("");
@@ -809,20 +838,17 @@ fn prepare_reality<U: Ui>(
                             resolve_manifest_local_path(manifest_dir, raw).display()
                         )
                     })?;
-                SkillEntry {
+                pending_skills.push(PendingSkill::Ready(SkillEntry {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
                     source: SkillSource::Editable {
                         path: source.clone(),
                     },
                     resolved_path: Some(source),
-                }
+                }));
             }
-        };
-        skills.push(entry);
+        }
     }
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
-
     let mut rules = Vec::with_capacity(manifest.rules.len());
     let mut stored_rule_contents = Vec::new();
     for rule in &manifest.rules {
@@ -842,6 +868,33 @@ fn prepare_reality<U: Ui>(
         rules.push(entry);
     }
     rules.sort_by(|a, b| a.slug.cmp(&b.slug));
+
+    // Materialize local-store skills only after every source has been resolved and all
+    // local paths and rule entries have been validated, so preparation failures do not
+    // leave partial artifacts or mutate existing Reality state.
+    let mut skills = Vec::with_capacity(pending_skills.len());
+    for pending in pending_skills {
+        match pending {
+            PendingSkill::Ready(entry) => skills.push(entry),
+            PendingSkill::LocalStore {
+                name,
+                description,
+                source,
+            } => {
+                let stored = store_skill_dir(paths, &name, &source)?;
+                skills.push(SkillEntry {
+                    name,
+                    description,
+                    source: SkillSource::LocalStore {
+                        origin: source,
+                        content_hash: Some(stored.content_hash),
+                    },
+                    resolved_path: Some(stored.store_path),
+                });
+            }
+        }
+    }
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(PreparedReality {
         skills,
@@ -955,6 +1008,55 @@ fn normalize_subpath(raw: &str) -> String {
     }
 }
 
+struct CleanupGuard {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn temporary_reality_dir(paths: &XdgPaths, target_name: &str) -> Result<(PathBuf, CleanupGuard)> {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or(0);
+    let temp_dir = paths
+        .realities_dir()
+        .join(format!(".tmp-{target_name}-{pid}-{nanos}"));
+    let guard = CleanupGuard {
+        path: temp_dir.clone(),
+        committed: false,
+    };
+    fs::create_dir_all(&temp_dir).with_context(|| {
+        format!(
+            "failed to create temporary reality directory {}",
+            temp_dir.display()
+        )
+    })?;
+    Ok((temp_dir, guard))
+}
+
+fn write_reality_tree(
+    temp_dir: &Path,
+    manifest: &RealityManifest,
+    stored_rule_contents: &[(String, Vec<u8>)],
+) -> Result<()> {
+    let manifest_toml = manifest.to_toml_string()?;
+    for (slug, content) in stored_rule_contents {
+        let rule_path = temp_dir.join("rules").join(format!("{slug}.md"));
+        write_atomic(&rule_path, content)?;
+    }
+    write_atomic(&temp_dir.join("reality.toml"), manifest_toml.as_bytes())?;
+    Ok(())
+}
+
 fn commit_prepared_reality(
     paths: &XdgPaths,
     target_name: &str,
@@ -973,44 +1075,8 @@ fn commit_prepared_reality(
         skills,
         rules,
     };
-    let manifest_toml = manifest.to_toml_string()?;
-
-    struct CleanupGuard {
-        path: PathBuf,
-        committed: bool,
-    }
-    impl Drop for CleanupGuard {
-        fn drop(&mut self) {
-            if !self.committed {
-                let _ = fs::remove_dir_all(&self.path);
-            }
-        }
-    }
-
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.subsec_nanos())
-        .unwrap_or(0);
-    let temp_dir = paths
-        .realities_dir()
-        .join(format!(".tmp-{target_name}-{pid}-{nanos}"));
-    let mut guard = CleanupGuard {
-        path: temp_dir.clone(),
-        committed: false,
-    };
-    fs::create_dir_all(&temp_dir).with_context(|| {
-        format!(
-            "failed to create temporary reality directory {}",
-            temp_dir.display()
-        )
-    })?;
-
-    for (slug, content) in &stored_rule_contents {
-        let rule_path = temp_dir.join("rules").join(format!("{slug}.md"));
-        write_atomic(&rule_path, content)?;
-    }
-    write_atomic(&temp_dir.join("reality.toml"), manifest_toml.as_bytes())?;
+    let (temp_dir, mut guard) = temporary_reality_dir(paths, target_name)?;
+    write_reality_tree(&temp_dir, &manifest, &stored_rule_contents)?;
 
     let final_dir = paths.reality_dir(target_name);
     fs::rename(&temp_dir, &final_dir).with_context(|| {
@@ -1021,6 +1087,58 @@ fn commit_prepared_reality(
         )
     })?;
     guard.committed = true;
+    Ok(manifest)
+}
+
+fn replace_prepared_reality(
+    paths: &XdgPaths,
+    target_name: &str,
+    created_at: String,
+    description: Option<String>,
+    prepared: PreparedReality,
+) -> Result<RealityManifest> {
+    let PreparedReality {
+        skills,
+        rules,
+        stored_rule_contents,
+    } = prepared;
+    let manifest = RealityManifest {
+        name: target_name.to_string(),
+        description,
+        created_at,
+        skills,
+        rules,
+    };
+    let (temp_dir, mut guard) = temporary_reality_dir(paths, target_name)?;
+    write_reality_tree(&temp_dir, &manifest, &stored_rule_contents)?;
+
+    let final_dir = paths.reality_dir(target_name);
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or(0);
+    let backup_dir = paths
+        .realities_dir()
+        .join(format!(".backup-{target_name}-{pid}-{nanos}"));
+    fs::rename(&final_dir, &backup_dir).with_context(|| {
+        format!(
+            "failed to stage existing reality '{}' for replacement",
+            target_name
+        )
+    })?;
+    if let Err(err) = fs::rename(&temp_dir, &final_dir) {
+        let _ = fs::rename(&backup_dir, &final_dir);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to finalize replaced reality '{}' at {}",
+                target_name,
+                final_dir.display()
+            )
+        });
+    }
+    guard.committed = true;
+    let _ = fs::remove_dir_all(&backup_dir);
     Ok(manifest)
 }
 
