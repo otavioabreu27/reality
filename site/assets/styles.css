@@ -774,6 +774,7 @@ h2 {
 }
 
 .landing .reality-workspace {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -786,11 +787,159 @@ h2 {
 }
 
 .landing .reality-workspace[data-reality="work"] {
+  --shift-color: var(--accent);
+  --shift-glow: rgba(26, 70, 255, 0.3);
   border-top-color: var(--accent);
 }
 
 .landing .reality-workspace[data-reality="personal"] {
+  --shift-color: var(--ink);
+  --shift-glow: rgba(11, 13, 18, 0.26);
   border-top-color: var(--ink);
+}
+
+/* Shift motion (site/assets/landing-demo.js): only the shifted project gets the
+   .is-shifting class, so its identity/chips slide-fade and its beam/ring plays
+   in the chosen Reality tone. The untouched project keeps a still cue. */
+.landing .workspace-beam {
+  position: absolute;
+  top: -4px;
+  left: 0.75rem;
+  right: 0.75rem;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--shift-color), transparent);
+  opacity: 0;
+  transform: scaleX(0.15);
+  transform-origin: center;
+  pointer-events: none;
+}
+
+.landing .workspace-unchanged {
+  position: absolute;
+  top: -0.78rem;
+  left: 0.85rem;
+  z-index: 2;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.35rem;
+  max-width: calc(100% - 1.7rem);
+  margin: 0;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.2;
+}
+
+.landing .workspace-unchanged[hidden] {
+  display: none;
+}
+
+.landing .workspace-unchanged__label {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.landing .reality-workspace.is-shifting {
+  animation: shift-card-highlight 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.landing .reality-workspace.is-shifting .workspace-beam {
+  animation: shift-beam 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.landing .reality-workspace.is-shifting .reality-chip {
+  animation: shift-identity-in 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.landing .reality-workspace.is-shifting .agent-chip {
+  animation: shift-chip-in 350ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.landing .reality-workspace.is-shifting .agent-chip:nth-child(2) {
+  animation-delay: 25ms;
+}
+
+.landing .reality-workspace.is-shifting .agent-chip:nth-child(3) {
+  animation-delay: 50ms;
+}
+
+.landing .reality-workspace.is-shifting .shift-option[aria-pressed="true"] {
+  animation: shift-control-focus 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes shift-beam {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.15);
+  }
+
+  25% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes shift-card-highlight {
+  0% {
+    box-shadow: 0 0 0 0 var(--shift-glow);
+  }
+
+  32% {
+    box-shadow:
+      0 0 0 4px var(--shift-glow),
+      0 0 22px -10px var(--shift-color);
+  }
+
+  100% {
+    box-shadow: 0 0 0 0 var(--shift-glow);
+  }
+}
+
+@keyframes shift-identity-in {
+  from {
+    opacity: 0;
+    translate: 10px 0;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes shift-chip-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes shift-control-focus {
+  0% {
+    box-shadow: 0 0 0 0 var(--shift-glow);
+  }
+
+  35% {
+    box-shadow: 0 0 0 4px var(--shift-glow);
+  }
+
+  100% {
+    box-shadow: 0 0 0 0 var(--shift-glow);
+  }
 }
 
 .landing .workspace-head {
@@ -939,6 +1088,9 @@ h2 {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
+  /* Reserve two chip rows so the shifted project and its untouched neighbor
+     keep a stable card height when the Reality changes. */
+  min-height: 4.1rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1690,6 +1842,13 @@ h2 {
     scroll-behavior: auto !important;
   }
 
+  .landing *,
+  .landing *::before,
+  .landing *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
   .button--primary:hover {
     transform: none;
   }
@@ -1730,5 +1889,20 @@ h2 {
   .landing .demo-projection {
     transition: none !important;
     animation: none !important;
+  }
+
+  .landing .reality-workspace.is-shifting,
+  .landing .reality-workspace.is-shifting .reality-chip,
+  .landing .reality-workspace.is-shifting .agent-chip,
+  .landing .reality-workspace.is-shifting .workspace-beam,
+  .landing .reality-workspace.is-shifting .shift-option[aria-pressed="true"],
+  .landing .workspace-beam,
+  .landing .workspace-unchanged {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .landing .reality-workspace.is-shifting {
+    box-shadow: none !important;
   }
 }
