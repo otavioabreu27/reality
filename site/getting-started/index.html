@@ -496,18 +496,20 @@ commit = "c82f95bc9d46"
 [[rules]]
 slug = "style"
 description = "Project style rule"
+kind = "store"
 content = "# Style\n\nFollow the project style guide.\n"
 
 [[rules]]
 slug = "authoring"
 description = "Editable authoring rule"
+kind = "editable"
 path = "rules/authoring.md"</code></pre>
           </figure>
           <ul>
             <li><strong>Git sources</strong> (<code>kind = "git"</code>) are fetched from <code>url</code> at the pinned <code>commit</code> when present, otherwise <code>git_ref</code>, otherwise the repository&rsquo;s default branch, and cached in the Skill Store. Multiple Skills from one repository share the fetch and cache. Missing or unresolvable upstream sources fail clearly.</li>
             <li><strong>Local store Skills</strong> (<code>kind = "local-store"</code>) copy the directory at <code>origin</code> into the Skill Store and Reality like a normal stored install; relative paths resolve from the manifest directory and absolute paths are accepted. A missing path fails validation.</li>
-            <li><strong>Editable Skills and Rules</strong> (<code>kind = "editable"</code> or a rule with <code>path</code>) link directly to the local authoring source; relative paths resolve from the manifest directory and absolute paths are accepted. A missing path fails validation, and Git sources are never Editable.</li>
-            <li><strong>Stored Rules</strong> travel inline as Markdown <code>content</code> and are written into the Reality as stored Rules. Rules and Skills without required sources, duplicate slugs or names, malformed TOML, and unknown <code>extends</code> inheritance are rejected.</li>
+            <li><strong>Editable Skills and Rules</strong> (<code>kind = "editable"</code>, with <code>path</code> for rules) link directly to the local authoring source; relative paths resolve from the manifest directory and absolute paths are accepted. Local-store and Editable Skills are validated as Skill packages: <code>SKILL.md</code> frontmatter must provide <code>name</code> and <code>description</code>, the frontmatter name must match the manifest entry name, and an omitted manifest description is derived from <code>SKILL.md</code>. A missing path fails validation, and Git sources are never Editable.</li>
+            <li><strong>Stored Rules</strong> travel inline as Markdown <code>content</code> with <code>kind = "store"</code> and are written into the Reality as stored Rules. Every Skill and Rule entry requires an explicit <code>kind</code>; unknown fields, absent or unknown kinds, legacy nested <code>source</code> tables, duplicate slugs or names, malformed TOML, and unknown <code>extends</code> inheritance are rejected.</li>
           </ul>
           <p>Exported manifests pin resolved Git commits and hashes directly in the single file, so there is no separate lockfile to commit. Relative path dependencies are portable when the manifest and referenced folders travel together; Git sources are portable across machines because import fetches missing Skills into the Skill Store.</p>
         </section>

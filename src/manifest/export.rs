@@ -1,0 +1,128 @@
+use std::fs;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+
+use crate::config::XdgPaths;
+use crate::domain::{RealityManifest, RuleSource, SkillSource};
+use crate::manifest::paths::{
+    absolute_normalized, canonical_local_source, relative_path, LocalSourceKind,
+};
+use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill};
+use crate::rules::resolve_rule_path;
+
+/// Build a portable Reality Manifest from internal runtime state.
+///
+/// Local/editable paths are emitted relative to `base_dir` (the output file's parent
+/// directory, or the current working directory for stdout). Stored rules are inlined as
+/// Markdown content. Missing local sources or unreadable stored rules fail clearly.
+pub fn export_reality(
+    paths: &XdgPaths,
+    reality: &RealityManifest,
+    base_dir: &Path,
+) -> Result<PortableManifest> {
+    let base = absolute_normalized(base_dir)?;
+    let mut skills = Vec::with_capacity(reality.skills.len());
+    for skill in &reality.skills {
+        let portable = match &skill.source {
+            SkillSource::Git {
+                url,
+                subpath,
+                git_ref,
+                commit,
+                content_hash,
+            } => {
+                if url.trim().is_empty() {
+                    bail!("cannot export skill '{}': git url is empty", skill.name);
+                }
+                if commit.trim().is_empty() {
+                    bail!("cannot export skill '{}': git commit is empty", skill.name);
+                }
+                PortableSkill::Git {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    url: url.clone(),
+                    subpath: subpath.clone(),
+                    git_ref: git_ref.clone(),
+                    commit: Some(commit.clone()),
+                    content_hash: content_hash.clone(),
+                }
+            }
+            SkillSource::LocalStore {
+                origin,
+                content_hash,
+            } => {
+                let label = format!("local-store skill '{}' source path", skill.name);
+                let origin = canonical_local_source(origin, LocalSourceKind::Directory, &label)?;
+                let relative = relative_path(&base, &origin)
+                    .with_context(|| format!("cannot export skill '{}'", skill.name))?;
+                PortableSkill::LocalStore {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    origin: relative,
+                    content_hash: content_hash.clone(),
+                }
+            }
+            SkillSource::Editable { path } => {
+                let label = format!("editable skill '{}' source path", skill.name);
+                let source = canonical_local_source(path, LocalSourceKind::Directory, &label)?;
+                let relative = relative_path(&base, &source)
+                    .with_context(|| format!("cannot export skill '{}'", skill.name))?;
+                PortableSkill::Editable {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    path: relative,
+                }
+            }
+        };
+        skills.push(portable);
+    }
+
+    let mut rules = Vec::with_capacity(reality.rules.len());
+    for rule in &reality.rules {
+        let portable = match &rule.source {
+            RuleSource::Store { content_hash, .. } => {
+                let rule_path = resolve_rule_path(paths, &reality.name, rule);
+                if !rule_path.is_file() {
+                    bail!(
+                        "cannot export stored rule '{}': content file does not exist: {}",
+                        rule.slug,
+                        rule_path.display()
+                    );
+                }
+                let content = fs::read_to_string(&rule_path).with_context(|| {
+                    format!(
+                        "cannot export stored rule '{}': failed to read {}",
+                        rule.slug,
+                        rule_path.display()
+                    )
+                })?;
+                PortableRule::Store {
+                    slug: rule.slug.clone(),
+                    description: rule.description.clone(),
+                    content,
+                    content_hash: content_hash.clone(),
+                }
+            }
+            RuleSource::Editable { path } => {
+                let label = format!("editable rule '{}' source path", rule.slug);
+                let source = canonical_local_source(path, LocalSourceKind::File, &label)?;
+                let relative = relative_path(&base, &source)
+                    .with_context(|| format!("cannot export rule '{}'", rule.slug))?;
+                PortableRule::Editable {
+                    slug: rule.slug.clone(),
+                    description: rule.description.clone(),
+                    path: relative,
+                }
+            }
+        };
+        rules.push(portable);
+    }
+
+    Ok(PortableManifest {
+        name: reality.name.clone(),
+        description: reality.description.clone(),
+        skills,
+        rules,
+    })
+}

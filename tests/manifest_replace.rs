@@ -1,79 +1,12 @@
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use common::{write_rule, write_skill, TestEnv};
-use serde_json::Value as JsonValue;
-
-fn write_manifest(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, content).unwrap();
-}
-
-fn parse_toml_file(path: &Path) -> toml::Value {
-    let raw =
-        fs::read_to_string(path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
-    toml::from_str(&raw).unwrap_or_else(|err| panic!("parse {}: {err}", path.display()))
-}
-
-fn parse_json(bytes: &[u8]) -> JsonValue {
-    serde_json::from_slice(bytes).expect("valid JSON output")
-}
-
-fn find_entry<'a>(entries: &'a [toml::Value], key: &str, value: &str) -> &'a toml::Value {
-    entries
-        .iter()
-        .find(|entry| entry[key].as_str() == Some(value))
-        .unwrap_or_else(|| panic!("expected entry with {key} = {value}: {entries:?}"))
-}
-
-fn init_git_repo(env: &TestEnv, dir: &Path) {
-    fs::create_dir_all(dir).unwrap();
-    env.git(dir, &["init", "-b", "main"]);
-    env.git(dir, &["config", "user.email", "test@example.com"]);
-    env.git(dir, &["config", "user.name", "Test User"]);
-}
-
-fn write_git_skill(root: &Path, rel_dir: &str, name: &str, description: &str, body: &str) {
-    let dir = if rel_dir.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel_dir)
-    };
-    fs::create_dir_all(&dir).unwrap();
-    let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
-    fs::write(dir.join("SKILL.md"), content).unwrap();
-}
-
-fn commit_all(env: &TestEnv, dir: &Path, message: &str) -> String {
-    env.git(dir, &["add", "."]);
-    env.git(dir, &["commit", "-m", message]);
-    env.git(dir, &["rev-parse", "HEAD"]).trim().to_string()
-}
-
-fn workspace_status(env: &TestEnv, dir: &Path) -> JsonValue {
-    let out = env
-        .rlt()
-        .current_dir(dir)
-        .args(["status", "--json"])
-        .assert()
-        .success();
-    parse_json(&out.get_output().stdout)
-}
-
-fn global_status(env: &TestEnv) -> JsonValue {
-    let out = env
-        .rlt()
-        .current_dir(&env.home)
-        .args(["status", "--global", "--json"])
-        .assert()
-        .success();
-    parse_json(&out.get_output().stdout)
-}
+use common::{
+    commit_all, find_entry, global_status, init_git_repo, parse_toml_file, snapshot_tree,
+    workspace_status, write_git_skill, write_manifest, write_rule, write_skill, TestEnv,
+};
 
 #[test]
 fn replace_creates_missing_reality_and_composes_with_name_discovery_and_shift() {
@@ -100,6 +33,7 @@ origin = "skills/local"
 [[rules]]
 slug = "inline"
 description = "Inline rule"
+kind = "store"
 content = "# Inline Rule\n\nInline body\n"
 "##,
     );
@@ -147,6 +81,7 @@ path = "skills/edit"
 
 [[rules]]
 slug = "editable"
+kind = "editable"
 path = "rules/editable.md"
 "##,
     );
@@ -190,6 +125,7 @@ path = "skills/edit"
 
 [[rules]]
 slug = "rule-two"
+kind = "store"
 content = "# Rule Two\n"
 "##,
     );
@@ -231,6 +167,7 @@ description = "Changed"
 
 [[rules]]
 slug = "inline"
+kind = "store"
 content = "# Inline\n"
 "##,
     );
@@ -398,14 +335,17 @@ path = "skills/edit-a"
 [[rules]]
 slug = "stored"
 description = "Stored v1"
+kind = "store"
 content = "# Stored v1\n"
 
 [[rules]]
 slug = "removed-rule"
+kind = "store"
 content = "# Removed\n"
 
 [[rules]]
 slug = "editable-rule"
+kind = "editable"
 path = "rules/edit-a.md"
 "##
         ),
@@ -488,14 +428,17 @@ path = "skills/edit-b"
 [[rules]]
 slug = "stored"
 description = "Stored v2"
+kind = "store"
 content = "# Stored v2\n"
 
 [[rules]]
 slug = "added-rule"
+kind = "store"
 content = "# Added\n"
 
 [[rules]]
 slug = "editable-rule"
+kind = "editable"
 path = "rules/edit-b.md"
 "##
         ),
@@ -613,6 +556,7 @@ commit = "{c2}"
 
 [[rules]]
 slug = "stored"
+kind = "store"
 content = "# Stored v2\n"
 "##
         ),
@@ -702,14 +646,17 @@ path = "skills/move-a"
 
 [[rules]]
 slug = "keep-rule"
+kind = "store"
 content = "# Keep Rule v1\n"
 
 [[rules]]
 slug = "drop-rule"
+kind = "store"
 content = "# Drop Rule\n"
 
 [[rules]]
 slug = "edit-rule"
+kind = "editable"
 path = "rules/edit-a.md"
 "##,
     );
@@ -804,14 +751,17 @@ path = "skills/collide"
 
 [[rules]]
 slug = "keep-rule"
+kind = "store"
 content = "# Keep Rule v2\n"
 
 [[rules]]
 slug = "edit-rule"
+kind = "editable"
 path = "rules/edit-b.md"
 
 [[rules]]
 slug = "new-rule"
+kind = "store"
 content = "# New Rule\n"
 "##,
     );
@@ -1015,40 +965,6 @@ content = "# New Rule\n"
     );
 }
 
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(root: &Path, current: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let mut entries: Vec<_> = fs::read_dir(current)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let rel = path.strip_prefix(root).unwrap().to_path_buf();
-            let meta = fs::symlink_metadata(&path).unwrap();
-            if meta.is_dir() {
-                walk(root, &path, out);
-            } else if meta.file_type().is_symlink() {
-                out.insert(
-                    rel,
-                    fs::read_link(&path)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned()
-                        .into_bytes(),
-                );
-            } else {
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    if root.exists() {
-        walk(root, root, &mut out);
-    }
-    out
-}
-
 #[test]
 fn replace_validation_and_preparation_failures_leave_existing_state_untouched() {
     let env = TestEnv::new();
@@ -1084,6 +1000,7 @@ fn replace_validation_and_preparation_failures_leave_existing_state_untouched() 
         "New local",
         "# New Local",
     );
+    fs::create_dir_all(project.join("skills/no-skill-md")).unwrap();
     write_rule(&project.join("rules/edit.md"), "# Stable Editable Rule\n");
 
     let manifest_path = project.join("reality.toml");
@@ -1112,10 +1029,12 @@ path = "skills/edit"
 
 [[rules]]
 slug = "stored"
+kind = "store"
 content = "# Stable Stored Rule\n"
 
 [[rules]]
 slug = "editable-rule"
+kind = "editable"
 path = "rules/edit.md"
 "##
         ),
@@ -1172,7 +1091,7 @@ path = "rules/edit.md"
         ),
         (
             "missing-local-rule",
-            "name = \"stable\"\n\n[[rules]]\nslug = \"missing\"\npath = \"rules/does-not-exist.md\"\n".to_string(),
+            "name = \"stable\"\n\n[[rules]]\nslug = \"missing\"\nkind = \"editable\"\npath = \"rules/does-not-exist.md\"\n".to_string(),
             &["does-not-exist"],
         ),
         (
@@ -1197,9 +1116,31 @@ path = "rules/edit.md"
         (
             "valid-local-then-bad-git",
             format!(
-                "name = \"stable\"\n\n[[skills]]\nname = \"new-local\"\nkind = \"local-store\"\norigin = \"skills/new-local\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ngit_ref = \"no-such-ref\"\n\n[[rules]]\nslug = \"stored\"\ncontent = \"# Changed but should not apply\\n\"\n"
+                "name = \"stable\"\n\n[[skills]]\nname = \"new-local\"\nkind = \"local-store\"\norigin = \"skills/new-local\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ngit_ref = \"no-such-ref\"\n\n[[rules]]\nslug = \"stored\"\nkind = \"store\"\ncontent = \"# Changed but should not apply\\n\"\n"
             ),
             &["no-such-ref"],
+        ),
+        (
+            "legacy-nested-source",
+            "name = \"stable\"\n\n[[skills]]\nname = \"edit-skill\"\nkind = \"editable\"\npath = \"skills/edit\"\n[skills.source]\nkind = \"editable\"\npath = \"skills/edit\"\n".to_string(),
+            &["edit-skill", "source"],
+        ),
+        (
+            "unknown-created-at",
+            "name = \"stable\"\ncreated_at = \"2020-01-01T00:00:00Z\"\n".to_string(),
+            &["created_at"],
+        ),
+        (
+            "unknown-resolved-path",
+            format!(
+                "name = \"stable\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ncommit = \"{c1}\"\nresolved_path = \"/tmp/store/alpha\"\n"
+            ),
+            &["alpha", "resolved_path"],
+        ),
+        (
+            "invalid-skill-package",
+            "name = \"stable\"\n\n[[skills]]\nname = \"missing-skill\"\nkind = \"editable\"\npath = \"skills/no-skill-md\"\n".to_string(),
+            &["SKILL.md"],
         ),
     ];
 
@@ -1332,4 +1273,170 @@ path = "rules/edit.md"
         .stderr(predicates::str::contains("no-such-ref"));
     assert_eq!(workspace_status(&env, &ws_one), status_one_before);
     assert_eq!(snapshot_tree(&reality_dir), reality_before);
+}
+
+#[test]
+fn git_store_artifacts_are_rolled_back_when_later_manifest_entry_fails() {
+    let env = TestEnv::new();
+    let remotes = env.workspaces_root.join("_txn_remotes");
+    let new_repo = remotes.join("acme").join("uncached");
+    init_git_repo(&env, &new_repo);
+    write_git_skill(&new_repo, "skills/gamma", "gamma", "Gamma skill", "# Gamma");
+    let gamma_commit = commit_all(&env, &new_repo, "gamma v1");
+    let gamma_url = format!("file://{}", new_repo.display());
+
+    let project = env.workspaces_root.join("txn-project");
+    write_skill(
+        &project.join("skills/local"),
+        "local-skill",
+        "Local skill",
+        "# Local",
+    );
+    let existing_manifest = project.join("stable.toml");
+    write_manifest(
+        &existing_manifest,
+        r##"name = "stable-txn"
+
+[[skills]]
+name = "local-skill"
+kind = "local-store"
+origin = "skills/local"
+
+[[rules]]
+slug = "stored"
+kind = "store"
+content = "# Stored\n"
+"##,
+    );
+    env.rlt()
+        .args(["create", "--from-file", existing_manifest.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let ws = env.create_git_workspace("txn-ws");
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "stable-txn"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&env.home)
+        .args(["shift", "stable-txn", "--global"])
+        .assert()
+        .success();
+
+    let store_dir = env.data_home.join("reality/store");
+    let reality_dir = env.data_home.join("reality/realities/stable-txn");
+    let bindings_path = env.data_home.join("reality/bindings.toml");
+    let store_before = snapshot_tree(&store_dir);
+    let reality_before = snapshot_tree(&reality_dir);
+    let bindings_before = fs::read(&bindings_path).unwrap_or_default();
+    let ws_status_before = workspace_status(&env, &ws);
+    let global_status_before = global_status(&env);
+    let projected_before =
+        fs::read_to_string(ws.join(".agents/skills/local-skill/SKILL.md")).unwrap();
+    let global_projected_before =
+        fs::read_to_string(env.home.join(".agents/skills/local-skill/SKILL.md")).unwrap();
+
+    let failing_manifest = project.join("failing.toml");
+    write_manifest(
+        &failing_manifest,
+        &format!(
+            r#"name = "stable-txn"
+
+[[skills]]
+name = "gamma"
+kind = "git"
+url = "{gamma_url}"
+subpath = "skills/gamma"
+commit = "{gamma_commit}"
+
+[[skills]]
+name = "delta"
+kind = "git"
+url = "{gamma_url}"
+subpath = "skills/does-not-exist"
+commit = "{gamma_commit}"
+"#
+        ),
+    );
+
+    // Failed --replace rolls back every newly fetched/staged Skill Store artifact.
+    env.rlt()
+        .args([
+            "create",
+            "--from-file",
+            failing_manifest.to_str().unwrap(),
+            "--replace",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("skills/does-not-exist"));
+
+    assert_eq!(
+        snapshot_tree(&store_dir),
+        store_before,
+        "Skill Store tree must be unchanged after failed --replace"
+    );
+    assert_eq!(snapshot_tree(&reality_dir), reality_before);
+    assert_eq!(
+        fs::read(&bindings_path).unwrap_or_default(),
+        bindings_before
+    );
+    assert_eq!(workspace_status(&env, &ws), ws_status_before);
+    assert_eq!(global_status(&env), global_status_before);
+    assert_eq!(
+        fs::read_to_string(ws.join(".agents/skills/local-skill/SKILL.md")).unwrap(),
+        projected_before
+    );
+    assert_eq!(
+        fs::read_to_string(env.home.join(".agents/skills/local-skill/SKILL.md")).unwrap(),
+        global_projected_before
+    );
+    assert!(!store_dir.join("skills/gamma").exists());
+    assert!(
+        !store_dir.join("git").exists(),
+        "failed fetch/index must not leave bare repos or commit caches behind"
+    );
+
+    // The same failure safety applies when creating a brand-new Reality.
+    let new_target_manifest = project.join("new-target-failing.toml");
+    write_manifest(
+        &new_target_manifest,
+        &format!(
+            r#"name = "new-txn-target"
+
+[[skills]]
+name = "gamma"
+kind = "git"
+url = "{gamma_url}"
+subpath = "skills/gamma"
+commit = "{gamma_commit}"
+
+[[skills]]
+name = "delta"
+kind = "git"
+url = "{gamma_url}"
+subpath = "skills/does-not-exist"
+commit = "{gamma_commit}"
+"#
+        ),
+    );
+    env.rlt()
+        .args([
+            "create",
+            "--from-file",
+            new_target_manifest.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("skills/does-not-exist"));
+    assert!(!env.reality_manifest_path("new-txn-target").exists());
+    assert!(!env
+        .data_home
+        .join("reality/realities/new-txn-target")
+        .exists());
+    assert_eq!(snapshot_tree(&store_dir), store_before);
+    assert!(!store_dir.join("skills/gamma").exists());
+    assert!(!store_dir.join("git").exists());
 }

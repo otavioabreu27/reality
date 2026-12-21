@@ -96,7 +96,7 @@ rlt create . --shift
 - `rlt export work --output reality.toml` writes the portable manifest; `rlt export <reality> --output reality.toml` is the same form for any Reality. Without `--output`, `rlt export work` writes pure TOML to stdout. Exports contain no Skill Store or cache paths, `resolved_path`, or `created_at`.
 - `rlt create .` discovers the nearest `reality.toml` from the current directory up to the Git repository root (or filesystem root outside Git) and fails clearly when none is found. `rlt create --from-file=<path>` reads an explicit manifest; `--file` remains a silent alias for `--from-file`, and `--name <reality>` overrides the manifest `name`. Relative paths resolve from the manifest's directory.
 - Importing creates the Reality without shifting the Workspace by default. `--replace` reconciles an existing Reality to the manifest as exact desired state, adding, updating, and removing entries and refreshing Projections; `--shift` opts into a Workspace Reality Shift after success (compose them as `rlt create . --replace --shift`). Neither ever modifies the Global Scope.
-- Skills can be `git` (fetched from upstream at the pinned `commit`, or `git_ref`, or the default branch), `local-store` (a relative or absolute `origin` copied into the Skill Store), or `editable` (a relative or absolute `path` linked directly). Stored Rules travel inline as Markdown `content`; Editable Rules use `path`. Exported Git entries record their resolved `commit` and available hashes in the single file — there is no separate lockfile.
+- Skills can be `git` (fetched from upstream at the pinned `commit`, or `git_ref`, or the default branch), `local-store` (a relative or absolute `origin` copied into the Skill Store), or `editable` (a relative or absolute `path` linked directly). Stored Rules travel inline as Markdown `content` with `kind = "store"`; Editable Rules use `kind = "editable"` and `path`. Every Skill and Rule entry requires an explicit `kind`, and unknown fields, absent kinds, and legacy nested `source` shapes are rejected. Local-store and Editable Skills are validated as Skill packages (required `SKILL.md` frontmatter and matching `name`), and omitted descriptions derive from `SKILL.md`. Exported Git entries record their resolved `commit` and available hashes in the single file — there is no separate lockfile.
 
 ```toml
 name = "work"
@@ -121,6 +121,7 @@ commit = "c82f95bc9d46"
 
 [[rules]]
 slug = "style"
+kind = "store"
 content = "# Style\n\nFollow the project style guide.\n"
 ```
 

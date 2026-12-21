@@ -4,35 +4,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use common::TestEnv;
+use common::{commit_all, init_git_repo, write_git_skill as write_skill, TestEnv};
 use predicates::prelude::*;
 use reality::git_source::{select_skills, CommitSnapshot, DiscoveredSkill, GitSkillSpec};
 use reality::ui::Prompter;
 use serde_json::Value;
-
-fn write_skill(root: &Path, rel_dir: &str, name: &str, description: &str, body: &str) {
-    let dir = if rel_dir.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel_dir)
-    };
-    fs::create_dir_all(&dir).expect("create skill dir");
-    let content = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
-    fs::write(dir.join("SKILL.md"), content).expect("write SKILL.md");
-}
-
-fn init_git_repo(env: &TestEnv, dir: &Path) {
-    fs::create_dir_all(dir).expect("create git fixture dir");
-    env.git(dir, &["init", "-b", "main"]);
-    env.git(dir, &["config", "user.email", "test@example.com"]);
-    env.git(dir, &["config", "user.name", "Test User"]);
-}
-
-fn commit_all(env: &TestEnv, dir: &Path, msg: &str) -> String {
-    env.git(dir, &["add", "."]);
-    env.git(dir, &["commit", "-m", msg]);
-    env.git(dir, &["rev-parse", "HEAD"]).trim().to_string()
-}
 
 fn make_remotes_root(env: &TestEnv) -> PathBuf {
     let root = env.workspaces_root.join("_remotes");
