@@ -1,0 +1,337 @@
+mod common;
+
+use common::{
+    assert_no_legacy_vocabulary, job_block, read_at_root, root, top_level_permissions,
+    trigger_block, CANONICAL_INSTALL_COMMAND, CI_WORKFLOW, HOMEBREW_INSTALL_COMMAND,
+    PLANNED_REPO_URL, RELEASE_WORKFLOW, TARGETS,
+};
+
+const RELEASE_FORBIDDEN_TERMS: &[&str] = &[
+    "crates.io",
+    "cargo publish",
+    "cargo-binstall",
+    "publish-crates",
+    "publish-cargo",
+    "windows-msvc",
+    "pc-windows",
+];
+
+fn string_values(value: &toml::Value) -> Vec<&str> {
+    value
+        .as_array()
+        .expect("expected a TOML array")
+        .iter()
+        .map(|item| item.as_str().expect("expected a TOML string"))
+        .collect()
+}
+
+#[test]
+fn cargo_dist_config_declares_v0_1_targets_checksums_and_homebrew_tap() {
+    let raw = read_at_root("dist-workspace.toml");
+    let config: toml::Value = toml::from_str(&raw).expect("dist-workspace.toml should parse");
+    let dist = &config["dist"];
+
+    assert_eq!(dist["cargo-dist-version"].as_str(), Some("0.34.0"));
+    assert_eq!(dist["ci"].as_str(), Some("github"));
+    assert_eq!(dist["checksum"].as_str(), Some("sha256"));
+    assert_eq!(
+        dist["installers"]
+            .as_array()
+            .map(|_| string_values(&dist["installers"])),
+        Some(vec!["homebrew"])
+    );
+    assert_eq!(
+        dist["targets"]
+            .as_array()
+            .map(|_| string_values(&dist["targets"])),
+        Some(TARGETS.to_vec())
+    );
+    assert_eq!(dist["tap"].as_str(), Some("otavioabreu27/homebrew-tap"));
+    assert_eq!(dist["formula"].as_str(), Some("rlt"));
+    assert_eq!(
+        dist["publish-jobs"]
+            .as_array()
+            .map(|_| string_values(&dist["publish-jobs"])),
+        Some(vec!["homebrew"])
+    );
+    assert_eq!(dist["tag-namespace"].as_str(), Some("v"));
+    assert_eq!(dist["pr-run-mode"].as_str(), Some("skip"));
+
+    let lower = raw.to_lowercase();
+    for forbidden in ["crates.io", "cargo-binstall", "publish-crates", "windows"] {
+        assert!(
+            !lower.contains(forbidden),
+            "dist-workspace.toml must not advertise or configure '{forbidden}'"
+        );
+    }
+}
+
+#[test]
+fn ci_workflow_runs_formatting_clippy_and_tests_on_changes() {
+    let ci = read_at_root(CI_WORKFLOW);
+    let trigger = trigger_block(&ci);
+    assert!(
+        trigger.contains("push:") && trigger.contains("pull_request:"),
+        "ci.yml must run on pushes and pull requests: {trigger}"
+    );
+    assert_eq!(
+        top_level_permissions(&ci)
+            .get("contents")
+            .map(String::as_str),
+        Some("read"),
+        "ci.yml should keep minimal read-only contents permissions"
+    );
+    for required in [
+        "dtolnay/rust-toolchain@stable",
+        "cargo fmt --check",
+        "cargo clippy -- -D warnings",
+        "cargo test",
+    ] {
+        assert!(ci.contains(required), "ci.yml must contain '{required}'");
+    }
+}
+
+#[test]
+fn release_workflow_triggers_on_v_tags_and_publishes_homebrew_only() {
+    let release = read_at_root(RELEASE_WORKFLOW);
+    let trigger = trigger_block(&release);
+    assert!(
+        trigger.contains("push:") && trigger.contains("tags:"),
+        "release workflow must be tag-push triggered: {trigger}"
+    );
+    for unsupported_trigger in ["pull_request", "workflow_dispatch", "branches:"] {
+        assert!(
+            !trigger.contains(unsupported_trigger),
+            "release workflow must not trigger on {unsupported_trigger}: {trigger}"
+        );
+    }
+    let tag_lines: Vec<&str> = trigger
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("- "))
+        .collect();
+    assert!(
+        !tag_lines.is_empty(),
+        "release workflow should declare a tag filter: {trigger}"
+    );
+    for line in &tag_lines {
+        let pattern = line
+            .trim_start_matches("- ")
+            .trim_matches(|c| c == '\'' || c == '"');
+        assert!(
+            pattern.starts_with('v'),
+            "release workflow must only trigger on v* tags, got filter '{pattern}'"
+        );
+    }
+
+    let permissions = top_level_permissions(&release);
+    assert_eq!(
+        permissions.get("contents").map(String::as_str),
+        Some("write"),
+        "release workflow needs contents: write to create the GitHub Release"
+    );
+
+    for job in [
+        "plan",
+        "build-local-artifacts",
+        "build-global-artifacts",
+        "host",
+        "publish-homebrew-formula",
+        "announce",
+    ] {
+        assert!(
+            job_block(&release, job).is_some(),
+            "release workflow must contain the '{job}' job"
+        );
+    }
+
+    let host = job_block(&release, "host").expect("host job");
+    assert!(
+        host.contains("dist host") && host.contains("gh release"),
+        "host job should publish the GitHub Release artifacts: {host}"
+    );
+
+    let homebrew = job_block(&release, "publish-homebrew-formula").expect("homebrew job");
+    assert!(
+        homebrew.contains("otavioabreu27/homebrew-tap")
+            && homebrew.contains("secrets.HOMEBREW_TAP_TOKEN"),
+        "homebrew publish job must target the tap and use HOMEBREW_TAP_TOKEN: {homebrew}"
+    );
+
+    let lower = release.to_lowercase();
+    for forbidden in RELEASE_FORBIDDEN_TERMS {
+        assert!(
+            !lower.contains(forbidden),
+            "release workflow must not configure or advertise '{forbidden}'"
+        );
+    }
+
+    let legacy_workflow = root().join(".github/workflows/release.yml");
+    assert!(
+        !legacy_workflow.exists(),
+        "the old release.yml must be removed after cargo-dist tag-namespace generation"
+    );
+}
+
+#[test]
+fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
+    let deploy = read_at_root("docs/deploy.md");
+    assert_no_legacy_vocabulary("docs/deploy.md", &deploy);
+    let lower = deploy.to_lowercase();
+
+    for required in [
+        "HOMEBREW_TAP_TOKEN",
+        "otavioabreu27/context-switcher",
+        "otavioabreu27/reality",
+        "otavioabreu27/homebrew-tap",
+        HOMEBREW_INSTALL_COMMAND,
+        CANONICAL_INSTALL_COMMAND,
+        PLANNED_REPO_URL,
+        "GitHub Actions",
+        "workflow_dispatch",
+        "v0.1.0",
+        "gh secret set",
+        "gh repo rename",
+        "gh repo edit",
+        "gh repo create",
+        "Gatekeeper",
+        "Open Anyway",
+        "unsigned",
+        "sha256.sum",
+        "cargo fmt --check",
+        "cargo clippy -- -D warnings",
+        "cargo test",
+        "dist plan",
+        "dist generate --check --mode ci",
+    ] {
+        assert!(
+            deploy.contains(required) || lower.contains(&required.to_lowercase()),
+            "docs/deploy.md must contain '{required}'"
+        );
+    }
+    assert!(
+        lower.contains("smoke test"),
+        "docs/deploy.md must cover post-release smoke tests"
+    );
+    for target in TARGETS {
+        assert!(
+            deploy.contains(target),
+            "docs/deploy.md must cover the supported target '{target}'"
+        );
+    }
+
+    let warning = lower.find("none of the public actions").expect(
+        "docs/deploy.md should warn that public actions are not performed during preparation",
+    );
+    assert!(
+        lower[warning..].contains("during preparation"),
+        "the preparation warning should be explicit"
+    );
+    let first_step = deploy
+        .find("## Step ")
+        .expect("docs/deploy.md should number its deployment steps");
+    assert!(
+        warning < first_step,
+        "the preparation warning must appear before any public action step"
+    );
+    assert!(
+        !deploy.contains("ghp_"),
+        "docs/deploy.md must never embed an access token"
+    );
+
+    let step_headings: Vec<&str> = deploy
+        .lines()
+        .filter(|line| line.starts_with("## Step "))
+        .collect();
+    let required_steps: [(&str, &[&str]); 5] = [
+        (
+            "rename the repository and make it public",
+            &["rename", "public"],
+        ),
+        (
+            "create the Homebrew tap and configure HOMEBREW_TAP_TOKEN",
+            &["homebrew", "homebrew_tap_token"],
+        ),
+        ("activate GitHub Pages", &["pages"]),
+        ("tag and publish v0.1.0", &["v0.1.0"]),
+        ("run post-release smoke tests", &["smoke"]),
+    ];
+    let mut next = 0;
+    for (label, needles) in required_steps {
+        let found = step_headings[next..]
+            .iter()
+            .position(|heading| {
+                let heading = heading.to_lowercase();
+                needles.iter().all(|needle| heading.contains(needle))
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "docs/deploy.md should have an ordered step to {label}; headings: {step_headings:?}"
+                )
+            });
+        next += found + 1;
+    }
+}
+
+#[test]
+fn public_surfaces_share_canonical_install_assets_and_homebrew_coordinates() {
+    let readme = read_at_root("README.md");
+    let landing = read_at_root("site/index.html");
+    let installer = read_at_root("site/install.sh");
+    let release = read_at_root(RELEASE_WORKFLOW);
+    let deploy = read_at_root("docs/deploy.md");
+
+    for (name, content) in [
+        ("README.md", &readme),
+        ("site/index.html", &landing),
+        ("site/install.sh", &installer),
+        ("docs/deploy.md", &deploy),
+    ] {
+        assert!(
+            content.contains(CANONICAL_INSTALL_COMMAND),
+            "{name} must use the canonical curl install command"
+        );
+    }
+
+    for (name, content) in [
+        ("README.md", &readme),
+        ("site/index.html", &landing),
+        ("docs/deploy.md", &deploy),
+    ] {
+        assert!(
+            content.contains(HOMEBREW_INSTALL_COMMAND),
+            "{name} must use the canonical Homebrew install command"
+        );
+    }
+
+    for (name, content) in [
+        ("README.md", &readme),
+        ("site/index.html", &landing),
+        ("docs/deploy.md", &deploy),
+    ] {
+        assert!(
+            content.contains(PLANNED_REPO_URL),
+            "{name} must link to the planned repository"
+        );
+    }
+
+    for target in TARGETS {
+        assert!(
+            installer.contains(target),
+            "site/install.sh must map the supported target '{target}'"
+        );
+    }
+    assert!(
+        installer.contains("archive=\"reality-$TARGET.tar.xz\""),
+        "installer archive naming must match cargo-dist's versionless archives"
+    );
+    assert!(
+        installer.contains("$archive_url.sha256") && installer.contains("sha256.sum"),
+        "installer must verify cargo-dist's .sha256 sidecars and sha256.sum"
+    );
+    assert!(
+        release.contains("otavioabreu27/homebrew-tap")
+            && deploy.contains("otavioabreu27/homebrew-tap"),
+        "the release workflow and deploy runbook must agree on the Homebrew tap"
+    );
+}

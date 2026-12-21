@@ -1,0 +1,30 @@
+# cargo-dist v0.34 configuration for Reality releases.
+[workspace]
+members = ["cargo:."]
+
+[dist]
+# Pin the cargo-dist version used by the generated release workflow.
+cargo-dist-version = "0.34.0"
+# Generate the GitHub Actions release workflow (triggered only by v* release tags).
+ci = "github"
+# Restrict the generated workflow to v* tags (produces .github/workflows/v-release.yml).
+tag-namespace = "v"
+# Release CI does not run on pull requests.
+pr-run-mode = "skip"
+# Only build the Homebrew formula; the user-facing installer is install.sh served from Pages.
+installers = ["homebrew"]
+# Explicit v0.1 targets; musl targets are not part of cargo-dist's default suite.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+# Versionless archives with SHA-256 checksum sidecars (the default naming in cargo-dist v0.34).
+checksum = "sha256"
+# Distribute package `reality` despite Cargo.toml setting publish = false.
+dist = true
+# Homebrew publishing target; HOMEBREW_TAP_TOKEN is referenced from GitHub Actions secrets.
+tap = "otavioabreu27/homebrew-tap"
+formula = "rlt"
+publish-jobs = ["homebrew"]
