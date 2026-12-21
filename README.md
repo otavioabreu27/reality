@@ -45,12 +45,6 @@ curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh
 
 The installer detects Linux x86_64/aarch64 (static musl) and macOS arm64/x86_64 (Apple Silicon and Intel), downloads the matching release archive, verifies its SHA-256 checksum, and installs `rlt` into `~/.local/bin`. Use `--dir <path>` to choose another directory or `--version <version-or-tag>` to pin a release.
 
-### Homebrew
-
-```sh
-brew install otavioabreu27/tap/rlt
-```
-
 ### Build from source (optional)
 
 With a stable Rust toolchain and Git installed:

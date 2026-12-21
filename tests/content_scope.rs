@@ -1,7 +1,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use common::{commit_all, init_git_repo, is_symlink, parse_json, write_rule, write_skill, TestEnv};
 use serde_json::Value;

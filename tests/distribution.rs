@@ -2,8 +2,8 @@ mod common;
 
 use common::{
     assert_no_legacy_vocabulary, job_block, read_at_root, root, top_level_permissions,
-    trigger_block, CANONICAL_INSTALL_COMMAND, CI_WORKFLOW, HOMEBREW_INSTALL_COMMAND,
-    PLANNED_REPO_URL, RELEASE_WORKFLOW, TARGETS,
+    trigger_block, CANONICAL_INSTALL_COMMAND, CI_WORKFLOW, PLANNED_REPO_URL, RELEASE_WORKFLOW,
+    TARGETS,
 };
 
 const RELEASE_FORBIDDEN_TERMS: &[&str] = &[
@@ -26,7 +26,7 @@ fn string_values(value: &toml::Value) -> Vec<&str> {
 }
 
 #[test]
-fn cargo_dist_config_declares_v0_1_targets_checksums_and_homebrew_tap() {
+fn cargo_dist_config_declares_v0_1_targets_and_checksums_without_homebrew() {
     let raw = read_at_root("dist-workspace.toml");
     let config: toml::Value = toml::from_str(&raw).expect("dist-workspace.toml should parse");
     let dist = &config["dist"];
@@ -38,7 +38,7 @@ fn cargo_dist_config_declares_v0_1_targets_checksums_and_homebrew_tap() {
         dist["installers"]
             .as_array()
             .map(|_| string_values(&dist["installers"])),
-        Some(vec!["homebrew"])
+        Some(Vec::<&str>::new())
     );
     assert_eq!(
         dist["targets"]
@@ -46,13 +46,17 @@ fn cargo_dist_config_declares_v0_1_targets_checksums_and_homebrew_tap() {
             .map(|_| string_values(&dist["targets"])),
         Some(TARGETS.to_vec())
     );
-    assert_eq!(dist["tap"].as_str(), Some("otavioabreu27/homebrew-tap"));
-    assert_eq!(dist["formula"].as_str(), Some("rlt"));
-    assert_eq!(
-        dist["publish-jobs"]
-            .as_array()
-            .map(|_| string_values(&dist["publish-jobs"])),
-        Some(vec!["homebrew"])
+    assert!(
+        dist.get("tap").is_none(),
+        "v0.1 must not configure a Homebrew tap"
+    );
+    assert!(
+        dist.get("formula").is_none(),
+        "v0.1 must not publish a Homebrew formula"
+    );
+    assert!(
+        dist.get("publish-jobs").is_none(),
+        "v0.1 must not configure Homebrew publish jobs"
     );
     assert_eq!(dist["tag-namespace"].as_str(), Some("v"));
     assert_eq!(dist["pr-run-mode"].as_str(), Some("skip"));
@@ -92,7 +96,7 @@ fn ci_workflow_runs_formatting_clippy_and_tests_on_changes() {
 }
 
 #[test]
-fn release_workflow_triggers_on_v_tags_and_publishes_homebrew_only() {
+fn release_workflow_triggers_on_v_tags_and_publishes_github_release_only() {
     let release = read_at_root(RELEASE_WORKFLOW);
     let trigger = trigger_block(&release);
     assert!(
@@ -136,7 +140,6 @@ fn release_workflow_triggers_on_v_tags_and_publishes_homebrew_only() {
         "build-local-artifacts",
         "build-global-artifacts",
         "host",
-        "publish-homebrew-formula",
         "announce",
     ] {
         assert!(
@@ -144,6 +147,10 @@ fn release_workflow_triggers_on_v_tags_and_publishes_homebrew_only() {
             "release workflow must contain the '{job}' job"
         );
     }
+    assert!(
+        job_block(&release, "publish-homebrew-formula").is_none(),
+        "release workflow must not have a Homebrew publish job in v0.1"
+    );
 
     let host = job_block(&release, "host").expect("host job");
     assert!(
@@ -151,18 +158,17 @@ fn release_workflow_triggers_on_v_tags_and_publishes_homebrew_only() {
         "host job should publish the GitHub Release artifacts: {host}"
     );
 
-    let homebrew = job_block(&release, "publish-homebrew-formula").expect("homebrew job");
-    assert!(
-        homebrew.contains("otavioabreu27/homebrew-tap")
-            && homebrew.contains("secrets.HOMEBREW_TAP_TOKEN"),
-        "homebrew publish job must target the tap and use HOMEBREW_TAP_TOKEN: {homebrew}"
-    );
-
     let lower = release.to_lowercase();
     for forbidden in RELEASE_FORBIDDEN_TERMS {
         assert!(
             !lower.contains(forbidden),
             "release workflow must not configure or advertise '{forbidden}'"
+        );
+    }
+    for forbidden in ["homebrew", "homebrew_tap_token"] {
+        assert!(
+            !lower.contains(forbidden),
+            "release workflow must not reference '{forbidden}' in v0.1"
         );
     }
 
@@ -180,20 +186,15 @@ fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
     let lower = deploy.to_lowercase();
 
     for required in [
-        "HOMEBREW_TAP_TOKEN",
         "otavioabreu27/context-switcher",
         "otavioabreu27/reality",
-        "otavioabreu27/homebrew-tap",
-        HOMEBREW_INSTALL_COMMAND,
         CANONICAL_INSTALL_COMMAND,
         PLANNED_REPO_URL,
         "GitHub Actions",
         "workflow_dispatch",
         "v0.1.0",
-        "gh secret set",
         "gh repo rename",
         "gh repo edit",
-        "gh repo create",
         "Gatekeeper",
         "Open Anyway",
         "unsigned",
@@ -213,6 +214,10 @@ fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
         lower.contains("smoke test"),
         "docs/deploy.md must cover post-release smoke tests"
     );
+    assert!(
+        lower.contains("homebrew distribution is deferred"),
+        "docs/deploy.md should state that Homebrew is deferred beyond v0.1"
+    );
     for target in TARGETS {
         assert!(
             deploy.contains(target),
@@ -220,19 +225,15 @@ fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
         );
     }
 
-    let warning = lower.find("none of the public actions").expect(
-        "docs/deploy.md should warn that public actions are not performed during preparation",
-    );
-    assert!(
-        lower[warning..].contains("during preparation"),
-        "the preparation warning should be explicit"
-    );
+    let current_state = lower
+        .find("current state")
+        .expect("docs/deploy.md should describe the current deployment state");
     let first_step = deploy
         .find("## Step ")
         .expect("docs/deploy.md should number its deployment steps");
     assert!(
-        warning < first_step,
-        "the preparation warning must appear before any public action step"
+        current_state < first_step,
+        "the current-state note must appear before any public action step"
     );
     assert!(
         !deploy.contains("ghp_"),
@@ -243,14 +244,10 @@ fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
         .lines()
         .filter(|line| line.starts_with("## Step "))
         .collect();
-    let required_steps: [(&str, &[&str]); 5] = [
+    let required_steps: [(&str, &[&str]); 4] = [
         (
             "rename the repository and make it public",
             &["rename", "public"],
-        ),
-        (
-            "create the Homebrew tap and configure HOMEBREW_TAP_TOKEN",
-            &["homebrew", "homebrew_tap_token"],
         ),
         ("activate GitHub Pages", &["pages"]),
         ("tag and publish v0.1.0", &["v0.1.0"]),
@@ -274,11 +271,11 @@ fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
 }
 
 #[test]
-fn public_surfaces_share_canonical_install_assets_and_homebrew_coordinates() {
+fn public_surfaces_share_canonical_install_assets_and_checksums() {
     let readme = read_at_root("README.md");
     let landing = read_at_root("site/index.html");
+    let getting_started = read_at_root("site/getting-started/index.html");
     let installer = read_at_root("site/install.sh");
-    let release = read_at_root(RELEASE_WORKFLOW);
     let deploy = read_at_root("docs/deploy.md");
 
     for (name, content) in [
@@ -296,11 +293,12 @@ fn public_surfaces_share_canonical_install_assets_and_homebrew_coordinates() {
     for (name, content) in [
         ("README.md", &readme),
         ("site/index.html", &landing),
-        ("docs/deploy.md", &deploy),
+        ("site/getting-started/index.html", &getting_started),
     ] {
+        let lower = content.to_lowercase();
         assert!(
-            content.contains(HOMEBREW_INSTALL_COMMAND),
-            "{name} must use the canonical Homebrew install command"
+            !lower.contains("brew install") && !lower.contains("homebrew"),
+            "{name} must not advertise Homebrew in v0.1"
         );
     }
 
@@ -328,10 +326,5 @@ fn public_surfaces_share_canonical_install_assets_and_homebrew_coordinates() {
     assert!(
         installer.contains("$archive_url.sha256") && installer.contains("sha256.sum"),
         "installer must verify cargo-dist's .sha256 sidecars and sha256.sum"
-    );
-    assert!(
-        release.contains("otavioabreu27/homebrew-tap")
-            && deploy.contains("otavioabreu27/homebrew-tap"),
-        "the release workflow and deploy runbook must agree on the Homebrew tap"
     );
 }

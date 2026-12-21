@@ -2,7 +2,7 @@
 
 All notable changes to Reality (`rlt`) are documented in this file.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-21
 
 First public release. Reality is the project identity, `rlt` is the installed binary, and the domain concept is **Reality**: a named, closed collection of **Skills** and optional **Rules** isolated from every other Reality.
 
@@ -20,7 +20,7 @@ First public release. Reality is the project identity, `rlt` is the installed bi
 - **Adoption and snapshot restore**: `rlt init` snapshots and adopts unmanaged global Skills and Rules into a managed Reality (using the `pre-reality-global` snapshot); `rlt adopt` sweeps newly dropped unmanaged global items into a Reality; `rlt global restore` restores real global files from a snapshot Reality and unprojects managed Global Scope links first.
 - **Auditing and shell integration**: `rlt doctor --fix` audits Realities, Skill Store references, Workspace bindings, and Git exclusions; `rlt prompt` renders the Current Reality with the `{reality}` placeholder quickly and without side effects; `rlt completions bash|zsh|fish` generates completions with dynamic Reality names.
 - **Automation output**: deterministic `--json` output (with the `reality` field), `--quiet` mode, stable exit codes, and pure non-TTY stdout.
-- **Distribution**: prebuilt archives and SHA-256 checksums on GitHub Releases for Linux x86_64/aarch64 (static musl) and macOS arm64/x86_64; a custom installer at `https://otavioabreu27.github.io/reality/install.sh` (`curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh`) that installs `rlt` into `~/.local/bin`; a Homebrew formula installable with `brew install otavioabreu27/tap/rlt`; and an optional source build with `cargo install --git https://github.com/otavioabreu27/reality`.
+- **Distribution**: prebuilt archives and SHA-256 checksums on GitHub Releases for Linux x86_64/aarch64 (static musl) and macOS arm64/x86_64; a custom installer at `https://otavioabreu27.github.io/reality/install.sh` (`curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh`) that installs `rlt` into `~/.local/bin`; and an optional source build with `cargo install --git https://github.com/otavioabreu27/reality`.
 - **Licensing**: dual-licensed under `MIT OR Apache-2.0`, copyright 2026 Otavio Abreu.
 
 ### Notes

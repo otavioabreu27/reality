@@ -108,6 +108,8 @@ fn landing_page_uses_reality_vocabulary_and_real_commands() {
         "--env",
         "{env}",
         "env.toml",
+        "brew install",
+        "homebrew",
     ]);
     forbidden.extend(REMOVED_GLOBAL_COMMANDS);
     assert_forbidden_terms_absent("site/index.html", &html, &forbidden);
@@ -315,7 +317,14 @@ fn getting_started_guide_is_hosted_linked_and_self_contained() {
 fn getting_started_guide_covers_project_skill_management_and_anchors() {
     let html = read_site("getting-started/index.html");
     let mut forbidden: Vec<&str> = LEGACY_OR_UNSUPPORTED_TERMS.to_vec();
-    forbidden.extend(["rlt use", "--env", "{env}", "env.toml"]);
+    forbidden.extend([
+        "rlt use",
+        "--env",
+        "{env}",
+        "env.toml",
+        "brew install",
+        "homebrew",
+    ]);
     forbidden.extend(REMOVED_GLOBAL_COMMANDS);
     forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
     assert_forbidden_terms_absent("site/getting-started/index.html", &html, &forbidden);
@@ -383,7 +392,6 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         GLOBAL_SCOPE_OFF_COMMAND,
         GLOBAL_SCOPE_RESTORE_COMMAND,
         "SKILL.md",
-        "brew install otavioabreu27/tap/rlt",
     ] {
         assert!(
             html.contains(required),

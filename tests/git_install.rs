@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::{commit_all, init_git_repo, write_git_skill as write_skill, TestEnv};
 use predicates::prelude::*;

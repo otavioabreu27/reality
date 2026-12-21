@@ -278,7 +278,6 @@ pub const CANONICAL_INSTALL_COMMAND: &str =
     "curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh";
 pub const PLANNED_REPO_URL: &str = "https://github.com/otavioabreu27/reality";
 pub const PLANNED_PAGES_URL: &str = "https://otavioabreu27.github.io/reality/";
-pub const HOMEBREW_INSTALL_COMMAND: &str = "brew install otavioabreu27/tap/rlt";
 pub const QUICKSTART_COMMANDS: [&str; 3] = [
     "rlt create work",
     "rlt shift work",
