@@ -186,11 +186,7 @@ svg {
   line-height: 1.1;
   text-decoration: none;
   cursor: pointer;
-  transition:
-    background-color 0.18s ease,
-    color 0.18s ease,
-    transform 0.18s ease,
-    box-shadow 0.18s ease;
+  transition: background-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
 }
 
 .button--primary {
@@ -225,7 +221,7 @@ svg {
   color: var(--accent);
 }
 
-.hero {
+.landing .hero {
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -233,12 +229,12 @@ svg {
   padding-bottom: clamp(4rem, 8vw, 7rem);
 }
 
-.hero-inner {
+.landing .hero-inner {
   position: relative;
   z-index: 1;
 }
 
-.hero-field {
+.landing .hero-field {
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -246,7 +242,7 @@ svg {
   pointer-events: none;
 }
 
-.hero-field::after {
+.landing .hero-field::after {
   content: "";
   position: absolute;
   inset: auto 0 0 0;
@@ -255,7 +251,7 @@ svg {
   pointer-events: none;
 }
 
-.hero-field__canvas {
+.landing .hero-field__canvas {
   position: absolute;
   top: -12px;
   left: -12px;
@@ -266,7 +262,7 @@ svg {
   will-change: transform;
 }
 
-.hero-field__fallback {
+.landing .hero-field__fallback {
   position: absolute;
   inset: 0;
   background:
@@ -278,7 +274,7 @@ svg {
   transition: opacity 0.5s ease;
 }
 
-.hero-field.is-live .hero-field__fallback {
+.landing .hero-field.is-live .hero-field__fallback {
   opacity: 0;
 }
 
@@ -312,7 +308,7 @@ h1 {
   color: var(--ink);
 }
 
-.shift-mark__ghost {
+.landing .shift-mark__ghost {
   color: var(--accent);
   transform-box: fill-box;
   transform-origin: center;
@@ -466,7 +462,7 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-.terminal-caret {
+.landing .terminal-caret {
   display: inline-block;
   width: 0.52em;
   height: 1.05em;
@@ -697,27 +693,29 @@ h2 {
   font-size: 0.88em;
 }
 
-/* Reality Shift demo (ticket #28) */
-.section--demo {
+/* Reality Shift demo (site/assets/landing-demo.js)
+   All landing-only demo styles are scoped under .landing so the
+   getting-started guide stays calm. */
+.landing .section--demo {
   border-top: 1px solid var(--rule);
 }
 
-.demo-head {
+.landing .demo-head {
   margin-bottom: clamp(2rem, 3.5vw, 3rem);
 }
 
-.shift-demo {
+.landing .shift-demo {
   display: grid;
   gap: clamp(1.25rem, 2.4vw, 1.75rem);
 }
 
-.workspace-grid {
+.landing .workspace-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: clamp(1rem, 2.2vw, 1.5rem);
 }
 
-.reality-workspace {
+.landing .reality-workspace {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -728,7 +726,7 @@ h2 {
   background: var(--surface);
 }
 
-.workspace-head {
+.landing .workspace-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -738,7 +736,7 @@ h2 {
   border-bottom: 1px solid var(--rule);
 }
 
-.workspace-title {
+.landing .workspace-title {
   margin: 0;
   font-size: clamp(1.15rem, 1.6vw, 1.35rem);
   font-weight: 680;
@@ -746,7 +744,7 @@ h2 {
   line-height: 1.15;
 }
 
-.workspace-current {
+.landing .workspace-current {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -756,12 +754,12 @@ h2 {
   line-height: 1.2;
 }
 
-.workspace-current__label {
+.landing .workspace-current__label {
   font-family: var(--font-mono);
   font-size: 0.68rem;
 }
 
-.reality-chip {
+.landing .reality-chip {
   display: inline-flex;
   align-items: center;
   min-height: 1.65rem;
@@ -780,14 +778,14 @@ h2 {
     border-color 160ms ease;
 }
 
-.shift-controls {
+.landing .shift-controls {
   min-width: 0;
   margin: 1rem 0 0;
   padding: 0;
   border: 0;
 }
 
-.shift-legend {
+.landing .shift-legend {
   margin-bottom: 0.45rem;
   padding: 0;
   color: var(--muted);
@@ -795,13 +793,13 @@ h2 {
   font-weight: 500;
 }
 
-.shift-options {
+.landing .shift-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.4rem;
 }
 
-.shift-option {
+.landing .shift-option {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -824,39 +822,35 @@ h2 {
     color 160ms ease;
 }
 
-.shift-option:focus-visible {
+.landing .shift-option:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
 
-.shift-option[aria-pressed="true"] {
+.landing .shift-option[aria-pressed="true"] {
   border-color: var(--ink);
   background: var(--ink);
   color: #ffffff;
 }
 
-.shift-option[aria-pressed="true"]::before {
+.landing .shift-option[aria-pressed="true"]::before {
   content: "✓";
   font-family: var(--font-display);
   font-size: 0.82rem;
   line-height: 1;
 }
 
-.workspace-projections {
+.landing .workspace-projections {
   margin-top: 1rem;
 }
 
-.demo-projection {
+.landing .demo-projection {
   display: grid;
   gap: 0.65rem;
   transition: opacity 160ms ease;
 }
 
-.demo-projection[hidden] {
-  display: none;
-}
-
-.projection-target {
+.landing .projection-target {
   min-width: 0;
   padding: 0.8rem 0.85rem;
   border: 1px solid var(--rule);
@@ -864,7 +858,7 @@ h2 {
   background: var(--paper);
 }
 
-.projection-heading {
+.landing .projection-heading {
   margin: 0 0 0.55rem;
   padding-bottom: 0.45rem;
   border-bottom: 1px solid var(--rule);
@@ -873,12 +867,12 @@ h2 {
   line-height: 1.2;
 }
 
-.projection-heading code {
+.landing .projection-heading code {
   color: var(--ink);
   font-size: 0.86rem;
 }
 
-.projection-list {
+.landing .projection-list {
   display: grid;
   gap: 0.35rem;
   margin: 0;
@@ -886,7 +880,7 @@ h2 {
   list-style: none;
 }
 
-.projection-entry {
+.landing .projection-entry {
   display: grid;
   grid-template-columns: 3rem minmax(0, 1fr);
   gap: 0.5rem;
@@ -894,27 +888,27 @@ h2 {
   min-width: 0;
 }
 
-.projection-kind {
+.landing .projection-kind {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 0.68rem;
   line-height: 1.55;
 }
 
-.projection-entry code {
+.landing .projection-entry code {
   min-width: 0;
   font-size: 0.74rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.demo-console {
+.landing .demo-console {
   display: grid;
   gap: 0.75rem;
   min-width: 0;
 }
 
-.demo-terminal {
+.landing .demo-terminal {
   min-width: 0;
   padding: clamp(1rem, 2vw, 1.35rem);
   border-radius: 16px;
@@ -923,11 +917,11 @@ h2 {
   box-shadow: 7px 7px 0 var(--accent);
 }
 
-.demo-terminal__top {
+.landing .demo-terminal__top {
   margin-bottom: 0.75rem;
 }
 
-.demo-terminal__log {
+.landing .demo-terminal__log {
   display: grid;
   margin: 0;
   padding: 0;
@@ -937,7 +931,7 @@ h2 {
   overflow-y: auto;
 }
 
-.demo-terminal__entry {
+.landing .demo-terminal__entry {
   display: grid;
   grid-template-columns: 5.5rem minmax(0, 1fr);
   gap: 0.15rem 0.75rem;
@@ -945,16 +939,16 @@ h2 {
   border-bottom: 1px solid rgba(241, 244, 248, 0.1);
 }
 
-.demo-terminal__entry:first-child {
+.landing .demo-terminal__entry:first-child {
   padding-top: 0.15rem;
 }
 
-.demo-terminal__entry:last-child {
+.landing .demo-terminal__entry:last-child {
   padding-bottom: 0.15rem;
   border-bottom: 0;
 }
 
-.demo-terminal__workspace {
+.landing .demo-terminal__workspace {
   grid-row: 1 / span 2;
   min-width: 0;
   color: var(--terminal-accent);
@@ -964,7 +958,7 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-.demo-terminal__command {
+.landing .demo-terminal__command {
   min-width: 0;
   color: var(--terminal-ink);
   font-family: var(--font-mono);
@@ -973,11 +967,11 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-.demo-terminal__command .terminal-prompt {
+.landing .demo-terminal__command .terminal-prompt {
   margin-right: 0.35rem;
 }
 
-.demo-terminal__result {
+.landing .demo-terminal__result {
   min-width: 0;
   color: var(--terminal-muted);
   font-family: var(--font-mono);
@@ -986,7 +980,7 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-.demo-status {
+.landing .demo-status {
   min-height: 1.4rem;
   margin: 0;
   padding-left: 0.75rem;
@@ -1070,14 +1064,22 @@ h2 {
 
 /* Landing motion (site/assets/landing-motion.js). Scroll reveals are progressive
    enhancement: without the motion-enhanced class every target stays visible.
-   The interactive Reality Shift demo section (ticket #28) slots between the hero
-   and features and can opt into [data-reveal] and the shared motion classes. */
-.motion-enhanced [data-reveal]:not(.is-revealed) {
+   All landing-only motion, hover, and micro-interaction styles are scoped under
+   the .landing body class so the getting-started guide stays calm. */
+.landing .button--primary {
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.motion-enhanced .landing [data-reveal]:not(.is-revealed) {
   opacity: 0;
   translate: 0 16px;
 }
 
-.motion-enhanced [data-reveal].is-revealed {
+.motion-enhanced .landing [data-reveal].is-revealed {
   animation: reveal-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms) both;
 }
 
@@ -1094,64 +1096,64 @@ h2 {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .button--primary:hover {
+  .landing .button--primary:hover {
     box-shadow: 0 10px 22px rgba(26, 70, 255, 0.22);
   }
 
-  .feature-card {
+  .landing .feature-card {
     transition: transform 200ms ease;
   }
 
-  .feature-card h3 {
+  .landing .feature-card h3 {
     transition: color 160ms ease;
   }
 
-  .feature-card:hover {
+  .landing .feature-card:hover {
     transform: translateY(-3px);
   }
 
-  .feature-card:hover h3 {
+  .landing .feature-card:hover h3 {
     color: var(--accent);
   }
 
-  .feature-card .feature-detail {
+  .landing .feature-card .feature-detail {
     transition: border-color 160ms ease;
   }
 
-  .feature-card:hover .feature-detail {
+  .landing .feature-card:hover .feature-detail {
     border-top-color: var(--accent);
   }
 
-  .step {
+  .landing .step {
     transition: transform 200ms ease;
   }
 
-  .step:hover {
+  .landing .step:hover {
     transform: translateX(3px);
   }
 
-  .step-command {
+  .landing .step-command {
     transition: border-color 160ms ease;
   }
 
-  .step:hover .step-command {
+  .landing .step:hover .step-command {
     border-color: var(--accent);
   }
 
-  .wordmark .logo-mark__ghost {
+  .landing .wordmark .logo-mark__ghost {
     transition: transform 220ms ease;
   }
 
-  .wordmark:hover .logo-mark__ghost {
+  .landing .wordmark:hover .logo-mark__ghost {
     transform: translate(1.2px, 0.8px);
   }
 
-  .shift-option:not([aria-pressed="true"]):hover {
+  .landing .shift-option:not([aria-pressed="true"]):hover {
     border-color: var(--accent);
     color: var(--accent);
   }
 
-  .shift-option[aria-pressed="true"]:hover {
+  .landing .shift-option[aria-pressed="true"]:hover {
     border-color: var(--accent);
     background: var(--accent);
   }
@@ -1164,7 +1166,7 @@ h2 {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .workspace-grid {
+  .landing .workspace-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1248,15 +1250,15 @@ h2 {
     gap: 0.4rem;
   }
 
-  .demo-terminal {
+  .landing .demo-terminal {
     box-shadow: 4px 4px 0 var(--accent);
   }
 
-  .demo-terminal__entry {
+  .landing .demo-terminal__entry {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .demo-terminal__workspace {
+  .landing .demo-terminal__workspace {
     grid-row: auto;
   }
 }
@@ -1293,38 +1295,38 @@ h2 {
     transform: none;
   }
 
-  .hero-field__fallback {
+  .landing .hero-field__fallback {
     transition: none !important;
   }
 
-  .shift-mark__ghost,
-  .logo-mark__ghost,
-  .terminal-caret {
+  .landing .shift-mark__ghost,
+  .landing .logo-mark__ghost,
+  .landing .terminal-caret {
     animation: none !important;
   }
 
-  .terminal-caret {
+  .landing .terminal-caret {
     opacity: 1;
   }
 
-  .motion-enhanced [data-reveal]:not(.is-revealed),
-  .motion-enhanced [data-reveal].is-revealed {
+  .motion-enhanced .landing [data-reveal]:not(.is-revealed),
+  .motion-enhanced .landing [data-reveal].is-revealed {
     opacity: 1 !important;
     translate: none !important;
     animation: none !important;
     transition: none !important;
   }
 
-  .feature-card:hover,
-  .step:hover,
-  .button--primary:hover,
-  .wordmark:hover .logo-mark__ghost {
+  .landing .feature-card:hover,
+  .landing .step:hover,
+  .landing .button--primary:hover,
+  .landing .wordmark:hover .logo-mark__ghost {
     transform: none !important;
   }
 
-  .reality-chip,
-  .shift-option,
-  .demo-projection {
+  .landing .reality-chip,
+  .landing .shift-option,
+  .landing .demo-projection {
     transition: none !important;
     animation: none !important;
   }

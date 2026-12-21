@@ -307,12 +307,46 @@ pub const TARGETS: [&str; 4] = [
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 pub const PAGES_WORKFLOW: &str = ".github/workflows/pages.yml";
 pub const RELEASE_WORKFLOW: &str = ".github/workflows/v-release.yml";
+pub const LANDING_MOTION_SCRIPT: &str = "assets/landing-motion.js";
+pub const LANDING_DEMO_SCRIPT: &str = "assets/landing-demo.js";
+pub const MAX_LANDING_SCRIPT_BYTES: usize = 25 * 1024;
 pub const LEGACY_OR_UNSUPPORTED_TERMS: &[&str] = &[
     "ctx",
     "environment",
     "crates.io",
     "cargo-binstall",
     "windows",
+];
+pub const LANDING_FORBIDDEN_DEPENDENCIES: &[&str] = &[
+    "http://",
+    "https://",
+    "//cdn",
+    "cdnjs",
+    "unpkg",
+    "jsdelivr",
+    "react",
+    "vue",
+    "gsap",
+    "three.js",
+    "webgl",
+    "analytics",
+    "gtag",
+    "googletagmanager",
+    "<video",
+    ".mp4",
+    "fetch(",
+    "xmlhttprequest",
+    "websocket",
+];
+pub const LANDING_FORBIDDEN_BEHAVIORS: &[&str] = &[
+    "settimeout",
+    "setinterval",
+    "wheel",
+    "scrollto",
+    "scrollinto",
+    "scrollby",
+    "touchmove",
+    "preventdefault",
 ];
 
 pub fn root() -> &'static Path {
@@ -352,6 +386,40 @@ pub fn assert_in_order(file: &str, content: &str, needles: &[&str]) {
             panic!("{file} must contain '{needle}' after the preceding required text");
         };
         offset += found + needle.len();
+    }
+}
+
+pub fn assert_contains_all(file: &str, content: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(content.contains(needle), "{file} must contain '{needle}'");
+    }
+}
+
+pub fn between<'a>(content: &'a str, start: &str, end: &str) -> &'a str {
+    let start_index = content
+        .find(start)
+        .unwrap_or_else(|| panic!("expected to find '{start}'"));
+    let after = &content[start_index..];
+    let end_index = after
+        .find(end)
+        .unwrap_or_else(|| panic!("expected to find '{end}' after '{start}'"));
+    &after[..end_index]
+}
+
+pub fn assert_landing_script_clean(file: &str, content: &str) {
+    assert_forbidden_terms_absent(file, content, LEGACY_OR_UNSUPPORTED_TERMS);
+    let lower = content.to_lowercase();
+    for forbidden in LANDING_FORBIDDEN_DEPENDENCIES {
+        assert!(
+            !lower.contains(forbidden),
+            "{file} must not depend on or reference '{forbidden}'"
+        );
+    }
+    for forbidden in LANDING_FORBIDDEN_BEHAVIORS {
+        assert!(
+            !lower.contains(forbidden),
+            "{file} must not run timers or hijack scrolling ('{forbidden}')"
+        );
     }
 }
 
