@@ -205,8 +205,17 @@ fn export_emits_pure_toml_to_stdout_and_supports_output_file() {
     let env = TestEnv::new();
     let paths = xdg_paths(&env);
 
-    let store_skill = seed_skill_dir(&paths.store_dir().join("skills"), "deploy", "# Deploy\n");
-    let store_rule = seed_rule_file(&paths.store_dir().join("rules"), "style.md", "# Style\n");
+    let local_skill = seed_skill_dir(
+        &env.workspaces_root.join("local-skills"),
+        "deploy",
+        "# Deploy\n",
+    );
+    let rule_path = paths.reality_rules_dir("itm").join("style.md");
+    seed_rule_file(
+        rule_path.parent().unwrap(),
+        "style.md",
+        "# Style\n\nStyle body\n",
+    );
 
     let mut manifest =
         RealityManifest::create_empty(&paths, "itm", Some("ITM workflows".into())).unwrap();
@@ -214,24 +223,29 @@ fn export_emits_pure_toml_to_stdout_and_supports_output_file() {
         name: "deploy".into(),
         description: Some("Deploy helper".into()),
         source: SkillSource::LocalStore {
-            origin: store_skill.clone(),
+            origin: local_skill.clone(),
             content_hash: Some("sha256:111".into()),
         },
-        resolved_path: Some(store_skill),
+        resolved_path: Some(local_skill),
     });
     manifest.rules.push(RuleEntry {
         slug: "style".into(),
         description: Some("Code style".into()),
         source: RuleSource::Store {
-            origin: store_rule.clone(),
+            origin: rule_path.clone(),
             content_hash: Some("sha256:222".into()),
         },
-        resolved_path: Some(store_rule),
+        resolved_path: Some(rule_path),
     });
     manifest.save(&paths).unwrap();
 
-    // Piped stdout export must be pure TOML with zero ANSI escapes or spinner chrome.
-    let assert = env.rlt().args(["export", "itm"]).assert().success();
+    // Piped stdout export must be pure portable TOML with zero ANSI escapes or spinner chrome.
+    let assert = env
+        .rlt()
+        .current_dir(&env.workspaces_root)
+        .args(["export", "itm"])
+        .assert()
+        .success();
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
     assert!(
         !stdout.contains('\x1b'),
@@ -245,24 +259,38 @@ fn export_emits_pure_toml_to_stdout_and_supports_output_file() {
         !stdout.contains('✓'),
         "stdout must not contain status chrome"
     );
+    assert!(!stdout.contains("created_at"));
+    assert!(!stdout.contains("resolved_path"));
+    assert!(!stdout.contains(env.data_home.to_str().unwrap()));
 
-    let parsed: RealityManifest =
-        toml::from_str(&stdout).expect("stdout must be valid manifest TOML");
-    assert_eq!(parsed.name, "itm");
-    assert_eq!(parsed.description.as_deref(), Some("ITM workflows"));
-    assert_eq!(parsed.skills.len(), 1);
-    assert_eq!(parsed.skills[0].name, "deploy");
-    assert_eq!(parsed.rules.len(), 1);
-    assert_eq!(parsed.rules[0].slug, "style");
+    let parsed: toml::Value =
+        toml::from_str(&stdout).expect("stdout must be valid portable manifest TOML");
+    assert_eq!(parsed["name"].as_str(), Some("itm"));
+    assert_eq!(parsed["description"].as_str(), Some("ITM workflows"));
+    assert_eq!(parsed["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["skills"][0]["name"].as_str(), Some("deploy"));
+    assert_eq!(parsed["skills"][0]["kind"].as_str(), Some("local-store"));
+    assert_eq!(
+        parsed["skills"][0]["origin"].as_str(),
+        Some("local-skills/deploy")
+    );
+    assert_eq!(parsed["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["rules"][0]["slug"].as_str(), Some("style"));
+    assert_eq!(
+        parsed["rules"][0]["content"].as_str(),
+        Some("# Style\n\nStyle body\n")
+    );
+    assert!(parsed["rules"][0].get("path").is_none());
 
     // Export to --output <path>.
     let out_file = env.workspaces_root.join("itm.reality.toml");
     env.rlt()
+        .current_dir(&env.workspaces_root)
         .args(["export", "itm", "--output", out_file.to_str().unwrap()])
         .assert()
         .success();
     let file_contents = fs::read_to_string(&out_file).unwrap();
-    let from_file: RealityManifest = toml::from_str(&file_contents).unwrap();
+    let from_file: toml::Value = toml::from_str(&file_contents).unwrap();
     assert_eq!(from_file, parsed);
 
     // Export --json exposes the renamed `reality` field and no legacy `env` field.
@@ -296,11 +324,24 @@ fn export_round_trips_into_create_from_file() {
     let env = TestEnv::new();
     let paths = xdg_paths(&env);
     let ws = env.create_git_workspace("ws-imported");
+    let project = env.workspaces_root.join("itm-project");
 
-    let store_skill = seed_skill_dir(&paths.store_dir().join("skills"), "deploy", "# Deploy\n");
-    let editable_skill =
-        seed_skill_dir(&env.workspaces_root.join("dev-skills"), "lint", "# Lint\n");
-    let store_rule = seed_rule_file(&paths.store_dir().join("rules"), "style.md", "# Style\n");
+    let local_skill = seed_skill_dir(
+        &project.join("skills"),
+        "deploy",
+        "---\nname: deploy\ndescription: Deploy helper\n---\n\n# Deploy\n",
+    );
+    let editable_skill = seed_skill_dir(
+        &project.join("skills"),
+        "lint",
+        "---\nname: lint\ndescription: Lint helper\n---\n\n# Lint\n",
+    );
+    let rule_path = paths.reality_rules_dir("itm").join("style.md");
+    seed_rule_file(
+        rule_path.parent().unwrap(),
+        "style.md",
+        "# Style\n\nCode style body\n",
+    );
 
     let mut source =
         RealityManifest::create_empty(&paths, "itm", Some("ITM baseline".into())).unwrap();
@@ -308,10 +349,10 @@ fn export_round_trips_into_create_from_file() {
         name: "deploy".into(),
         description: Some("Deploy helper".into()),
         source: SkillSource::LocalStore {
-            origin: store_skill.clone(),
+            origin: local_skill.clone(),
             content_hash: Some("sha256:aaa".into()),
         },
-        resolved_path: Some(store_skill.clone()),
+        resolved_path: Some(local_skill.clone()),
     });
     source.skills.push(SkillEntry {
         name: "lint".into(),
@@ -319,25 +360,31 @@ fn export_round_trips_into_create_from_file() {
         source: SkillSource::Editable {
             path: editable_skill.clone(),
         },
-        resolved_path: None,
+        resolved_path: Some(editable_skill.clone()),
     });
     source.rules.push(RuleEntry {
         slug: "style".into(),
         description: Some("Code style".into()),
         source: RuleSource::Store {
-            origin: store_rule.clone(),
+            origin: rule_path.clone(),
             content_hash: Some("sha256:bbb".into()),
         },
-        resolved_path: Some(store_rule.clone()),
+        resolved_path: Some(rule_path),
     });
     source.save(&paths).unwrap();
 
-    // Simulate shell pipe: capture pure stdout TOML and write it to a manifest file.
-    let exported = env.rlt().args(["export", "itm"]).assert().success();
-    let manifest_path = env.workspaces_root.join("itm.reality.toml");
+    // Simulate shell pipe: capture pure stdout TOML from the manifest directory and write it
+    // to a manifest file so relative path dependencies resolve beside it.
+    let exported = env
+        .rlt()
+        .current_dir(&project)
+        .args(["export", "itm"])
+        .assert()
+        .success();
+    let manifest_path = project.join("reality.toml");
     fs::write(&manifest_path, &exported.get_output().stdout).unwrap();
 
-    // Recreate under a new Reality name from the exported manifest.
+    // Recreate under a new Reality name from the exported manifest using the --file alias.
     env.rlt()
         .args([
             "create",
@@ -352,8 +399,49 @@ fn export_round_trips_into_create_from_file() {
     let imported = RealityManifest::load(&paths, "itm-copy").unwrap();
     assert_eq!(imported.name, "itm-copy");
     assert_eq!(imported.description.as_deref(), Some("ITM baseline"));
-    assert_eq!(imported.skills, source.skills);
-    assert_eq!(imported.rules, source.rules);
+    assert_eq!(imported.skills.len(), 2);
+    assert_eq!(imported.rules.len(), 1);
+
+    let deploy = imported
+        .skills
+        .iter()
+        .find(|skill| skill.name == "deploy")
+        .unwrap();
+    match &deploy.source {
+        SkillSource::LocalStore { origin, .. } => {
+            assert_eq!(origin, &local_skill.canonicalize().unwrap());
+        }
+        other => panic!("expected local-store source, got {other:?}"),
+    }
+    assert!(deploy
+        .resolved_path
+        .as_ref()
+        .unwrap()
+        .join("SKILL.md")
+        .is_file());
+
+    let lint = imported
+        .skills
+        .iter()
+        .find(|skill| skill.name == "lint")
+        .unwrap();
+    assert_eq!(
+        lint.source,
+        SkillSource::Editable {
+            path: editable_skill.canonicalize().unwrap()
+        }
+    );
+
+    let style = &imported.rules[0];
+    let stored_rule_path = paths.reality_rules_dir("itm-copy").join("style.md");
+    assert_eq!(
+        style.resolved_path.as_deref(),
+        Some(stored_rule_path.as_path())
+    );
+    assert_eq!(
+        fs::read_to_string(&stored_rule_path).unwrap(),
+        "# Style\n\nCode style body\n"
+    );
 
     // Imported Reality projects cleanly into a workspace.
     env.rlt()
@@ -364,6 +452,10 @@ fn export_round_trips_into_create_from_file() {
     assert!(ws.join(".agents/skills/deploy").is_symlink());
     assert!(ws.join(".agents/skills/lint").is_symlink());
     assert!(ws.join(".agents/rules/rlt-style.md").is_symlink());
+    assert_eq!(
+        fs::read_to_string(ws.join(".agents/rules/rlt-style.md")).unwrap(),
+        "# Style\n\nCode style body\n"
+    );
 
     // Duplicate Reality name with --file fails.
     env.rlt()
@@ -412,9 +504,6 @@ fn create_from_file_validates_schema_and_local_artifact_paths() {
         r#"
 name = "child"
 extends = "base"
-created_at = "2026-01-01T00:00:00Z"
-skills = []
-rules = []
 "#,
     )
     .unwrap();
@@ -432,11 +521,9 @@ rules = []
         format!(
             r#"
 name = "missing-skill"
-created_at = "2026-01-01T00:00:00Z"
 
 [[skills]]
 name = "ghost"
-[skills.source]
 kind = "editable"
 path = "{}"
 "#,
@@ -456,7 +543,7 @@ path = "{}"
         .stderr(predicate::str::contains("ghost"))
         .stderr(predicate::str::contains("does-not-exist-skill"));
 
-    // Missing store rule path.
+    // Missing editable rule path.
     let missing_rule_path = env.workspaces_root.join("does-not-exist-rule.md");
     let missing_rule_toml = env.workspaces_root.join("missing-rule.toml");
     fs::write(
@@ -464,13 +551,10 @@ path = "{}"
         format!(
             r#"
 name = "missing-rule"
-created_at = "2026-01-01T00:00:00Z"
 
 [[rules]]
 slug = "phantom"
-[rules.source]
-kind = "store"
-origin = "{}"
+path = "{}"
 "#,
             missing_rule_path.display()
         ),
@@ -494,70 +578,29 @@ fn create_from_file_materializes_local_store_artifacts_for_independence() {
     let env = TestEnv::new();
     let paths = xdg_paths(&env);
 
-    // Artifact with omitted `resolved_path` (origin points outside the Reality dir).
     let raw_skill = seed_skill_dir(
         &env.workspaces_root.join("raw-skills"),
         "helper",
-        "# Helper v1\n",
-    );
-    let raw_rule = seed_rule_file(
-        &env.workspaces_root.join("raw-rules"),
-        "tone.md",
-        "# Tone v1\n",
-    );
-
-    // Artifacts whose `resolved_path` points inside ANOTHER Reality directory.
-    let other_skill = seed_skill_dir(
-        &paths.reality_skills_dir("other"),
-        "sibling",
-        "# Sibling v1\n",
-    );
-    let other_rule = seed_rule_file(
-        &paths.reality_rules_dir("other"),
-        "other-rule.md",
-        "# Other v1\n",
+        "---\nname: helper\ndescription: Helper\n---\n\n# Helper v1\n",
     );
 
     let manifest_file = env.workspaces_root.join("independent.toml");
     fs::write(
         &manifest_file,
         format!(
-            r#"
+            r##"
 name = "template"
-created_at = "2026-01-01T00:00:00Z"
 
 [[skills]]
 name = "helper"
-[skills.source]
-kind = "local-store"
-origin = "{}"
-
-[[skills]]
-name = "sibling"
-resolved_path = "{}"
-[skills.source]
 kind = "local-store"
 origin = "{}"
 
 [[rules]]
 slug = "tone"
-[rules.source]
-kind = "store"
-origin = "{}"
-
-[[rules]]
-slug = "other-rule"
-resolved_path = "{}"
-[rules.source]
-kind = "store"
-origin = "{}"
-"#,
+content = "# Tone v1\n"
+"##,
             raw_skill.display(),
-            other_skill.display(),
-            other_skill.display(),
-            raw_rule.display(),
-            other_rule.display(),
-            other_rule.display(),
         ),
     )
     .unwrap();
@@ -573,42 +616,25 @@ origin = "{}"
         .success();
 
     let imported = RealityManifest::load(&paths, "isolated").unwrap();
-    let helper_dst = paths.reality_skills_dir("isolated").join("helper");
-    let sibling_dst = paths.reality_skills_dir("isolated").join("sibling");
+    let helper = &imported.skills[0];
+    let helper_store_path = helper.resolved_path.clone().unwrap();
+    assert!(helper_store_path.starts_with(paths.store_dir()));
+    assert_eq!(
+        fs::read_to_string(helper_store_path.join("SKILL.md")).unwrap(),
+        "---\nname: helper\ndescription: Helper\n---\n\n# Helper v1\n"
+    );
     let tone_dst = paths.reality_rules_dir("isolated").join("tone.md");
-    let other_rule_dst = paths.reality_rules_dir("isolated").join("other-rule.md");
-
-    assert_eq!(
-        imported.skills[0].resolved_path.as_deref(),
-        Some(helper_dst.as_path())
-    );
-    assert_eq!(
-        imported.skills[1].resolved_path.as_deref(),
-        Some(sibling_dst.as_path())
-    );
     assert_eq!(
         imported.rules[0].resolved_path.as_deref(),
         Some(tone_dst.as_path())
     );
-    assert_eq!(
-        imported.rules[1].resolved_path.as_deref(),
-        Some(other_rule_dst.as_path())
-    );
+    assert_eq!(fs::read_to_string(&tone_dst).unwrap(), "# Tone v1\n");
 
-    // Remove all external/other-Reality originals and verify the imported Reality remains self-contained.
+    // Remove the external local source and verify the imported Reality remains self-contained.
     fs::remove_dir_all(&raw_skill).unwrap();
-    fs::remove_file(&raw_rule).unwrap();
-    fs::remove_dir_all(&other_skill).unwrap();
-    fs::remove_file(&other_rule).unwrap();
-
     assert_eq!(
-        fs::read_to_string(helper_dst.join("SKILL.md")).unwrap(),
-        "# Helper v1\n"
-    );
-    assert_eq!(
-        fs::read_to_string(sibling_dst.join("SKILL.md")).unwrap(),
-        "# Sibling v1\n"
+        fs::read_to_string(helper_store_path.join("SKILL.md")).unwrap(),
+        "---\nname: helper\ndescription: Helper\n---\n\n# Helper v1\n"
     );
     assert_eq!(fs::read_to_string(&tone_dst).unwrap(), "# Tone v1\n");
-    assert_eq!(fs::read_to_string(&other_rule_dst).unwrap(), "# Other v1\n");
 }

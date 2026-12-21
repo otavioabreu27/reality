@@ -23,6 +23,7 @@ use crate::global::{
     adopt_global, clear_global_scope_binding, global_off, global_restore, global_shift,
     init_global, reconcile_global_projection, GlobalRefreshReport,
 };
+use crate::manifest::{create_from_manifest, export_reality};
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
@@ -52,19 +53,23 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Create a new closed Reality (empty, cloned via --from, or imported via --file).
+    /// Create a new closed Reality (empty, cloned via --from, or imported from a Reality Manifest).
     Create {
-        /// Reality name (ASCII alphanumeric, `-`, `_`).
-        name: String,
+        /// Reality name (required unless --from-file supplies one; ASCII alphanumeric, `-`, `_`).
+        #[arg(required_unless_present = "from_file")]
+        name: Option<String>,
         /// Optional description stored in the Reality manifest.
         #[arg(short, long)]
         description: Option<String>,
         /// Clone skills and rules from an existing Reality into a new independent copy.
-        #[arg(long, conflicts_with = "file")]
+        #[arg(long, conflicts_with = "from_file")]
         from: Option<String>,
-        /// Import skills and rules from a declarative TOML manifest file.
-        #[arg(long, conflicts_with = "from")]
-        file: Option<PathBuf>,
+        /// Import skills and rules from a portable Reality Manifest file.
+        #[arg(long = "from-file", alias = "file", conflicts_with = "from")]
+        from_file: Option<PathBuf>,
+        /// Override the Reality name when importing a Reality Manifest.
+        #[arg(long = "name", value_name = "REALITY", requires = "from_file")]
+        name_override: Option<String>,
     },
 
     /// List all managed Realities with package and bound workspace counts.
@@ -373,14 +378,16 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             name,
             description,
             from,
-            file,
+            from_file,
+            name_override,
         } => cmd_create(
             paths,
             ui,
-            &name,
+            name.as_deref(),
             description,
             from.as_deref(),
-            file.as_deref(),
+            from_file.as_deref(),
+            name_override.as_deref(),
         ),
         Commands::List => cmd_list(paths, ui),
         Commands::Remove { name, force } => cmd_remove(paths, ui, &name, force),
@@ -486,35 +493,64 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
 fn cmd_create<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
-    name: &str,
+    name: Option<&str>,
     description: Option<String>,
     from: Option<&str>,
-    file: Option<&Path>,
+    from_file: Option<&Path>,
+    name_override: Option<&str>,
 ) -> Result<()> {
     let started = Instant::now();
-    let label = match (from, file) {
-        (Some(src), _) => format!("Cloning reality '{src}' into '{name}'"),
-        (_, Some(path)) => format!("Importing reality '{name}' from {}", path.display()),
-        (None, None) => format!("Creating reality '{name}'"),
+    let manifest_source = from_file.is_some();
+    if name == Some(".") && manifest_source {
+        anyhow::bail!(
+            "positional '.' cannot be combined with --from-file/--file; pass the manifest path explicitly"
+        );
+    }
+
+    let label = if let Some(src) = from {
+        let target =
+            name.ok_or_else(|| anyhow::anyhow!("a Reality name is required when using --from"))?;
+        format!("Cloning reality '{src}' into '{target}'")
+    } else if let Some(path) = from_file {
+        format!("Importing reality from {}", path.display())
+    } else {
+        let target = name.ok_or_else(|| {
+            anyhow::anyhow!("a Reality name is required unless --from-file is used")
+        })?;
+        format!("Creating reality '{target}'")
     };
-    let manifest = ui.with_spinner(&label, || match (from, file) {
-        (Some(src), _) => RealityManifest::clone_from(paths, name, src, description),
-        (_, Some(path)) => RealityManifest::create_from_file(paths, name, path, description),
-        (None, None) => RealityManifest::create_empty(paths, name, description),
+
+    let manifest = ui.with_spinner(&label, || {
+        if let Some(src) = from {
+            let target = name
+                .ok_or_else(|| anyhow::anyhow!("a Reality name is required when using --from"))?;
+            RealityManifest::clone_from(paths, target, src, description)
+        } else if let Some(path) = from_file {
+            let positional_name = name.filter(|candidate| *candidate != ".");
+            let target_override = name_override.or(positional_name);
+            create_from_manifest(paths, target_override, path, description, ui)
+        } else {
+            let target = name.ok_or_else(|| {
+                anyhow::anyhow!("a Reality name is required unless --from-file is used")
+            })?;
+            RealityManifest::create_empty(paths, target, description)
+        }
     })?;
 
     if ui.is_json() {
         let json = serde_json::to_string_pretty(&manifest)?;
         ui.emit_json(&json);
     } else {
-        let msg = match (from, file) {
-            (Some(src), _) => format!("Cloned reality '{src}' into '{}'", manifest.name),
-            (_, Some(path)) => format!(
+        let msg = if let Some(src) = from {
+            format!("Cloned reality '{src}' into '{}'", manifest.name)
+        } else if let Some(path) = from_file {
+            format!(
                 "Imported reality '{}' from {}",
                 manifest.name,
                 path.display()
-            ),
-            (None, None) => format!("Created reality '{}'", manifest.name),
+            )
+        } else {
+            format!("Created reality '{}'", manifest.name)
         };
         ui.success(&msg, Some(started.elapsed()));
     }
@@ -973,7 +1009,23 @@ fn cmd_doctor<U: Ui>(paths: &XdgPaths, ui: &U, fix: bool) -> Result<()> {
 fn cmd_export<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, output: Option<&Path>) -> Result<()> {
     let started = Instant::now();
     let manifest = RealityManifest::load(paths, name)?;
-    let toml_str = manifest.to_toml_string()?;
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let base_dir = match output {
+        Some(path) => {
+            let absolute = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                cwd.join(path)
+            };
+            absolute
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| cwd.clone())
+        }
+        None => cwd,
+    };
+    let portable = export_reality(paths, &manifest, &base_dir)?;
+    let toml_str = portable.to_toml_string()?;
 
     match output {
         Some(path) => {
