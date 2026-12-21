@@ -23,7 +23,7 @@ use crate::global::{
     adopt_global, clear_global_scope_binding, global_off, global_restore, global_shift,
     init_global, reconcile_global_projection, GlobalRefreshReport,
 };
-use crate::manifest::{create_from_manifest, export_reality};
+use crate::manifest::{create_from_manifest, discover_manifest_path, export_reality};
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
@@ -55,7 +55,8 @@ pub struct Cli {
 pub enum Commands {
     /// Create a new closed Reality (empty, cloned via --from, or imported from a Reality Manifest).
     Create {
-        /// Reality name (required unless --from-file supplies one; ASCII alphanumeric, `-`, `_`).
+        /// Reality name, or `.` to discover the nearest reality.toml up to the Git root
+        /// (required unless --from-file supplies one; ASCII alphanumeric, `-`, `_`).
         #[arg(required_unless_present = "from_file")]
         name: Option<String>,
         /// Optional description stored in the Reality manifest.
@@ -67,9 +68,13 @@ pub enum Commands {
         /// Import skills and rules from a portable Reality Manifest file.
         #[arg(long = "from-file", alias = "file", conflicts_with = "from")]
         from_file: Option<PathBuf>,
-        /// Override the Reality name when importing a Reality Manifest.
-        #[arg(long = "name", value_name = "REALITY", requires = "from_file")]
+        /// Override the Reality name when importing a Reality Manifest (`--from-file` or `.`).
+        #[arg(long = "name", value_name = "REALITY")]
         name_override: Option<String>,
+        /// Perform a Workspace Reality Shift to the created Reality after success
+        /// (never affects the Global Scope).
+        #[arg(long)]
+        shift: bool,
     },
 
     /// List all managed Realities with package and bound workspace counts.
@@ -380,14 +385,18 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             from,
             from_file,
             name_override,
+            shift,
         } => cmd_create(
             paths,
             ui,
-            name.as_deref(),
-            description,
-            from.as_deref(),
-            from_file.as_deref(),
-            name_override.as_deref(),
+            CreateOptions {
+                name: name.as_deref(),
+                description,
+                from: from.as_deref(),
+                from_file: from_file.as_deref(),
+                name_override: name_override.as_deref(),
+                shift,
+            },
         ),
         Commands::List => cmd_list(paths, ui),
         Commands::Remove { name, force } => cmd_remove(paths, ui, &name, force),
@@ -490,28 +499,56 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
     }
 }
 
-fn cmd_create<U: Ui>(
-    paths: &XdgPaths,
-    ui: &U,
-    name: Option<&str>,
+struct CreateOptions<'a> {
+    name: Option<&'a str>,
     description: Option<String>,
-    from: Option<&str>,
-    from_file: Option<&Path>,
-    name_override: Option<&str>,
-) -> Result<()> {
+    from: Option<&'a str>,
+    from_file: Option<&'a Path>,
+    name_override: Option<&'a str>,
+    shift: bool,
+}
+
+fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Result<()> {
+    let CreateOptions {
+        name,
+        description,
+        from,
+        from_file,
+        name_override,
+        shift,
+    } = options;
     let started = Instant::now();
-    let manifest_source = from_file.is_some();
-    if name == Some(".") && manifest_source {
+    let discovery = name == Some(".");
+    if discovery && from_file.is_some() {
         anyhow::bail!(
             "positional '.' cannot be combined with --from-file/--file; pass the manifest path explicitly"
         );
     }
+    if discovery && from.is_some() {
+        anyhow::bail!(
+            "positional '.' selects Reality Manifest discovery and cannot be combined with --from"
+        );
+    }
+    if name_override.is_some() && !discovery && from_file.is_none() {
+        anyhow::bail!(
+            "--name can only be used with a Reality Manifest source (--from-file or positional '.')"
+        );
+    }
+
+    let resolved_from_file: Option<PathBuf> = if let Some(path) = from_file {
+        Some(path.to_path_buf())
+    } else if discovery {
+        let cwd = env::current_dir().context("failed to determine current directory")?;
+        Some(discover_manifest_path(&cwd)?)
+    } else {
+        None
+    };
 
     let label = if let Some(src) = from {
         let target =
             name.ok_or_else(|| anyhow::anyhow!("a Reality name is required when using --from"))?;
         format!("Cloning reality '{src}' into '{target}'")
-    } else if let Some(path) = from_file {
+    } else if let Some(path) = resolved_from_file.as_deref() {
         format!("Importing reality from {}", path.display())
     } else {
         let target = name.ok_or_else(|| {
@@ -525,7 +562,7 @@ fn cmd_create<U: Ui>(
             let target = name
                 .ok_or_else(|| anyhow::anyhow!("a Reality name is required when using --from"))?;
             RealityManifest::clone_from(paths, target, src, description)
-        } else if let Some(path) = from_file {
+        } else if let Some(path) = resolved_from_file.as_deref() {
             let positional_name = name.filter(|candidate| *candidate != ".");
             let target_override = name_override.or(positional_name);
             create_from_manifest(paths, target_override, path, description, ui)
@@ -537,13 +574,21 @@ fn cmd_create<U: Ui>(
         }
     })?;
 
+    let shift_outcome = if shift {
+        let outcome = perform_workspace_shift(paths, ui, &manifest.name, Vec::new())?;
+        warn_shift_collisions(ui, &outcome);
+        Some(outcome)
+    } else {
+        None
+    };
+
     if ui.is_json() {
         let json = serde_json::to_string_pretty(&manifest)?;
         ui.emit_json(&json);
     } else {
         let msg = if let Some(src) = from {
             format!("Cloned reality '{src}' into '{}'", manifest.name)
-        } else if let Some(path) = from_file {
+        } else if let Some(path) = resolved_from_file.as_deref() {
             format!(
                 "Imported reality '{}' from {}",
                 manifest.name,
@@ -553,6 +598,9 @@ fn cmd_create<U: Ui>(
             format!("Created reality '{}'", manifest.name)
         };
         ui.success(&msg, Some(started.elapsed()));
+    }
+    if let Some(outcome) = &shift_outcome {
+        emit_shift_success(ui, outcome, started);
     }
     Ok(())
 }
@@ -707,13 +755,19 @@ fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Resul
     Ok(())
 }
 
-fn cmd_shift<U: Ui>(
+struct WorkspaceShiftOutcome {
+    workspace: PathBuf,
+    reality: String,
+    targets: Vec<AgentTarget>,
+    report: ReconcileReport,
+}
+
+fn perform_workspace_shift<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     name: &str,
     target_overrides: Vec<AgentTarget>,
-) -> Result<()> {
-    let started = Instant::now();
+) -> Result<WorkspaceShiftOutcome> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
     let reality = RealityManifest::load(paths, name)?;
@@ -734,13 +788,6 @@ fn cmd_shift<U: Ui>(
         || reconcile_workspace(paths, &reality, &workspace, &targets, previous.as_ref()),
     )?;
 
-    for collision in &report.collisions {
-        ui.warn(&format!(
-            "skipped '{}' ({})",
-            collision.rel_path, collision.reason
-        ));
-    }
-
     let collision_labels: Vec<String> = report
         .collisions
         .iter()
@@ -750,33 +797,77 @@ fn cmd_shift<U: Ui>(
         reality: reality.name.clone(),
         targets: targets.clone(),
         projected_paths: report.projected_paths.clone(),
-        collisions: collision_labels.clone(),
+        collisions: collision_labels,
     };
     state.workspaces.insert(workspace.clone(), binding);
     state.save(paths)?;
 
+    Ok(WorkspaceShiftOutcome {
+        workspace,
+        reality: reality.name,
+        targets,
+        report,
+    })
+}
+
+fn warn_shift_collisions<U: Ui>(ui: &U, outcome: &WorkspaceShiftOutcome) {
+    for collision in &outcome.report.collisions {
+        ui.warn(&format!(
+            "skipped '{}' ({})",
+            collision.rel_path, collision.reason
+        ));
+    }
+}
+
+fn emit_shift_success<U: Ui>(ui: &U, outcome: &WorkspaceShiftOutcome, started: Instant) {
     if ui.is_json() {
+        return;
+    }
+    let targets_str = outcome
+        .targets
+        .iter()
+        .map(AgentTarget::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    ui.success(
+        &format!(
+            "Shifted to '{}' (targets: {})",
+            outcome.reality, targets_str
+        ),
+        Some(started.elapsed()),
+    );
+}
+
+fn cmd_shift<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    name: &str,
+    target_overrides: Vec<AgentTarget>,
+) -> Result<()> {
+    let started = Instant::now();
+    let outcome = perform_workspace_shift(paths, ui, name, target_overrides)?;
+    warn_shift_collisions(ui, &outcome);
+
+    if ui.is_json() {
+        let collision_labels: Vec<String> = outcome
+            .report
+            .collisions
+            .iter()
+            .map(|c| format!("{}: {}", c.rel_path, c.reason))
+            .collect();
         let status = StatusJson {
-            workspace: workspace.display().to_string(),
+            workspace: outcome.workspace.display().to_string(),
             bound: true,
-            reality: Some(reality.name),
+            reality: Some(outcome.reality.clone()),
             projection: ProjectionJson::from_slices(
-                &targets,
-                &report.projected_paths,
+                &outcome.targets,
+                &outcome.report.projected_paths,
                 &collision_labels,
             ),
         };
         ui.emit_json(&serde_json::to_string_pretty(&status)?);
     } else {
-        let targets_str = targets
-            .iter()
-            .map(AgentTarget::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        ui.success(
-            &format!("Shifted to '{}' (targets: {})", reality.name, targets_str),
-            Some(started.elapsed()),
-        );
+        emit_shift_success(ui, &outcome, started);
     }
     Ok(())
 }
