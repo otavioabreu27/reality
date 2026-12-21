@@ -234,6 +234,10 @@ fn landing_page_has_semantic_accessible_copy_feedback_and_reduced_motion() {
         js.contains("navigator.clipboard") && js.contains("writeText"),
         "site.js should implement clipboard copying"
     );
+    assert!(
+        js.contains("CustomEvent(\"reality:copy\"") && js.contains("bubbles: true"),
+        "site.js should announce copy clicks so the landing background can react"
+    );
 }
 
 #[test]
@@ -671,10 +675,15 @@ fn hero_shift_field_is_decorative_hero_scoped_and_has_css_fallback() {
         &styles,
         &[
             ".landing .hero-field {",
+            ".landing .hero-field::before {",
+            ".landing .hero-field.is-copy-pulse::before {",
+            "@keyframes field-copy-pulse",
             ".landing .hero-field::after {",
             ".landing .hero-field__canvas {",
             ".landing .hero-field__fallback {",
             ".landing .hero-field.is-live .hero-field__fallback {",
+            ".landing .hero-field.is-copy-pulse .hero-field__fallback {",
+            "@keyframes fallback-copy-pulse",
             "linear-gradient",
             "var(--paper)",
             "radial-gradient",
@@ -864,9 +873,9 @@ fn motion_script_implements_field_lifecycle_gating_and_accessibility_hooks() {
             "getContext(\"2d\")",
             "devicePixelRatio",
             "MAX_DPR = 2",
-            "MAX_PARALLAX = 18",
             "MIN_PARTICLES = 90",
             "MAX_PARTICLES = 140",
+            "PULSE_DURATION = 900",
             "requestAnimationFrame",
             "cancelAnimationFrame",
             "IntersectionObserver",
@@ -874,8 +883,11 @@ fn motion_script_implements_field_lifecycle_gating_and_accessibility_hooks() {
             "visibilityState",
             "isIntersecting",
             "prefers-reduced-motion: reduce",
-            "\"(hover: hover) and (pointer: fine)\"",
-            "pointermove",
+            "reality:copy",
+            "is-copy-pulse",
+            "animationend",
+            "field-copy-pulse",
+            "drawPulseRings",
             "createRadialGradient",
             "clearRect",
             "matchMedia",
@@ -883,11 +895,16 @@ fn motion_script_implements_field_lifecycle_gating_and_accessibility_hooks() {
     );
     assert!(
         js.contains("addEventListener(\"change\"") || js.contains("addListener"),
-        "the motion script should subscribe to reduced-motion and pointer media query changes"
+        "the motion script should subscribe to reduced-motion media query changes"
     );
     assert!(
-        js.contains("removeEventListener"),
-        "the motion script should detach pointer listeners when fine pointer or motion is disabled"
+        !js.contains("pointermove") && !js.contains("pointerleave") && !js.contains("MAX_PARALLAX"),
+        "the Shift field must not react to pointer movement"
+    );
+    assert!(
+        js.contains("document.addEventListener(\"reality:copy\"")
+            || js.contains("\"reality:copy\""),
+        "the Shift field must react to the copy action event"
     );
     assert!(
         !js.contains("data-shift-demo"),

@@ -4,7 +4,6 @@
   const doc = document;
   const root = doc.documentElement;
   const reduceQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const finePointerQuery = window.matchMedia("(hover: hover) and (pointer: fine)");
 
   const onMediaChange = (query, handler) => {
     if (typeof query.addEventListener === "function") {
@@ -27,8 +26,28 @@
   // unavailable or JavaScript is disabled.
   const initShiftField = () => {
     const field = doc.querySelector("[data-hero-field]");
+    if (!field) return;
+
+    let triggerCanvasPulse = () => {};
+
+    // The background responds only to the copy action, never to pointer movement.
+    const triggerCopyPulse = () => {
+      if (reduceQuery.matches) return;
+      field.classList.remove("is-copy-pulse");
+      void field.offsetWidth;
+      field.classList.add("is-copy-pulse");
+      triggerCanvasPulse();
+    };
+
+    doc.addEventListener("reality:copy", triggerCopyPulse);
+    field.addEventListener("animationend", (event) => {
+      if (event.animationName === "field-copy-pulse") {
+        field.classList.remove("is-copy-pulse");
+      }
+    });
+
     const canvas = doc.querySelector("[data-shift-field]");
-    if (!field || !canvas || typeof canvas.getContext !== "function") return;
+    if (!canvas || typeof canvas.getContext !== "function") return;
 
     let context = null;
     try {
@@ -40,7 +59,7 @@
 
     const TAU = Math.PI * 2;
     const MAX_DPR = 2;
-    const MAX_PARALLAX = 18;
+    const PULSE_DURATION = 900;
     const MIN_PARTICLES = 90;
     const MAX_PARTICLES = 140;
     const LINK_DISTANCE = 150;
@@ -63,12 +82,7 @@
     let inView = true;
     let visible = doc.visibilityState !== "hidden";
     let staticOnly = reduceQuery.matches;
-    let pointerBound = false;
-    let pointerTargetX = 0;
-    let pointerTargetY = 0;
-    let shiftX = 0;
-    let shiftY = 0;
-    let appliedTransform = "";
+    let pulseStart = -1;
 
     const rand = (min, max) => min + Math.random() * (max - min);
 
@@ -121,16 +135,16 @@
       if (!orbs.length) createOrbs();
     };
 
-    const drawOrbs = (time = 0) => {
+    const drawOrbs = (time = 0, energy = 0) => {
       const span = Math.max(width, height);
       for (let index = 0; index < orbs.length; index += 1) {
         const orb = orbs[index];
         const cx = orb.x * width;
         const cy = orb.y * height;
-        const pulse = 1 + Math.sin(time * 0.0007 + index * 1.7) * 0.08;
+        const pulse = 1 + Math.sin(time * 0.0007 + index * 1.7) * 0.08 + energy * 0.12;
         const radius = Math.max(64, span * orb.scale * pulse);
         const color = COLORS[orb.tone];
-        const alpha = orb.alpha * (0.9 + 0.1 * Math.sin(time * 0.0009 + index));
+        const alpha = orb.alpha * (0.9 + 0.1 * Math.sin(time * 0.0009 + index)) * (1 + energy * 0.9);
         const gradient = context.createRadialGradient(cx, cy, 0, cx, cy, radius);
         gradient.addColorStop(0, "rgba(" + color + ", " + alpha.toFixed(3) + ")");
         gradient.addColorStop(0.5, "rgba(" + color + ", " + (alpha * 0.4).toFixed(3) + ")");
@@ -142,9 +156,9 @@
       }
     };
 
-    const drawLinks = () => {
+    const drawLinks = (energy = 0) => {
       const maxDistanceSq = linkDistance * linkDistance;
-      context.lineWidth = 1.15;
+      context.lineWidth = 1.15 + energy * 1.0;
       for (let first = 0; first < particles.length; first += 1) {
         const a = particles[first];
         for (let second = first + 1; second < particles.length; second += 1) {
@@ -155,7 +169,7 @@
           if (distanceSq > maxDistanceSq) continue;
           const strength = 1 - Math.sqrt(distanceSq) / linkDistance;
           const tone = a.tone === "blue" || b.tone === "blue" ? COLORS.blue : COLORS.ink;
-          context.strokeStyle = "rgba(" + tone + ", " + (strength * LINK_ALPHA).toFixed(3) + ")";
+          context.strokeStyle = "rgba(" + tone + ", " + (strength * LINK_ALPHA * (1 + energy * 1.5)).toFixed(3) + ")";
           context.beginPath();
           context.moveTo(a.x, a.y);
           context.lineTo(b.x, b.y);
@@ -164,19 +178,40 @@
       }
     };
 
-    const drawParticles = () => {
+    const drawParticles = (energy = 0) => {
       for (const particle of particles) {
         if (particle.halo) {
+          const haloAlpha = particle.alpha * (0.22 + energy * 0.55);
           context.fillStyle =
-            "rgba(" + COLORS[particle.tone] + ", " + (particle.alpha * 0.22).toFixed(3) + ")";
+            "rgba(" + COLORS[particle.tone] + ", " + haloAlpha.toFixed(3) + ")";
           context.beginPath();
           context.arc(particle.x, particle.y, particle.radius * 4.2, 0, TAU);
           context.fill();
         }
-        context.fillStyle = "rgba(" + COLORS[particle.tone] + ", " + particle.alpha + ")";
+        const alpha = Math.min(1, particle.alpha * (1 + energy * 0.55));
+        context.fillStyle = "rgba(" + COLORS[particle.tone] + ", " + alpha.toFixed(3) + ")";
         context.beginPath();
         context.arc(particle.x, particle.y, particle.radius, 0, TAU);
         context.fill();
+      }
+    };
+
+    const drawPulseRings = (progress) => {
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const maxRadius = Math.hypot(width, height) * 0.56;
+      const base = Math.min(width, height) * 0.14;
+      const cx = width * 0.5;
+      const cy = height * 0.46;
+      for (let ring = 0; ring < 2; ring += 1) {
+        const local = Math.max(0, Math.min(1, eased - ring * 0.18));
+        if (local <= 0) continue;
+        const radius = base + (maxRadius - base) * local;
+        const alpha = (1 - progress) * (ring === 0 ? 0.62 : 0.34);
+        context.strokeStyle = "rgba(" + COLORS.blue + ", " + alpha.toFixed(3) + ")";
+        context.lineWidth = ring === 0 ? 2.6 : 1.7;
+        context.beginPath();
+        context.arc(cx, cy, radius, 0, TAU);
+        context.stroke();
       }
     };
 
@@ -184,17 +219,13 @@
       if (!width || !height) return;
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
       context.clearRect(0, 0, width, height);
-      drawOrbs(time);
-      drawLinks();
-      drawParticles();
-    };
-
-    const applyParallax = () => {
-      const next =
-        "translate3d(" + shiftX.toFixed(2) + "px, " + shiftY.toFixed(2) + "px, 0)";
-      if (next === appliedTransform) return;
-      appliedTransform = next;
-      canvas.style.transform = next;
+      const elapsed = pulseStart >= 0 ? time - pulseStart : PULSE_DURATION;
+      const pulse = elapsed >= 0 && elapsed < PULSE_DURATION ? elapsed / PULSE_DURATION : 1;
+      const energy = pulse < 1 ? Math.pow(1 - pulse, 2) : 0;
+      drawOrbs(time, energy);
+      drawLinks(energy);
+      drawParticles(energy);
+      if (pulse < 1) drawPulseRings(pulse);
     };
 
     const stepField = (dt) => {
@@ -216,18 +247,6 @@
       }
     };
 
-    const updateParallax = (dt) => {
-      if (!pointerBound && shiftX === 0 && shiftY === 0) return;
-      const ease = 1 - Math.exp(-dt * 5);
-      const targetX = Math.max(-1, Math.min(1, pointerTargetX)) * MAX_PARALLAX;
-      const targetY = Math.max(-1, Math.min(1, pointerTargetY)) * MAX_PARALLAX;
-      shiftX += (targetX - shiftX) * ease;
-      shiftY += (targetY - shiftY) * ease;
-      shiftX = Math.max(-MAX_PARALLAX, Math.min(MAX_PARALLAX, shiftX));
-      shiftY = Math.max(-MAX_PARALLAX, Math.min(MAX_PARALLAX, shiftY));
-      applyParallax();
-    };
-
     const shouldAnimate = () => !staticOnly && inView && visible;
 
     const render = (time) => {
@@ -236,7 +255,6 @@
       if (lastTime === 0) lastTime = time;
       const dt = Math.min(0.05, Math.max(0, (time - lastTime) / 1000));
       lastTime = time;
-      updateParallax(dt);
       stepField(dt);
       drawFrame(time);
       frameId = window.requestAnimationFrame(render);
@@ -260,35 +278,6 @@
       if (staticOnly) return;
       if (inView && visible) startLoop();
       else stopLoop();
-    };
-
-    const onPointerMove = (event) => {
-      if (!finePointerQuery.matches || staticOnly) return;
-      const rect = field.getBoundingClientRect();
-      if (rect.width < 1 || rect.height < 1) return;
-      const nx = (event.clientX - rect.left) / rect.width;
-      const ny = (event.clientY - rect.top) / rect.height;
-      pointerTargetX = Math.max(-1, Math.min(1, nx * 2 - 1));
-      pointerTargetY = Math.max(-1, Math.min(1, ny * 2 - 1));
-    };
-
-    const resetPointer = () => {
-      pointerTargetX = 0;
-      pointerTargetY = 0;
-    };
-
-    const syncPointer = () => {
-      const shouldBind = finePointerQuery.matches && !staticOnly;
-      if (shouldBind === pointerBound) return;
-      pointerBound = shouldBind;
-      if (shouldBind) {
-        window.addEventListener("pointermove", onPointerMove, { passive: true });
-        root.addEventListener("pointerleave", resetPointer, { passive: true });
-      } else {
-        window.removeEventListener("pointermove", onPointerMove);
-        root.removeEventListener("pointerleave", resetPointer);
-        resetPointer();
-      }
     };
 
     const resize = () => {
@@ -341,29 +330,24 @@
       refreshLoop();
     });
 
+    triggerCanvasPulse = () => {
+      pulseStart = window.performance.now();
+      refreshLoop();
+    };
+
     onMediaChange(reduceQuery, () => {
       staticOnly = reduceQuery.matches;
       if (staticOnly) {
         stopLoop();
-        resetPointer();
-        shiftX = 0;
-        shiftY = 0;
-        applyParallax();
-        syncPointer();
+        pulseStart = -1;
+        field.classList.remove("is-copy-pulse");
         drawFrame();
       } else {
-        syncPointer();
         refreshLoop();
       }
     });
 
-    onMediaChange(finePointerQuery, () => {
-      syncPointer();
-      if (!finePointerQuery.matches) resetPointer();
-    });
-
     resize();
-    syncPointer();
   };
 
   // Progressive-enhancement scroll reveals. Content is visible by default;

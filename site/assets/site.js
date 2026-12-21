@@ -43,6 +43,12 @@
     };
 
     button.addEventListener("click", async () => {
+      document.dispatchEvent(
+        new CustomEvent("reality:copy", {
+          bubbles: true,
+          detail: { targetId: button.dataset.copyTarget || "" },
+        })
+      );
       const text = button.dataset.copyText || target.textContent.trim();
       try {
         await copyText(text);
