@@ -2,4 +2,5 @@ pub mod cli;
 pub mod config;
 pub mod domain;
 pub mod projection;
+pub mod shell;
 pub mod ui;
