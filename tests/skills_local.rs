@@ -7,7 +7,13 @@ use common::TestEnv;
 use predicates::prelude::*;
 use serde_json::Value;
 
-fn create_skill_dir(base: &Path, dir_name: &str, name: &str, description: &str, body: &str) -> PathBuf {
+fn create_skill_dir(
+    base: &Path,
+    dir_name: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> PathBuf {
     let skill_dir = base.join(dir_name);
     fs::create_dir_all(skill_dir.join("scripts")).expect("create skill dirs");
     let skill_md = format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
@@ -28,30 +34,50 @@ fn install_local_store_skill_projects_and_lists_packages() {
         "# My Skill\nInitial body v1",
     );
 
-    env.ctx().args(["create", "work"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "work"])
+        .args(["shift", "work"])
         .assert()
         .success();
 
-    // Install into active workspace's environment.
-    env.ctx()
+    // Install into the active workspace Reality.
+    env.rlt()
         .current_dir(&ws)
         .args(["install", skill_src.to_str().unwrap()])
         .assert()
         .success()
         .stdout(predicate::str::contains("my-skill"));
 
+    // JSON install output exposes the `reality` field and no legacy `env` field.
+    let install_json = env
+        .rlt()
+        .current_dir(&ws)
+        .args(["install", skill_src.to_str().unwrap(), "--json"])
+        .assert()
+        .success();
+    let install_payload: Value =
+        serde_json::from_slice(&install_json.get_output().stdout).expect("valid install json");
+    assert_eq!(install_payload["reality"], "work");
+    assert!(install_payload.get("env").is_none());
+
     // Both default agent targets should have granular symlinks.
     let agents_link = ws.join(".agents/skills/my-skill");
     let claude_link = ws.join(".claude/skills/my-skill");
-    assert!(agents_link.symlink_metadata().unwrap().file_type().is_symlink());
-    assert!(claude_link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(agents_link
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(claude_link
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
 
     // Symlinks point into the central Skill Store, not the authoring directory.
     let target = fs::read_link(&agents_link).unwrap();
-    let store_dir = env.data_home.join("ctx/store");
+    let store_dir = env.data_home.join("reality/store");
     assert!(
         target.starts_with(&store_dir),
         "expected symlink target {} to live under store {}",
@@ -75,8 +101,8 @@ fn install_local_store_skill_projects_and_lists_packages() {
     assert!(projected_md.contains("Initial body v1"));
     assert!(!projected_md.contains("Mutated v2"));
 
-    // `ctx packages` (human and JSON) reports installed skill with store kind and description.
-    env.ctx()
+    // `rlt packages` (human and JSON) reports installed skill with store kind and description.
+    env.rlt()
         .current_dir(&ws)
         .args(["packages"])
         .assert()
@@ -86,7 +112,7 @@ fn install_local_store_skill_projects_and_lists_packages() {
         .stdout(predicate::str::contains("Performs helpful checks"));
 
     let out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["packages", "--json"])
         .assert()
@@ -111,11 +137,19 @@ fn install_editable_skill_reflects_live_edits_across_workspaces() {
         "# Live\nv1 content",
     );
 
-    env.ctx().args(["create", "dev"]).assert().success();
-    env.ctx().current_dir(&ws_a).args(["use", "dev"]).assert().success();
-    env.ctx().current_dir(&ws_b).args(["use", "dev"]).assert().success();
+    env.rlt().args(["create", "dev"]).assert().success();
+    env.rlt()
+        .current_dir(&ws_a)
+        .args(["shift", "dev"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws_b)
+        .args(["shift", "dev"])
+        .assert()
+        .success();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws_a)
         .args(["install", "-e", skill_src.to_str().unwrap()])
         .assert()
@@ -124,8 +158,14 @@ fn install_editable_skill_reflects_live_edits_across_workspaces() {
 
     let link_a = ws_a.join(".agents/skills/live-skill");
     let link_b = ws_b.join(".claude/skills/live-skill");
-    assert_eq!(fs::read_link(&link_a).unwrap(), skill_src.canonicalize().unwrap());
-    assert_eq!(fs::read_link(&link_b).unwrap(), skill_src.canonicalize().unwrap());
+    assert_eq!(
+        fs::read_link(&link_a).unwrap(),
+        skill_src.canonicalize().unwrap()
+    );
+    assert_eq!(
+        fs::read_link(&link_b).unwrap(),
+        skill_src.canonicalize().unwrap()
+    );
 
     // Edit SKILL.md and helper file directly without reinstalling.
     fs::write(
@@ -133,18 +173,28 @@ fn install_editable_skill_reflects_live_edits_across_workspaces() {
         "---\nname: live-skill\ndescription: Live editable skill\n---\n\n# Live\nv2 live edit\n",
     )
     .unwrap();
-    fs::write(skill_src.join("scripts/helper.sh"), "#!/bin/sh\necho v2-live\n").unwrap();
+    fs::write(
+        skill_src.join("scripts/helper.sh"),
+        "#!/bin/sh\necho v2-live\n",
+    )
+    .unwrap();
 
-    assert!(fs::read_to_string(link_a.join("SKILL.md")).unwrap().contains("v2 live edit"));
-    assert!(fs::read_to_string(link_b.join("SKILL.md")).unwrap().contains("v2 live edit"));
-    assert!(fs::read_to_string(link_b.join("scripts/helper.sh")).unwrap().contains("v2-live"));
+    assert!(fs::read_to_string(link_a.join("SKILL.md"))
+        .unwrap()
+        .contains("v2 live edit"));
+    assert!(fs::read_to_string(link_b.join("SKILL.md"))
+        .unwrap()
+        .contains("v2 live edit"));
+    assert!(fs::read_to_string(link_b.join("scripts/helper.sh"))
+        .unwrap()
+        .contains("v2-live"));
 
     env.assert_git_clean(&ws_a);
     env.assert_git_clean(&ws_b);
 
     let out = env
-        .ctx()
-        .args(["packages", "--env", "dev", "--json"])
+        .rlt()
+        .args(["packages", "--reality", "dev", "--json"])
         .assert()
         .success();
     let packages: Vec<Value> = serde_json::from_slice(&out.get_output().stdout).unwrap();
@@ -158,7 +208,7 @@ fn install_editable_skill_reflects_live_edits_across_workspaces() {
 }
 
 #[test]
-fn target_resolution_env_flag_vs_cwd_vs_missing_error() {
+fn target_resolution_reality_flag_vs_cwd_vs_missing_error() {
     let env = TestEnv::new();
     let unbound = env.create_plain_workspace("unbound");
     let bound = env.create_plain_workspace("bound");
@@ -173,47 +223,54 @@ fn target_resolution_env_flag_vs_cwd_vs_missing_error() {
         "# Target Skill",
     );
 
-    env.ctx().args(["create", "alpha"]).assert().success();
-    env.ctx().current_dir(&bound).args(["use", "alpha"]).assert().success();
+    env.rlt().args(["create", "alpha"]).assert().success();
+    env.rlt()
+        .current_dir(&bound)
+        .args(["shift", "alpha"])
+        .assert()
+        .success();
 
-    // Outside any bound workspace without --env fails clearly.
-    env.ctx()
+    // Outside any bound workspace without --reality fails clearly.
+    env.rlt()
         .current_dir(&unbound)
         .args(["install", skill_src.to_str().unwrap()])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no active environment"));
+        .stderr(predicate::str::contains("no active reality"));
 
-    env.ctx()
+    env.rlt()
         .current_dir(&unbound)
         .args(["packages"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no active environment"));
+        .stderr(predicate::str::contains("no active reality"));
 
-    env.ctx()
+    env.rlt()
         .current_dir(&unbound)
         .args(["uninstall", "target-skill"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("no active environment"));
+        .stderr(predicate::str::contains("no active reality"));
 
-    // Explicit --env works from an unbound workspace.
-    env.ctx()
+    // Explicit --reality works from an unbound workspace.
+    env.rlt()
         .current_dir(&unbound)
-        .args(["install", skill_src.to_str().unwrap(), "--env", "alpha"])
+        .args(["install", skill_src.to_str().unwrap(), "--reality", "alpha"])
         .assert()
         .success();
 
     // Active binding is resolved from nested subdirectories too.
-    env.ctx()
+    env.rlt()
         .current_dir(&nested)
         .args(["packages"])
         .assert()
         .success()
         .stdout(predicate::str::contains("target-skill"));
 
-    assert!(bound.join(".agents/skills/target-skill").symlink_metadata().is_ok());
+    assert!(bound
+        .join(".agents/skills/target-skill")
+        .symlink_metadata()
+        .is_ok());
     assert!(!unbound.join(".agents/skills/target-skill").exists());
 }
 
@@ -228,7 +285,7 @@ fn multi_workspace_fanout_and_uninstall_preserves_shared_store() {
         &env.workspaces_root,
         "shared-skill-src",
         "shared-skill",
-        "Used in both envs",
+        "Used in both realities",
         "# Shared Skill",
     );
     let extra_src = create_skill_dir(
@@ -239,24 +296,37 @@ fn multi_workspace_fanout_and_uninstall_preserves_shared_store() {
         "# Extra Skill",
     );
 
-    env.ctx().args(["create", "work"]).assert().success();
-    env.ctx().args(["create", "personal"]).assert().success();
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt().args(["create", "personal"]).assert().success();
 
-    env.ctx().current_dir(&work_1).args(["use", "work"]).assert().success();
-    env.ctx().current_dir(&work_2).args(["use", "work"]).assert().success();
-    env.ctx()
+    env.rlt()
+        .current_dir(&work_1)
+        .args(["shift", "work"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&work_2)
+        .args(["shift", "work"])
+        .assert()
+        .success();
+    env.rlt()
         .current_dir(&personal_1)
-        .args(["use", "personal"])
+        .args(["shift", "personal"])
         .assert()
         .success();
 
-    // Both environments install the same package -> share the same cached store path.
-    env.ctx()
-        .args(["install", shared_src.to_str().unwrap(), "--env", "work"])
+    // Both Realities install the same package -> share the same cached store path.
+    env.rlt()
+        .args(["install", shared_src.to_str().unwrap(), "--reality", "work"])
         .assert()
         .success();
-    env.ctx()
-        .args(["install", shared_src.to_str().unwrap(), "--env", "personal"])
+    env.rlt()
+        .args([
+            "install",
+            shared_src.to_str().unwrap(),
+            "--reality",
+            "personal",
+        ])
         .assert()
         .success();
 
@@ -268,26 +338,53 @@ fn multi_workspace_fanout_and_uninstall_preserves_shared_store() {
     assert_eq!(work1_store_target, personal_store_target);
 
     // Installing another skill into `work` refreshes both bound workspaces immediately.
-    env.ctx()
-        .args(["install", extra_src.to_str().unwrap(), "--env", "work"])
+    env.rlt()
+        .args(["install", extra_src.to_str().unwrap(), "--reality", "work"])
         .assert()
         .success();
-    assert!(work_1.join(".agents/skills/extra-skill").symlink_metadata().is_ok());
-    assert!(work_2.join(".claude/skills/extra-skill").symlink_metadata().is_ok());
+    assert!(work_1
+        .join(".agents/skills/extra-skill")
+        .symlink_metadata()
+        .is_ok());
+    assert!(work_2
+        .join(".claude/skills/extra-skill")
+        .symlink_metadata()
+        .is_ok());
     assert!(!personal_1.join(".agents/skills/extra-skill").exists());
 
     // Uninstall shared-skill from `work` -> gone in work_1 & work_2, intact in personal_1 and store.
-    env.ctx()
-        .args(["uninstall", "shared-skill", "--env", "work"])
+    let uninstall_out = env
+        .rlt()
+        .args(["uninstall", "shared-skill", "--reality", "work", "--json"])
         .assert()
         .success();
+    let uninstall_payload: Value =
+        serde_json::from_slice(&uninstall_out.get_output().stdout).expect("valid uninstall json");
+    assert_eq!(uninstall_payload["reality"], "work");
+    assert_eq!(uninstall_payload["uninstalled"], "shared-skill");
+    assert!(uninstall_payload.get("env").is_none());
 
-    assert!(work_1.join(".agents/skills/shared-skill").symlink_metadata().is_err());
-    assert!(work_1.join(".claude/skills/shared-skill").symlink_metadata().is_err());
-    assert!(work_2.join(".agents/skills/shared-skill").symlink_metadata().is_err());
-    assert!(work_2.join(".claude/skills/shared-skill").symlink_metadata().is_err());
+    assert!(work_1
+        .join(".agents/skills/shared-skill")
+        .symlink_metadata()
+        .is_err());
+    assert!(work_1
+        .join(".claude/skills/shared-skill")
+        .symlink_metadata()
+        .is_err());
+    assert!(work_2
+        .join(".agents/skills/shared-skill")
+        .symlink_metadata()
+        .is_err());
+    assert!(work_2
+        .join(".claude/skills/shared-skill")
+        .symlink_metadata()
+        .is_err());
 
-    assert!(personal_1.join(".agents/skills/shared-skill").symlink_metadata().is_ok());
+    assert!(personal_1
+        .join(".agents/skills/shared-skill")
+        .symlink_metadata()
+        .is_ok());
     assert!(personal_store_target.join("SKILL.md").is_file());
 
     env.assert_git_clean(&work_1);
@@ -295,8 +392,8 @@ fn multi_workspace_fanout_and_uninstall_preserves_shared_store() {
     env.assert_git_clean(&personal_1);
 
     // Uninstalling a non-existent skill fails clearly.
-    env.ctx()
-        .args(["uninstall", "shared-skill", "--env", "work"])
+    env.rlt()
+        .args(["uninstall", "shared-skill", "--reality", "work"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("not installed"));
@@ -327,10 +424,14 @@ fn collision_safety_preserves_git_tracked_and_unmanaged_skills() {
         "# Incoming",
     );
 
-    env.ctx().args(["create", "work"]).assert().success();
-    env.ctx().current_dir(&ws).args(["use", "work"]).assert().success();
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "work"])
+        .assert()
+        .success();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws)
         .args(["install", incoming.to_str().unwrap()])
         .assert()
@@ -340,12 +441,20 @@ fn collision_safety_preserves_git_tracked_and_unmanaged_skills() {
         .stderr(predicate::str::contains(".claude/skills/collide"));
 
     // Both existing files must remain completely untouched (not replaced with symlinks).
-    assert!(!tracked_dir.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(!tracked_dir
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(
         fs::read_to_string(tracked_dir.join("SKILL.md")).unwrap(),
         "repo-tracked-original\n"
     );
-    assert!(!unmanaged_dir.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(!unmanaged_dir
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(
         fs::read_to_string(unmanaged_dir.join("SKILL.md")).unwrap(),
         "unmanaged-local-original\n"
@@ -355,13 +464,13 @@ fn collision_safety_preserves_git_tracked_and_unmanaged_skills() {
 #[test]
 fn install_validates_skill_frontmatter_and_rejects_invalid_packages() {
     let env = TestEnv::new();
-    env.ctx().args(["create", "work"]).assert().success();
+    env.rlt().args(["create", "work"]).assert().success();
 
     // Missing SKILL.md
     let no_md = env.workspaces_root.join("no-md");
     fs::create_dir_all(&no_md).unwrap();
-    env.ctx()
-        .args(["install", no_md.to_str().unwrap(), "--env", "work"])
+    env.rlt()
+        .args(["install", no_md.to_str().unwrap(), "--reality", "work"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("SKILL.md"));
@@ -370,8 +479,8 @@ fn install_validates_skill_frontmatter_and_rejects_invalid_packages() {
     let no_fm = env.workspaces_root.join("no-fm");
     fs::create_dir_all(&no_fm).unwrap();
     fs::write(no_fm.join("SKILL.md"), "# Just markdown\n").unwrap();
-    env.ctx()
-        .args(["install", no_fm.to_str().unwrap(), "--env", "work"])
+    env.rlt()
+        .args(["install", no_fm.to_str().unwrap(), "--reality", "work"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("frontmatter"));
@@ -380,8 +489,8 @@ fn install_validates_skill_frontmatter_and_rejects_invalid_packages() {
     let no_desc = env.workspaces_root.join("no-desc");
     fs::create_dir_all(&no_desc).unwrap();
     fs::write(no_desc.join("SKILL.md"), "---\nname: only-name\n---\n").unwrap();
-    env.ctx()
-        .args(["install", no_desc.to_str().unwrap(), "--env", "work"])
+    env.rlt()
+        .args(["install", no_desc.to_str().unwrap(), "--reality", "work"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("description"));
@@ -389,9 +498,13 @@ fn install_validates_skill_frontmatter_and_rejects_invalid_packages() {
     // Missing name
     let no_name = env.workspaces_root.join("no-name");
     fs::create_dir_all(&no_name).unwrap();
-    fs::write(no_name.join("SKILL.md"), "---\ndescription: only desc\n---\n").unwrap();
-    env.ctx()
-        .args(["install", no_name.to_str().unwrap(), "--env", "work"])
+    fs::write(
+        no_name.join("SKILL.md"),
+        "---\ndescription: only desc\n---\n",
+    )
+    .unwrap();
+    env.rlt()
+        .args(["install", no_name.to_str().unwrap(), "--reality", "work"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("name"));
@@ -404,8 +517,8 @@ fn install_validates_skill_frontmatter_and_rejects_invalid_packages() {
         "---\nname: ../escape\ndescription: sneaky\n---\n",
     )
     .unwrap();
-    env.ctx()
-        .args(["install", bad_name.to_str().unwrap(), "--env", "work"])
+    env.rlt()
+        .args(["install", bad_name.to_str().unwrap(), "--reality", "work"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("invalid skill name"));
@@ -423,10 +536,14 @@ fn reinstall_switches_between_store_and_editable() {
         "# Switch v1",
     );
 
-    env.ctx().args(["create", "work"]).assert().success();
-    env.ctx().current_dir(&ws).args(["use", "work"]).assert().success();
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "work"])
+        .assert()
+        .success();
 
-    env.ctx()
+    env.rlt()
         .current_dir(&ws)
         .args(["install", skill_src.to_str().unwrap()])
         .assert()
@@ -435,18 +552,21 @@ fn reinstall_switches_between_store_and_editable() {
     let link = ws.join(".agents/skills/switch-skill");
     assert!(fs::read_link(&link)
         .unwrap()
-        .starts_with(env.data_home.join("ctx/store")));
+        .starts_with(env.data_home.join("reality/store")));
 
     // Reinstall with --editable -> symlink atomically switches to authoring dir.
-    env.ctx()
+    env.rlt()
         .current_dir(&ws)
         .args(["install", "--editable", skill_src.to_str().unwrap()])
         .assert()
         .success();
-    assert_eq!(fs::read_link(&link).unwrap(), skill_src.canonicalize().unwrap());
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        skill_src.canonicalize().unwrap()
+    );
 
     let out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["packages", "--json"])
         .assert()

@@ -2,11 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{EnvironmentManifest, SkillEntry, SkillSource};
+use crate::domain::{RealityManifest, SkillEntry, SkillSource};
 
 /// Validated metadata extracted from a Skill package's `SKILL.md` frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,8 +199,12 @@ pub fn compute_dir_hash(skill_dir: &Path) -> Result<String> {
     Ok(bytes_to_hex(&digest))
 }
 
-/// Store a validated skill directory immutably inside `$XDG_DATA_HOME/ctx/store/skills/<name>/<hash>`.
-pub fn store_skill_dir(paths: &XdgPaths, skill_name: &str, skill_dir: &Path) -> Result<StoredSkill> {
+/// Store a validated skill directory immutably inside `$XDG_DATA_HOME/reality/store/skills/<name>/<hash>`.
+pub fn store_skill_dir(
+    paths: &XdgPaths,
+    skill_name: &str,
+    skill_dir: &Path,
+) -> Result<StoredSkill> {
     let hex = compute_dir_hash(skill_dir)?;
     let content_hash = format!("sha256:{hex}");
     let bucket_dir = paths.store_dir().join("skills").join(skill_name);
@@ -253,10 +257,10 @@ pub fn store_skill_dir(paths: &XdgPaths, skill_name: &str, skill_dir: &Path) -> 
     })
 }
 
-/// Install a local skill directory into `env_name` (either cached in Skill Store or Editable).
+/// Install a local skill directory into `reality_name` (either cached in Skill Store or Editable).
 pub fn install_local_skill(
     paths: &XdgPaths,
-    env_name: &str,
+    reality_name: &str,
     local_path: &Path,
     editable: bool,
 ) -> Result<(SkillEntry, bool)> {
@@ -264,7 +268,7 @@ pub fn install_local_skill(
         .canonicalize()
         .with_context(|| format!("skill path does not exist: {}", local_path.display()))?;
     let meta = validate_skill_dir(&canonical_src)?;
-    let mut manifest = EnvironmentManifest::load(paths, env_name)?;
+    let mut manifest = RealityManifest::load(paths, reality_name)?;
 
     let (entry, reused_cache) = if editable {
         let entry = SkillEntry {
@@ -301,15 +305,19 @@ pub fn install_local_skill(
     Ok((entry, reused_cache))
 }
 
-/// Remove a skill from `env_name`'s manifest without deleting shared Skill Store entries.
-pub fn uninstall_skill(paths: &XdgPaths, env_name: &str, skill_name: &str) -> Result<SkillEntry> {
-    let mut manifest = EnvironmentManifest::load(paths, env_name)?;
+/// Remove a skill from `reality_name`'s manifest without deleting shared Skill Store entries.
+pub fn uninstall_skill(
+    paths: &XdgPaths,
+    reality_name: &str,
+    skill_name: &str,
+) -> Result<SkillEntry> {
+    let mut manifest = RealityManifest::load(paths, reality_name)?;
     let idx = manifest
         .skills
         .iter()
         .position(|s| s.name == skill_name)
         .ok_or_else(|| {
-            anyhow::anyhow!("skill '{skill_name}' is not installed in environment '{env_name}'")
+            anyhow::anyhow!("skill '{skill_name}' is not installed in Reality '{reality_name}'")
         })?;
     let removed = manifest.skills.remove(idx);
     manifest.save(paths)?;
@@ -342,8 +350,8 @@ fn collect_files_sorted(root: &Path, current: &Path, out: &mut Vec<PathBuf>) -> 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst)
         .with_context(|| format!("failed to create directory {}", dst.display()))?;
-    for entry in fs::read_dir(src)
-        .with_context(|| format!("failed to read directory {}", src.display()))?
+    for entry in
+        fs::read_dir(src).with_context(|| format!("failed to read directory {}", src.display()))?
     {
         let entry = entry?;
         let name = entry.file_name();

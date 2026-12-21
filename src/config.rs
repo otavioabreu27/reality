@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AgentTarget, write_atomic};
+use crate::domain::{write_atomic, AgentTarget};
 
-/// Standard XDG base directory layout for `ctx`.
+/// Standard XDG base directory layout for `rlt`.
 ///
 /// Honors `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `HOME` for hermetic testing
 /// and standard Linux/macOS user layouts.
@@ -29,13 +29,13 @@ impl XdgPaths {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir.join(".config"))
-            .join("ctx");
+            .join("reality");
 
         let data_dir = env::var_os("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir.join(".local/share"))
-            .join("ctx");
+            .join("reality");
 
         Ok(Self {
             config_dir,
@@ -46,48 +46,48 @@ impl XdgPaths {
 
     pub fn from_roots(home_dir: PathBuf, config_home: PathBuf, data_home: PathBuf) -> Self {
         Self {
-            config_dir: config_home.join("ctx"),
-            data_dir: data_home.join("ctx"),
+            config_dir: config_home.join("reality"),
+            data_dir: data_home.join("reality"),
             home_dir,
         }
     }
 
-    /// Global configuration file (`$XDG_CONFIG_HOME/ctx/config.toml`).
+    /// Global configuration file (`$XDG_CONFIG_HOME/reality/config.toml`).
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
     }
 
-    /// Directory containing all named environments (`$XDG_DATA_HOME/ctx/envs`).
-    pub fn envs_dir(&self) -> PathBuf {
-        self.data_dir.join("envs")
+    /// Directory containing all named Realities (`$XDG_DATA_HOME/reality/realities`).
+    pub fn realities_dir(&self) -> PathBuf {
+        self.data_dir.join("realities")
     }
 
-    /// Directory for a single named environment (`$XDG_DATA_HOME/ctx/envs/<name>`).
-    pub fn env_dir(&self, name: &str) -> PathBuf {
-        self.envs_dir().join(name)
+    /// Directory for a single named Reality (`$XDG_DATA_HOME/reality/realities/<name>`).
+    pub fn reality_dir(&self, name: &str) -> PathBuf {
+        self.realities_dir().join(name)
     }
 
-    /// Manifest file for a named environment (`$XDG_DATA_HOME/ctx/envs/<name>/env.toml`).
-    pub fn env_manifest_file(&self, name: &str) -> PathBuf {
-        self.env_dir(name).join("env.toml")
+    /// Manifest file for a named Reality (`$XDG_DATA_HOME/reality/realities/<name>/reality.toml`).
+    pub fn reality_manifest_file(&self, name: &str) -> PathBuf {
+        self.reality_dir(name).join("reality.toml")
     }
 
-    /// Directory for stored skills belonging to an environment.
-    pub fn env_skills_dir(&self, name: &str) -> PathBuf {
-        self.env_dir(name).join("skills")
+    /// Directory for stored skills belonging to a Reality.
+    pub fn reality_skills_dir(&self, name: &str) -> PathBuf {
+        self.reality_dir(name).join("skills")
     }
 
-    /// Directory for stored rules belonging to an environment.
-    pub fn env_rules_dir(&self, name: &str) -> PathBuf {
-        self.env_dir(name).join("rules")
+    /// Directory for stored rules belonging to a Reality.
+    pub fn reality_rules_dir(&self, name: &str) -> PathBuf {
+        self.reality_dir(name).join("rules")
     }
 
-    /// Central skill/rule content store (`$XDG_DATA_HOME/ctx/store`).
+    /// Central skill/rule content store (`$XDG_DATA_HOME/reality/store`).
     pub fn store_dir(&self) -> PathBuf {
         self.data_dir.join("store")
     }
 
-    /// Central binding registry (`$XDG_DATA_HOME/ctx/bindings.toml`).
+    /// Central bindings state file (`$XDG_DATA_HOME/reality/bindings.toml`).
     pub fn bindings_file(&self) -> PathBuf {
         self.data_dir.join("bindings.toml")
     }
@@ -97,7 +97,7 @@ impl XdgPaths {
         for dir in [
             &self.config_dir,
             &self.data_dir,
-            &self.envs_dir(),
+            &self.realities_dir(),
             &self.store_dir(),
         ] {
             fs::create_dir_all(dir)
@@ -134,10 +134,10 @@ impl XdgPaths {
     }
 }
 
-/// Global user configuration for `ctx`.
+/// Global user configuration for `rlt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
-    /// Agent targets activated by default when binding a workspace without `--target`.
+    /// Agent targets projected by default when binding a workspace without `--target`.
     #[serde(default = "default_targets")]
     pub default_targets: Vec<AgentTarget>,
 
@@ -146,7 +146,7 @@ pub struct Config {
     pub ignored_global_patterns: Vec<String>,
 
     /// Optional base URL override for `owner/repo` Git shorthands (defaults to `https://github.com`).
-    /// Overridden by the `CTX_GIT_BASE_URL` environment variable when set.
+    /// Overridden by the `RLT_GIT_BASE_URL` environment variable when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_base_url: Option<String>,
 }
@@ -173,9 +173,9 @@ impl Config {
 
     /// Resolve the effective Git base URL for `owner/repo` shorthands.
     ///
-    /// Precedence: `CTX_GIT_BASE_URL` env var -> `config.git_base_url` -> `https://github.com`.
+    /// Precedence: `RLT_GIT_BASE_URL` environment variable -> `config.git_base_url` -> `https://github.com`.
     pub fn effective_git_base_url(&self) -> String {
-        if let Ok(env_url) = env::var("CTX_GIT_BASE_URL") {
+        if let Ok(env_url) = env::var("RLT_GIT_BASE_URL") {
             let trimmed = env_url.trim();
             if !trimmed.is_empty() {
                 return trimmed.to_string();

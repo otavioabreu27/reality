@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use indicatif::{ProgressBar, ProgressStyle};
 
-/// Narrow user-feedback boundary for all `ctx` commands.
+/// Narrow user-feedback boundary for all `rlt` commands.
 ///
 /// Interactive TTY invocations render animated spinners and step rails on stderr.
 /// Non-TTY streams, `--quiet`, and `--json` suppress ANSI noise completely and
@@ -18,7 +18,7 @@ pub trait Ui {
     /// Returns true if `--json` is active.
     fn is_json(&self) -> bool;
 
-    /// Emit a step message (e.g. `• Resolving environment...`).
+    /// Emit a step message (e.g. `• Resolving reality...`).
     fn step(&self, msg: &str);
 
     /// Run a potentially slow operation with an optional spinner on interactive stderr.
@@ -191,7 +191,9 @@ impl Prompter for TerminalPrompter {
             for (pos, &idx) in visible.iter().enumerate() {
                 eprintln!("  [{}] {}", pos + 1, items[idx]);
             }
-            eprint!("Select items (e.g. 1,3 or 1-3 or all), or /<filter> to narrow (empty cancels): ");
+            eprint!(
+                "Select items (e.g. 1,3 or 1-3 or all), or /<filter> to narrow (empty cancels): "
+            );
             io::stderr().flush()?;
 
             let mut line = String::new();
@@ -230,7 +232,10 @@ impl Prompter for TerminalPrompter {
                     continue;
                 }
                 if let Some((start_s, end_s)) = token.split_once('-') {
-                    match (start_s.trim().parse::<usize>(), end_s.trim().parse::<usize>()) {
+                    match (
+                        start_s.trim().parse::<usize>(),
+                        end_s.trim().parse::<usize>(),
+                    ) {
                         (Ok(s), Ok(e)) if s >= 1 && e >= s && e <= visible.len() => {
                             for p in s..=e {
                                 let idx = visible[p - 1];

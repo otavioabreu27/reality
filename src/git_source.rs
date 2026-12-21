@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{EnvironmentManifest, SkillEntry, SkillSource, write_atomic};
+use crate::domain::{write_atomic, RealityManifest, SkillEntry, SkillSource};
 use crate::store::{store_skill_dir, validate_skill_dir};
 use crate::ui::{Prompter, Ui};
 
@@ -49,7 +49,7 @@ pub struct CommitSnapshot {
     pub skills: Vec<DiscoveredSkill>,
 }
 
-/// Outcome status for a single skill during `ctx update`.
+/// Outcome status for a single skill during `rlt update`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateStatus {
@@ -58,7 +58,7 @@ pub enum UpdateStatus {
     Pinned,
 }
 
-/// Detailed outcome for a single skill inspected by `ctx update`.
+/// Detailed outcome for a single skill inspected by `rlt update`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateItem {
     pub name: String,
@@ -73,16 +73,16 @@ pub struct UpdateItem {
     pub reason: Option<String>,
 }
 
-/// Aggregate result of `ctx update`.
+/// Aggregate result of `rlt update`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct UpdateReport {
-    pub env: String,
+    pub reality: String,
     pub items: Vec<UpdateItem>,
     pub updated_count: usize,
     pub refreshed_workspaces: usize,
 }
 
-/// Classify a raw `ctx install <target>` argument as either a local path or a Git spec.
+/// Classify a raw `rlt install <target>` argument as either a local path or a Git spec.
 pub fn classify_install_target(raw: &str, base_url: &str) -> Result<InstallTarget> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -288,10 +288,9 @@ pub fn resolve_git_skills<U: Ui>(
 
     // 2. Fetch upstream into bare repo cache (or fall back to cached refs if offline).
     let bare_repo = bare_repo_path(paths, &url_key);
-    let fetch_result = ui.with_spinner(
-        &format!("Fetching {}", spec.url),
-        || fetch_bare_repo(&spec.url, &bare_repo),
-    );
+    let fetch_result = ui.with_spinner(&format!("Fetching {}", spec.url), || {
+        fetch_bare_repo(&spec.url, &bare_repo)
+    });
 
     let fetched_ok = fetch_result.is_ok();
     if let Err(fetch_err) = fetch_result {
@@ -348,7 +347,10 @@ pub fn select_skills<P: Prompter>(
         let mut missing = Vec::new();
         for req in &spec.skills {
             if let Some(found) = snapshot.skills.iter().find(|s| s.name == *req) {
-                if !selected.iter().any(|s: &DiscoveredSkill| s.name == found.name) {
+                if !selected
+                    .iter()
+                    .any(|s: &DiscoveredSkill| s.name == found.name)
+                {
                     selected.push(found.clone());
                 }
             } else {
@@ -417,7 +419,7 @@ pub fn select_skills<P: Prompter>(
         .collect::<Vec<_>>()
         .join("\n");
     bail!(
-        "repository '{}' contains {} skills:\n{list}\nRe-run with `@<skill1,skill2>` (e.g. `ctx install {}@{}`) or pass `--all` to install all discovered skills.",
+        "repository '{}' contains {} skills:\n{list}\nRe-run with `@<skill1,skill2>` (e.g. `rlt install {}@{}`) or pass `--all` to install all discovered skills.",
         spec.url,
         snapshot.skills.len(),
         spec.raw,
@@ -425,15 +427,15 @@ pub fn select_skills<P: Prompter>(
     );
 }
 
-/// Write selected Git-backed skills into `env_name`'s manifest, locking commit SHA & content hash.
+/// Write selected Git-backed skills into `reality_name`'s manifest, locking commit SHA & content hash.
 pub fn install_git_skills(
     paths: &XdgPaths,
-    env_name: &str,
+    reality_name: &str,
     snapshot: &CommitSnapshot,
     selected: &[DiscoveredSkill],
     git_ref: Option<&str>,
 ) -> Result<Vec<SkillEntry>> {
-    let mut manifest = EnvironmentManifest::load(paths, env_name)?;
+    let mut manifest = RealityManifest::load(paths, reality_name)?;
     let mut entries = Vec::with_capacity(selected.len());
 
     for skill in selected {
@@ -463,30 +465,30 @@ pub fn install_git_skills(
     Ok(entries)
 }
 
-/// Check upstream refs for Git-backed skills in `env_name` and update newer commits.
+/// Check upstream refs for Git-backed skills in `reality_name` and update newer commits.
 ///
-/// Explicitly SHA-pinned skills are left unchanged unless re-pinned via `ctx install`.
-pub fn update_env_git_skills<U: Ui>(
+/// Explicitly SHA-pinned skills are left unchanged unless re-pinned via `rlt install`.
+pub fn update_reality_git_skills<U: Ui>(
     paths: &XdgPaths,
-    env_name: &str,
+    reality_name: &str,
     skill_filter: Option<&str>,
     ui: &U,
 ) -> Result<UpdateReport> {
-    let mut manifest = EnvironmentManifest::load(paths, env_name)?;
+    let mut manifest = RealityManifest::load(paths, reality_name)?;
 
     if let Some(target_name) = skill_filter {
         let Some(entry) = manifest.skills.iter().find(|s| s.name == target_name) else {
-            bail!("skill '{target_name}' is not installed in environment '{env_name}'");
+            bail!("skill '{target_name}' is not installed in Reality '{reality_name}'");
         };
         if !matches!(entry.source, SkillSource::Git { .. }) {
             bail!(
-                "skill '{target_name}' in environment '{env_name}' is not a Git-backed skill and cannot be updated with `ctx update`"
+                "skill '{target_name}' in Reality '{reality_name}' is not a Git-backed skill and cannot be updated with `rlt update`"
             );
         }
     }
 
     let mut report = UpdateReport {
-        env: env_name.to_string(),
+        reality: reality_name.to_string(),
         items: Vec::new(),
         updated_count: 0,
         refreshed_workspaces: 0,
@@ -568,9 +570,12 @@ pub fn update_env_git_skills<U: Ui>(
             .iter()
             .find(|s| s.name == skill.name)
             .or_else(|| {
-                subpath
-                    .as_deref()
-                    .and_then(|sp| snapshot.skills.iter().find(|s| s.subpath.as_deref() == Some(sp)))
+                subpath.as_deref().and_then(|sp| {
+                    snapshot
+                        .skills
+                        .iter()
+                        .find(|s| s.subpath.as_deref() == Some(sp))
+                })
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -616,7 +621,11 @@ pub fn update_env_git_skills<U: Ui>(
 
 /// Shorten a Git commit SHA to 12 characters for human-readable output.
 pub fn short_sha(sha: &str) -> &str {
-    if sha.len() > 12 { &sha[..12] } else { sha }
+    if sha.len() > 12 {
+        &sha[..12]
+    } else {
+        sha
+    }
 }
 
 fn url_cache_key(url: &str) -> String {
@@ -631,7 +640,9 @@ fn git_store_dir(paths: &XdgPaths) -> PathBuf {
 }
 
 fn bare_repo_path(paths: &XdgPaths, url_key: &str) -> PathBuf {
-    git_store_dir(paths).join("repos").join(format!("{url_key}.git"))
+    git_store_dir(paths)
+        .join("repos")
+        .join(format!("{url_key}.git"))
 }
 
 fn commit_snapshot_path(paths: &XdgPaths, url_key: &str, commit: &str) -> PathBuf {
@@ -642,7 +653,9 @@ fn commit_snapshot_path(paths: &XdgPaths, url_key: &str, commit: &str) -> PathBu
 }
 
 fn ref_cache_path(paths: &XdgPaths, url_key: &str) -> PathBuf {
-    git_store_dir(paths).join("refs").join(format!("{url_key}.json"))
+    git_store_dir(paths)
+        .join("refs")
+        .join(format!("{url_key}.json"))
 }
 
 fn load_commit_snapshot(
@@ -692,11 +705,7 @@ fn find_cached_snapshot_by_prefix(
     Ok(None)
 }
 
-fn save_commit_snapshot(
-    paths: &XdgPaths,
-    url_key: &str,
-    snapshot: &CommitSnapshot,
-) -> Result<()> {
+fn save_commit_snapshot(paths: &XdgPaths, url_key: &str, snapshot: &CommitSnapshot) -> Result<()> {
     let path = commit_snapshot_path(paths, url_key, &snapshot.commit);
     let json = serde_json::to_string_pretty(snapshot)?;
     write_atomic(&path, json.as_bytes())
@@ -806,10 +815,7 @@ fn fetch_bare_repo(url: &str, bare_repo: &Path) -> Result<()> {
 fn resolve_commit_in_bare_repo(bare_repo: &Path, git_ref: Option<&str>) -> Result<String> {
     let repo_str = bare_repo.to_string_lossy();
     let candidates: Vec<String> = match git_ref {
-        None => vec![
-            "refs/remotes/origin/HEAD".to_string(),
-            "HEAD".to_string(),
-        ],
+        None => vec!["refs/remotes/origin/HEAD".to_string(), "HEAD".to_string()],
         Some(r) => vec![
             format!("refs/tags/{r}^{{commit}}"),
             format!("refs/heads/{r}^{{commit}}"),
@@ -1002,11 +1008,7 @@ mod tests {
 
     #[test]
     fn parses_github_shorthand_with_skills_and_ref() {
-        let spec = parse_git_spec(
-            "acme/skills@rust,testing#v1.2.0",
-            "https://github.com",
-        )
-        .unwrap();
+        let spec = parse_git_spec("acme/skills@rust,testing#v1.2.0", "https://github.com").unwrap();
         assert_eq!(spec.url, "https://github.com/acme/skills.git");
         assert_eq!(spec.skills, vec!["rust", "testing"]);
         assert_eq!(spec.git_ref.as_deref(), Some("v1.2.0"));

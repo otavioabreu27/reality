@@ -7,25 +7,25 @@ use common::TestEnv;
 use predicates::prelude::*;
 use serde_json::Value;
 
-use ctx::config::XdgPaths;
-use ctx::domain::{
-    AgentTarget, EnvironmentManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
+use reality::config::XdgPaths;
+use reality::domain::{
+    AgentTarget, RealityManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
 };
-use ctx::projection::{
-    GIT_EXCLUDE_END, GIT_EXCLUDE_START, reconcile_all_bound_workspaces, reconcile_workspace,
+use reality::projection::{
+    reconcile_all_bound_workspaces, reconcile_workspace, GIT_EXCLUDE_END, GIT_EXCLUDE_START,
 };
 
 #[test]
-fn create_and_list_environments() {
+fn create_and_list_realities() {
     let env = TestEnv::new();
 
-    env.ctx()
+    env.rlt()
         .args(["create", "work", "--description", "Corporate workflows"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Created environment 'work'"));
+        .stdout(predicate::str::contains("Created reality 'work'"));
 
-    let manifest_path = env.env_manifest_path("work");
+    let manifest_path = env.reality_manifest_path("work");
     assert!(manifest_path.exists(), "manifest should exist on disk");
     let raw = fs::read_to_string(&manifest_path).unwrap();
     let parsed: toml::Value = toml::from_str(&raw).unwrap();
@@ -33,16 +33,16 @@ fn create_and_list_environments() {
     assert_eq!(parsed["skills"].as_array().unwrap().len(), 0);
     assert_eq!(parsed["rules"].as_array().unwrap().len(), 0);
 
-    env.ctx().args(["create", "personal"]).assert().success();
+    env.rlt().args(["create", "personal"]).assert().success();
 
-    env.ctx()
+    env.rlt()
         .args(["list"])
         .assert()
         .success()
         .stdout(predicate::str::contains("personal"))
         .stdout(predicate::str::contains("work"));
 
-    let out = env.ctx().args(["list", "--json"]).assert().success();
+    let out = env.rlt().args(["list", "--json"]).assert().success();
     let json: Vec<Value> = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(json.len(), 2);
     assert_eq!(json[0]["name"], "personal");
@@ -57,21 +57,49 @@ fn create_and_list_environments() {
 fn create_rejects_duplicate_and_invalid_names() {
     let env = TestEnv::new();
 
-    env.ctx().args(["create", "alpha"]).assert().success();
+    env.rlt().args(["create", "alpha"]).assert().success();
 
-    env.ctx()
+    env.rlt()
         .args(["create", "alpha"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("already exists"));
 
-    for bad in ["../escape", "bad/name", "-leading-dash", ".hidden", "has space", ""] {
-        env.ctx()
+    for bad in [
+        "../escape",
+        "bad/name",
+        "-leading-dash",
+        ".hidden",
+        "has space",
+        "",
+    ] {
+        env.rlt()
             .args(["create", "--", bad])
             .assert()
             .failure()
-            .stderr(predicate::str::contains("invalid environment name"));
+            .stderr(predicate::str::contains("invalid reality name"));
     }
+}
+
+#[test]
+fn shift_replaces_use_and_reality_flag_replaces_env() {
+    let env = TestEnv::new();
+
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
+        .args(["use", "work"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unrecognized subcommand"));
+    env.rlt()
+        .args(["packages", "--reality", "work"])
+        .assert()
+        .success();
+    env.rlt()
+        .args(["packages", "--env", "work"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unexpected argument"));
 }
 
 #[test]
@@ -80,23 +108,23 @@ fn use_status_and_clean_git_exclude() {
     let ws = env.create_git_workspace("repo-a");
     let gitignore_before = fs::read_to_string(ws.join(".gitignore")).unwrap();
 
-    env.ctx().args(["create", "work"]).assert().success();
+    env.rlt().args(["create", "work"]).assert().success();
 
     // Unbound status first.
     let unbound_out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["status", "--json"])
         .assert()
         .success();
     let unbound: Value = serde_json::from_slice(&unbound_out.get_output().stdout).unwrap();
     assert_eq!(unbound["bound"], false);
-    assert!(unbound["env"].is_null());
+    assert!(unbound["reality"].is_null());
 
-    // Activate environment with default targets (agents, claude).
-    env.ctx()
+    // Shift the workspace to the Reality with default targets (agents, claude).
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "work"])
+        .args(["shift", "work"])
         .assert()
         .success();
 
@@ -112,24 +140,24 @@ fn use_status_and_clean_git_exclude() {
     assert!(exclude.contains(GIT_EXCLUDE_END));
 
     let status_out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["status", "--json"])
         .assert()
         .success();
     let status: Value = serde_json::from_slice(&status_out.get_output().stdout).unwrap();
     assert_eq!(status["bound"], true);
-    assert_eq!(status["env"], "work");
+    assert_eq!(status["reality"], "work");
     assert_eq!(status["targets"], serde_json::json!(["agents", "claude"]));
 
-    // Activate with explicit --target override.
-    env.ctx()
+    // Shift with explicit --target override.
+    env.rlt()
         .current_dir(&ws)
-        .args(["use", "work", "--target", "claude"])
+        .args(["shift", "work", "--target", "claude"])
         .assert()
         .success();
     let status_out = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
         .args(["status", "--json"])
         .assert()
@@ -139,19 +167,27 @@ fn use_status_and_clean_git_exclude() {
 }
 
 #[test]
-fn concurrent_workspaces_and_direct_switching_stay_isolated() {
+fn concurrent_workspaces_and_direct_shifting_stay_isolated() {
     let env = TestEnv::new();
     let ws_a = env.create_git_workspace("ws-a");
     let ws_b = env.create_git_workspace("ws-b");
 
-    env.ctx().args(["create", "corp"]).assert().success();
-    env.ctx().args(["create", "oss"]).assert().success();
+    env.rlt().args(["create", "corp"]).assert().success();
+    env.rlt().args(["create", "oss"]).assert().success();
 
-    env.ctx().current_dir(&ws_a).args(["use", "corp"]).assert().success();
-    env.ctx().current_dir(&ws_b).args(["use", "oss"]).assert().success();
+    env.rlt()
+        .current_dir(&ws_a)
+        .args(["shift", "corp"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws_b)
+        .args(["shift", "oss"])
+        .assert()
+        .success();
 
     let status_a: Value = serde_json::from_slice(
-        &env.ctx()
+        &env.rlt()
             .current_dir(&ws_a)
             .args(["status", "--json"])
             .assert()
@@ -161,7 +197,7 @@ fn concurrent_workspaces_and_direct_switching_stay_isolated() {
     )
     .unwrap();
     let status_b: Value = serde_json::from_slice(
-        &env.ctx()
+        &env.rlt()
             .current_dir(&ws_b)
             .args(["status", "--json"])
             .assert()
@@ -170,14 +206,18 @@ fn concurrent_workspaces_and_direct_switching_stay_isolated() {
             .stdout,
     )
     .unwrap();
-    assert_eq!(status_a["env"], "corp");
-    assert_eq!(status_b["env"], "oss");
+    assert_eq!(status_a["reality"], "corp");
+    assert_eq!(status_b["reality"], "oss");
 
-    // Directly switch ws_a from corp -> oss; ws_b stays untouched.
-    env.ctx().current_dir(&ws_a).args(["use", "oss"]).assert().success();
+    // Directly shift ws_a from corp -> oss; ws_b stays untouched.
+    env.rlt()
+        .current_dir(&ws_a)
+        .args(["shift", "oss"])
+        .assert()
+        .success();
 
     let list: Vec<Value> = serde_json::from_slice(
-        &env.ctx()
+        &env.rlt()
             .args(["list", "--json"])
             .assert()
             .success()
@@ -197,18 +237,26 @@ fn off_cleans_binding_and_git_exclude_in_git_and_non_git_dirs() {
     let git_ws = env.create_git_workspace("git-off");
     let plain_ws = env.create_plain_workspace("plain-off");
 
-    env.ctx().args(["create", "dev"]).assert().success();
+    env.rlt().args(["create", "dev"]).assert().success();
 
     // Git workspace.
-    env.ctx().current_dir(&git_ws).args(["use", "dev"]).assert().success();
+    env.rlt()
+        .current_dir(&git_ws)
+        .args(["shift", "dev"])
+        .assert()
+        .success();
     assert!(env.read_git_exclude(&git_ws).contains(GIT_EXCLUDE_START));
 
-    env.ctx().current_dir(&git_ws).args(["off"]).assert().success();
+    env.rlt()
+        .current_dir(&git_ws)
+        .args(["off"])
+        .assert()
+        .success();
     assert!(!env.read_git_exclude(&git_ws).contains(GIT_EXCLUDE_START));
     env.assert_git_clean(&git_ws);
 
     let status: Value = serde_json::from_slice(
-        &env.ctx()
+        &env.rlt()
             .current_dir(&git_ws)
             .args(["status", "--json"])
             .assert()
@@ -220,10 +268,18 @@ fn off_cleans_binding_and_git_exclude_in_git_and_non_git_dirs() {
     assert_eq!(status["bound"], false);
 
     // Non-Git workspace.
-    env.ctx().current_dir(&plain_ws).args(["use", "dev"]).assert().success();
-    env.ctx().current_dir(&plain_ws).args(["off"]).assert().success();
+    env.rlt()
+        .current_dir(&plain_ws)
+        .args(["shift", "dev"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&plain_ws)
+        .args(["off"])
+        .assert()
+        .success();
     let plain_status: Value = serde_json::from_slice(
-        &env.ctx()
+        &env.rlt()
             .current_dir(&plain_ws)
             .args(["status", "--json"])
             .assert()
@@ -242,25 +298,27 @@ fn off_works_from_nested_subdirectory_of_bound_workspace() {
     let nested = git_ws.join("packages/api/src");
     fs::create_dir_all(&nested).unwrap();
 
-    env.ctx().args(["create", "nested-env"]).assert().success();
-    env.ctx()
+    env.rlt().args(["create", "nested-env"]).assert().success();
+    env.rlt()
         .current_dir(&git_ws)
-        .args(["use", "nested-env"])
+        .args(["shift", "nested-env"])
         .assert()
         .success();
     assert!(env.read_git_exclude(&git_ws).contains(GIT_EXCLUDE_START));
 
-    // Deactivate from a deeply nested subdirectory.
-    env.ctx()
+    // Unbind from a deeply nested subdirectory.
+    env.rlt()
         .current_dir(&nested)
         .args(["off"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Deactivated 'nested-env'"));
+        .stdout(predicate::str::contains(
+            "Unbound workspace from 'nested-env'",
+        ));
 
     assert!(!env.read_git_exclude(&git_ws).contains(GIT_EXCLUDE_START));
     let status: Value = serde_json::from_slice(
-        &env.ctx()
+        &env.rlt()
             .current_dir(&git_ws)
             .args(["status", "--json"])
             .assert()
@@ -278,32 +336,40 @@ fn remove_refuses_when_bound_and_force_unbinds_cleanly() {
     let ws1 = env.create_git_workspace("bound-1");
     let ws2 = env.create_git_workspace("bound-2");
 
-    env.ctx().args(["create", "temp-env"]).assert().success();
-    env.ctx().current_dir(&ws1).args(["use", "temp-env"]).assert().success();
-    env.ctx().current_dir(&ws2).args(["use", "temp-env"]).assert().success();
+    env.rlt().args(["create", "temp-env"]).assert().success();
+    env.rlt()
+        .current_dir(&ws1)
+        .args(["shift", "temp-env"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws2)
+        .args(["shift", "temp-env"])
+        .assert()
+        .success();
 
     // Refuses deletion without --force and lists blocking workspaces.
-    env.ctx()
+    env.rlt()
         .args(["remove", "temp-env"])
         .assert()
         .failure()
         .stderr(predicate::str::contains(ws1.to_string_lossy().as_ref()))
         .stderr(predicate::str::contains(ws2.to_string_lossy().as_ref()));
 
-    assert!(env.env_manifest_path("temp-env").exists());
+    assert!(env.reality_manifest_path("temp-env").exists());
 
     // --force unbinds and unprojects both workspaces before deleting.
-    env.ctx()
+    env.rlt()
         .args(["remove", "temp-env", "--force"])
         .assert()
         .success();
 
-    assert!(!env.env_manifest_path("temp-env").exists());
+    assert!(!env.reality_manifest_path("temp-env").exists());
     assert!(!env.read_git_exclude(&ws1).contains(GIT_EXCLUDE_START));
     assert!(!env.read_git_exclude(&ws2).contains(GIT_EXCLUDE_START));
 
     let s1: Value = serde_json::from_slice(
-        &env.ctx()
+        &env.rlt()
             .current_dir(&ws1)
             .args(["status", "--json"])
             .assert()
@@ -320,19 +386,26 @@ fn quiet_and_json_modes_emit_no_ansi_escape_sequences_on_stdout() {
     let env = TestEnv::new();
     let ws = env.create_git_workspace("ansi-check");
 
-    let create_out = env.ctx().args(["create", "clean", "--quiet"]).assert().success();
+    let create_out = env
+        .rlt()
+        .args(["create", "clean", "--quiet"])
+        .assert()
+        .success();
     assert!(create_out.get_output().stdout.is_empty());
 
     let use_json = env
-        .ctx()
+        .rlt()
         .current_dir(&ws)
-        .args(["use", "clean", "--json"])
+        .args(["shift", "clean", "--json"])
         .assert()
         .success();
     let stdout = String::from_utf8(use_json.get_output().stdout.clone()).unwrap();
-    assert!(!stdout.contains('\x1b'), "stdout must not contain ANSI escapes");
+    assert!(
+        !stdout.contains('\x1b'),
+        "stdout must not contain ANSI escapes"
+    );
     let parsed: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(parsed["env"], "clean");
+    assert_eq!(parsed["reality"], "clean");
 }
 
 #[test]
@@ -350,7 +423,11 @@ fn projection_engine_projects_symlinks_protects_git_tracked_and_fans_out() {
     // Seed a real skill dir and rule file outside the workspaces.
     let skill_src = env.home.join("src-skill");
     fs::create_dir_all(&skill_src).unwrap();
-    fs::write(skill_src.join("SKILL.md"), "---\nname: demo\ndescription: demo\n---\n").unwrap();
+    fs::write(
+        skill_src.join("SKILL.md"),
+        "---\nname: demo\ndescription: demo\n---\n",
+    )
+    .unwrap();
     let rule_src = env.home.join("demo-rule.md");
     fs::write(&rule_src, "# Always be concise\n").unwrap();
 
@@ -366,13 +443,21 @@ fn projection_engine_projects_symlinks_protects_git_tracked_and_fans_out() {
     fs::create_dir_all(exclude_path.parent().unwrap()).unwrap();
     fs::write(&exclude_path, "# custom user line\n*.local\n").unwrap();
 
-    // Create env and bind both workspaces while empty.
-    env.ctx().args(["create", "shared"]).assert().success();
-    env.ctx().current_dir(&ws1).args(["use", "shared"]).assert().success();
-    env.ctx().current_dir(&ws2).args(["use", "shared"]).assert().success();
+    // Create a Reality and bind both workspaces while empty.
+    env.rlt().args(["create", "shared"]).assert().success();
+    env.rlt()
+        .current_dir(&ws1)
+        .args(["shift", "shared"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws2)
+        .args(["shift", "shared"])
+        .assert()
+        .success();
 
     // Add a skill and rule to the manifest and fan out to all bound workspaces.
-    let mut manifest = EnvironmentManifest::load(&paths, "shared").unwrap();
+    let mut manifest = RealityManifest::load(&paths, "shared").unwrap();
     manifest.skills.push(SkillEntry {
         name: "demo".to_string(),
         description: Some("Demo skill".to_string()),
@@ -400,36 +485,37 @@ fn projection_engine_projects_symlinks_protects_git_tracked_and_fans_out() {
         "repo-owned\n"
     );
     assert!(ws1.join(".claude/skills/demo").is_symlink());
-    assert!(ws1.join(".agents/rules/ctx-concise.md").is_symlink());
-    assert!(ws1.join(".claude/rules/ctx-concise.md").is_symlink());
+    assert!(ws1.join(".agents/rules/rlt-concise.md").is_symlink());
+    assert!(ws1.join(".claude/rules/rlt-concise.md").is_symlink());
     assert!(env.read_git_exclude(&ws1).contains("*.local"));
     env.assert_git_clean(&ws1);
 
     // ws2: all 4 symlinks projected cleanly.
     assert!(ws2.join(".agents/skills/demo").is_symlink());
     assert!(ws2.join(".claude/skills/demo").is_symlink());
-    assert!(ws2.join(".agents/rules/ctx-concise.md").is_symlink());
-    assert!(ws2.join(".claude/rules/ctx-concise.md").is_symlink());
+    assert!(ws2.join(".agents/rules/rlt-concise.md").is_symlink());
+    assert!(ws2.join(".claude/rules/rlt-concise.md").is_symlink());
     env.assert_git_clean(&ws2);
 
-    // Switching ws2 to an empty env removes all previously projected symlinks cleanly.
-    env.ctx().args(["create", "empty"]).assert().success();
-    env.ctx().current_dir(&ws2).args(["use", "empty"]).assert().success();
+    // Shifting ws2 to an empty Reality removes all previously projected symlinks cleanly.
+    env.rlt().args(["create", "empty"]).assert().success();
+    env.rlt()
+        .current_dir(&ws2)
+        .args(["shift", "empty"])
+        .assert()
+        .success();
     assert!(!Path::new(&ws2.join(".agents/skills/demo")).exists());
     assert!(!Path::new(&ws2.join(".claude/skills/demo")).exists());
-    assert!(!Path::new(&ws2.join(".agents/rules/ctx-concise.md")).exists());
-    assert!(!Path::new(&ws2.join(".claude/rules/ctx-concise.md")).exists());
+    assert!(!Path::new(&ws2.join(".agents/rules/rlt-concise.md")).exists());
+    assert!(!Path::new(&ws2.join(".claude/rules/rlt-concise.md")).exists());
     env.assert_git_clean(&ws2);
 
     // Direct reconcile_workspace call for codex-override target synthesizes AGENTS.override.md.
-    let report = reconcile_workspace(
-        &paths,
-        &manifest,
-        &ws2,
-        &[AgentTarget::CodexOverride],
-        None,
-    )
-    .unwrap();
-    assert_eq!(report.projected_paths, vec!["AGENTS.override.md".to_string()]);
+    let report =
+        reconcile_workspace(&paths, &manifest, &ws2, &[AgentTarget::CodexOverride], None).unwrap();
+    assert_eq!(
+        report.projected_paths,
+        vec!["AGENTS.override.md".to_string()]
+    );
     assert!(ws2.join("AGENTS.override.md").is_file());
 }
