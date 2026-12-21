@@ -1,0 +1,450 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+
+use crate::config::XdgPaths;
+use crate::domain::{
+    AgentTarget, BindingsState, EnvironmentManifest, RuleEntry, SkillEntry, WorkspaceBinding,
+    write_atomic,
+};
+
+pub const GIT_EXCLUDE_START: &str = "# >>> ctx managed projection";
+pub const GIT_EXCLUDE_END: &str = "# <<< ctx managed projection";
+
+/// A single desired projected entry relative to a workspace root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedEntry {
+    /// Relative path inside the workspace (e.g. `.agents/skills/my-skill`).
+    pub rel_path: String,
+    /// Target filesystem path for the symlink.
+    pub source_path: PathBuf,
+}
+
+/// Collision recorded when a desired projection path is already owned by the repo or user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Collision {
+    pub rel_path: String,
+    pub reason: String,
+}
+
+/// Outcome of reconciling a workspace projection.
+#[derive(Debug, Clone, Default)]
+pub struct ReconcileReport {
+    pub projected_paths: Vec<String>,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub collisions: Vec<Collision>,
+    pub git_excluded: bool,
+}
+
+/// Compute desired granular symlink projections for an environment and target list.
+pub fn compute_desired_entries(
+    paths: &XdgPaths,
+    env: &EnvironmentManifest,
+    targets: &[AgentTarget],
+) -> Vec<ProjectedEntry> {
+    let mut entries = Vec::new();
+
+    for target in targets {
+        let Some(dot_dir) = target.dot_dir() else {
+            // `codex-override` is synthesized by the rules slice (#4), not granular symlinks.
+            continue;
+        };
+
+        for skill in &env.skills {
+            if let Some(src) = resolve_skill_source(paths, &env.name, skill) {
+                entries.push(ProjectedEntry {
+                    rel_path: format!("{dot_dir}/skills/{}", skill.name),
+                    source_path: src,
+                });
+            }
+        }
+
+        for rule in &env.rules {
+            if let Some(src) = resolve_rule_source(paths, &env.name, rule) {
+                entries.push(ProjectedEntry {
+                    rel_path: format!("{dot_dir}/rules/ctx-{}.md", rule.slug),
+                    source_path: src,
+                });
+            }
+        }
+    }
+
+    entries
+}
+
+fn resolve_skill_source(paths: &XdgPaths, env_name: &str, skill: &SkillEntry) -> Option<PathBuf> {
+    if let Some(resolved) = &skill.resolved_path {
+        return Some(resolved.clone());
+    }
+    match &skill.source {
+        crate::domain::SkillSource::Editable { path } => Some(path.clone()),
+        crate::domain::SkillSource::LocalStore { .. } | crate::domain::SkillSource::Git { .. } => {
+            Some(paths.env_skills_dir(env_name).join(&skill.name))
+        }
+    }
+}
+
+fn resolve_rule_source(paths: &XdgPaths, env_name: &str, rule: &RuleEntry) -> Option<PathBuf> {
+    if let Some(resolved) = &rule.resolved_path {
+        return Some(resolved.clone());
+    }
+    match &rule.source {
+        crate::domain::RuleSource::Editable { path } => Some(path.clone()),
+        crate::domain::RuleSource::Store { .. } => {
+            Some(paths.env_rules_dir(env_name).join(format!("{}.md", rule.slug)))
+        }
+    }
+}
+
+/// Transactional projection reconciliation for a single workspace.
+///
+/// - Removes any previously managed projected paths no longer desired.
+/// - Refuses to overwrite Git-tracked or unmanaged user files (recording a `Collision`).
+/// - Creates/replaces managed symlinks atomically (temp symlink + rename).
+/// - Maintains the delimited managed block in `.git/info/exclude` without touching `.gitignore`.
+pub fn reconcile_workspace(
+    paths: &XdgPaths,
+    env: &EnvironmentManifest,
+    workspace: &Path,
+    targets: &[AgentTarget],
+    previous_binding: Option<&WorkspaceBinding>,
+) -> Result<ReconcileReport> {
+    let desired = compute_desired_entries(paths, env, targets);
+    let desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
+
+    let mut report = ReconcileReport::default();
+
+    // 1. Clean up stale managed projection paths from the prior binding.
+    if let Some(prev) = previous_binding {
+        for old_rel in &prev.projected_paths {
+            if !desired_set.contains(old_rel.as_str()) {
+                let abs = workspace.join(old_rel);
+                if remove_managed_entry(&abs)? {
+                    report.removed.push(old_rel.clone());
+                }
+                cleanup_empty_ancestors(&abs, workspace);
+            }
+        }
+    }
+
+    // 2. Materialize desired entries atomically, respecting collisions.
+    for entry in desired {
+        let abs = workspace.join(&entry.rel_path);
+
+        if is_git_tracked(workspace, &entry.rel_path) {
+            report.collisions.push(Collision {
+                rel_path: entry.rel_path,
+                reason: "path is tracked in Git".to_string(),
+            });
+            continue;
+        }
+
+        if path_exists_or_symlink(&abs) && !is_symlink(&abs) {
+            report.collisions.push(Collision {
+                rel_path: entry.rel_path,
+                reason: "unmanaged file or directory already exists".to_string(),
+            });
+            continue;
+        }
+
+        if is_symlink(&abs) {
+            let was_managed = previous_binding
+                .map(|p| p.projected_paths.iter().any(|r| r == &entry.rel_path))
+                .unwrap_or(false);
+            let same_target = fs::read_link(&abs)
+                .map(|t| t == entry.source_path)
+                .unwrap_or(false);
+            if !was_managed && !same_target {
+                report.collisions.push(Collision {
+                    rel_path: entry.rel_path,
+                    reason: "unmanaged symlink already exists".to_string(),
+                });
+                continue;
+            }
+            if same_target {
+                report.projected_paths.push(entry.rel_path);
+                continue;
+            }
+        }
+
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create projection directory {}", parent.display())
+            })?;
+        }
+        create_or_replace_symlink(&entry.source_path, &abs)?;
+        report.added.push(entry.rel_path.clone());
+        report.projected_paths.push(entry.rel_path);
+    }
+
+    // 3. Maintain the managed local `.git/info/exclude` block if inside a Git repo.
+    if let Some(exclude_path) = find_git_info_exclude(workspace) {
+        let exclude_entries = compute_exclude_entries(targets, &report.projected_paths);
+        write_managed_exclude_block(&exclude_path, &exclude_entries)?;
+        report.git_excluded = true;
+    }
+
+    Ok(report)
+}
+
+/// Remove all managed projected entries and the local Git exclude block for a workspace.
+pub fn unproject_workspace(workspace: &Path, binding: &WorkspaceBinding) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+
+    for rel in &binding.projected_paths {
+        let abs = workspace.join(rel);
+        if remove_managed_entry(&abs)? {
+            removed.push(rel.clone());
+        }
+        cleanup_empty_ancestors(&abs, workspace);
+    }
+
+    if let Some(exclude_path) = find_git_info_exclude(workspace) {
+        remove_managed_exclude_block(&exclude_path)?;
+    }
+
+    Ok(removed)
+}
+
+/// Reconcile every living workspace currently bound to `env_name` and persist updated bindings.
+pub fn reconcile_all_bound_workspaces(
+    paths: &XdgPaths,
+    env_name: &str,
+) -> Result<Vec<(PathBuf, ReconcileReport)>> {
+    let env = EnvironmentManifest::load(paths, env_name)?;
+    let mut state = BindingsState::load(paths)?;
+    let bound_roots = state.living_workspaces_for(env_name);
+
+    let mut results = Vec::new();
+    for root in bound_roots {
+        let prev = state.workspaces.get(&root).cloned();
+        let targets = prev
+            .as_ref()
+            .map(|b| b.targets.clone())
+            .unwrap_or_default();
+        let report = reconcile_workspace(paths, &env, &root, &targets, prev.as_ref())?;
+        state.workspaces.insert(
+            root.clone(),
+            WorkspaceBinding {
+                env: env_name.to_string(),
+                targets,
+                projected_paths: report.projected_paths.clone(),
+                collisions: report
+                    .collisions
+                    .iter()
+                    .map(|c| format!("{}: {}", c.rel_path, c.reason))
+                    .collect(),
+            },
+        );
+        results.push((root, report));
+    }
+
+    state.save(paths)?;
+    Ok(results)
+}
+
+fn compute_exclude_entries(targets: &[AgentTarget], projected_paths: &[String]) -> Vec<String> {
+    let mut lines: BTreeSet<String> = BTreeSet::new();
+    for p in projected_paths {
+        lines.insert(format!("/{p}"));
+    }
+    // When binding an empty environment (or before skills/rules are added), keep a marker
+    // comment for each active target inside the managed block so git exclude initialization
+    // is visible and reversible on `ctx off`.
+    if lines.is_empty() {
+        let target_list = targets
+            .iter()
+            .map(AgentTarget::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.insert(format!("# active targets: {target_list}"));
+    }
+    lines.into_iter().collect()
+}
+
+/// Locate `.git/info/exclude` for a workspace, supporting standard repos and git worktrees.
+pub fn find_git_info_exclude(workspace: &Path) -> Option<PathBuf> {
+    let dot_git = workspace.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git.join("info/exclude"));
+    }
+    if dot_git.is_file() {
+        let contents = fs::read_to_string(&dot_git).ok()?;
+        let gitdir_str = contents.trim().strip_prefix("gitdir:")?.trim();
+        let gitdir = if Path::new(gitdir_str).is_absolute() {
+            PathBuf::from(gitdir_str)
+        } else {
+            workspace.join(gitdir_str)
+        };
+        // Linked worktrees may share common info/exclude via `commondir`.
+        let common_dir_file = gitdir.join("commondir");
+        if common_dir_file.is_file() {
+            if let Ok(common_rel) = fs::read_to_string(common_dir_file) {
+                let common = gitdir.join(common_rel.trim());
+                return Some(common.join("info/exclude"));
+            }
+        }
+        return Some(gitdir.join("info/exclude"));
+    }
+    None
+}
+
+/// Check if `rel_path` is tracked by Git inside `workspace`.
+pub fn is_git_tracked(workspace: &Path, rel_path: &str) -> bool {
+    if find_git_info_exclude(workspace).is_none() {
+        return false;
+    }
+    Command::new("git")
+        .current_dir(workspace)
+        .args(["ls-files", "--error-unmatch", "--", rel_path])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Replace or append the managed block in `.git/info/exclude`, preserving all user lines.
+pub fn write_managed_exclude_block(exclude_path: &Path, entries: &[String]) -> Result<()> {
+    let existing = if exclude_path.exists() {
+        fs::read_to_string(exclude_path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let stripped = strip_managed_block(&existing);
+    let mut out = stripped;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(GIT_EXCLUDE_START);
+    out.push('\n');
+    for entry in entries {
+        out.push_str(entry);
+        out.push('\n');
+    }
+    out.push_str(GIT_EXCLUDE_END);
+    out.push('\n');
+
+    write_atomic(exclude_path, out.as_bytes())
+}
+
+/// Remove the managed block from `.git/info/exclude`, preserving all user lines.
+pub fn remove_managed_exclude_block(exclude_path: &Path) -> Result<()> {
+    if !exclude_path.exists() {
+        return Ok(());
+    }
+    let existing = fs::read_to_string(exclude_path)
+        .with_context(|| format!("failed to read {}", exclude_path.display()))?;
+    if !existing.contains(GIT_EXCLUDE_START) {
+        return Ok(());
+    }
+    let stripped = strip_managed_block(&existing);
+    write_atomic(exclude_path, stripped.as_bytes())
+}
+
+fn strip_managed_block(content: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    for line in content.lines() {
+        if line.trim() == GIT_EXCLUDE_START {
+            in_block = true;
+            continue;
+        }
+        if in_block && line.trim() == GIT_EXCLUDE_END {
+            in_block = false;
+            continue;
+        }
+        if !in_block {
+            out.push(line);
+        }
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        let mut s = out.join("\n");
+        s.push('\n');
+        s
+    }
+}
+
+fn path_exists_or_symlink(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+fn is_symlink(path: &Path) -> bool {
+    path.symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn remove_managed_entry(path: &Path) -> Result<bool> {
+    if is_symlink(path) || path.is_file() {
+        fs::remove_file(path)
+            .with_context(|| format!("failed to remove managed entry {}", path.display()))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn cleanup_empty_ancestors(path: &Path, stop_at: &Path) {
+    let mut current = path.parent();
+    while let Some(dir) = current {
+        if dir == stop_at || !dir.starts_with(stop_at) {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            // Directory is non-empty or cannot be removed; stop walking up.
+            break;
+        }
+        current = dir.parent();
+    }
+}
+
+/// Create or atomically replace a symlink at `dst` pointing to `src`.
+#[cfg(unix)]
+fn create_or_replace_symlink(src: &Path, dst: &Path) -> Result<()> {
+    let parent = dst
+        .parent()
+        .with_context(|| format!("destination has no parent: {}", dst.display()))?;
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("link");
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let tmp_link = parent.join(format!(".{file_name}.ctx-tmp.{pid}.{nanos}"));
+
+    std::os::unix::fs::symlink(src, &tmp_link).with_context(|| {
+        format!(
+            "failed to create temp symlink {} -> {}",
+            tmp_link.display(),
+            src.display()
+        )
+    })?;
+
+    fs::rename(&tmp_link, dst).with_context(|| {
+        let _ = fs::remove_file(&tmp_link);
+        format!("failed to replace symlink {}", dst.display())
+    })
+}
+
+#[cfg(not(unix))]
+fn create_or_replace_symlink(src: &Path, dst: &Path) -> Result<()> {
+    if is_symlink(dst) {
+        fs::remove_file(dst)?;
+    }
+    if src.is_dir() {
+        std::os::windows::fs::symlink_dir(src, dst)?;
+    } else {
+        std::os::windows::fs::symlink_file(src, dst)?;
+    }
+    Ok(())
+}
