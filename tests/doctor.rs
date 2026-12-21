@@ -364,6 +364,59 @@ fn doctor_detects_manually_replaced_projection_and_does_not_overwrite_it() {
 }
 
 #[test]
+fn doctor_hint_points_to_shift_when_projection_symlink_is_retargeted() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+    let ws = env.create_git_workspace("retargeted-projection-ws");
+    let skill_src = env.home.join("skills/delta");
+    fs::create_dir_all(&skill_src).unwrap();
+    fs::write(skill_src.join("SKILL.md"), "---\nname: delta\n---\n").unwrap();
+
+    env.rlt().args(["create", "delta"]).assert().success();
+    let mut manifest = RealityManifest::load(&paths, "delta").unwrap();
+    manifest.skills.push(SkillEntry {
+        name: "delta".to_string(),
+        description: None,
+        source: SkillSource::Editable {
+            path: skill_src.clone(),
+        },
+        resolved_path: Some(skill_src),
+    });
+    manifest.save(&paths).unwrap();
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "delta"])
+        .assert()
+        .success();
+
+    // Point the projected symlink at an unexpected directory.
+    let link_path = ws.join(".agents/skills/delta");
+    let other = env.home.join("skills/other");
+    fs::create_dir_all(&other).unwrap();
+    fs::remove_file(&link_path).unwrap();
+    symlink(&other, &link_path).unwrap();
+
+    let out = env.rlt().args(["doctor", "--json"]).assert().failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let hint = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "replaced_symlink")
+        .filter_map(|f| f["hint"].as_str())
+        .find(|hint| hint.contains("Inspect the symlink"))
+        .expect("retargeted projection should include a symlink hint");
+    assert!(
+        hint.contains("rlt shift"),
+        "doctor hint should point to `rlt shift`: {hint}"
+    );
+    assert!(
+        !hint.contains("rlt use"),
+        "doctor hint must not mention the removed `rlt use` command: {hint}"
+    );
+}
+
+#[test]
 fn doctor_reports_missing_reality_and_nonzero_exit() {
     let env = TestEnv::new();
     let ws = env.create_git_workspace("missing-reality-ws");

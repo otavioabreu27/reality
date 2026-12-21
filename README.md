@@ -89,6 +89,7 @@ Check what is active with `rlt status`, or detach the Workspace with `rlt off`.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — build, test, and contribution workflow.
 - [GLOSSARY.md](GLOSSARY.md) — the vocabulary used throughout Reality: **Reality**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
 - [docs/adr/](docs/adr/) — architecture decisions, including the brand, closed-reality model, and distribution strategy.
+- [docs/deploy.md](docs/deploy.md) — maintainer deploy runbook for the deferred public launch steps.
 
 The planned public home is the [Reality website](https://otavioabreu27.github.io/reality/) and the source lives at [github.com/otavioabreu27/reality](https://github.com/otavioabreu27/reality).
 

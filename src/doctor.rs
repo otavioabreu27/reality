@@ -269,7 +269,7 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
                             ),
                             path: Some(path_str),
                             hint: Some(
-                                "Inspect the symlink and remove or fix it manually before re-running `rlt use`."
+                                "Inspect the symlink and remove or fix it manually before re-running `rlt shift`."
                                     .to_string(),
                             ),
                         });
