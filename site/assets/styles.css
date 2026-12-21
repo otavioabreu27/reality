@@ -221,9 +221,61 @@ svg {
   color: var(--accent);
 }
 
-.hero {
+.landing .hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   padding-top: clamp(3rem, 6.5vw, 5.75rem);
   padding-bottom: clamp(4rem, 8vw, 7rem);
+}
+
+.landing .hero-inner {
+  position: relative;
+  z-index: 1;
+}
+
+.landing .hero-field {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.landing .hero-field::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 42%;
+  background: linear-gradient(to bottom, rgba(247, 248, 250, 0), var(--paper) 92%);
+  pointer-events: none;
+}
+
+.landing .hero-field__canvas {
+  position: absolute;
+  top: -12px;
+  left: -12px;
+  width: calc(100% + 24px);
+  height: calc(100% + 24px);
+  display: block;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.landing .hero-field__fallback {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(38rem 26rem at 78% 18%, rgba(26, 70, 255, 0.12), transparent 68%),
+    radial-gradient(30rem 22rem at 16% 62%, rgba(11, 13, 18, 0.06), transparent 70%),
+    radial-gradient(24rem 18rem at 58% 88%, rgba(26, 70, 255, 0.08), transparent 74%);
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 0.5s ease;
+}
+
+.landing .hero-field.is-live .hero-field__fallback {
+  opacity: 0;
 }
 
 .hero-top {
@@ -256,8 +308,21 @@ h1 {
   color: var(--ink);
 }
 
-.shift-mark__ghost {
+.landing .shift-mark__ghost {
   color: var(--accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ghost-drift 7.5s ease-in-out infinite alternate;
+}
+
+@keyframes ghost-drift {
+  from {
+    transform: translate(0, 0);
+  }
+
+  to {
+    transform: translate(1.6px, -1.2px);
+  }
 }
 
 .shift-mark__ink {
@@ -395,6 +460,30 @@ h1 {
   color: var(--terminal-ink);
   font-size: 1em;
   overflow-wrap: anywhere;
+}
+
+.landing .terminal-caret {
+  display: inline-block;
+  width: 0.52em;
+  height: 1.05em;
+  margin-left: 0.32em;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background: var(--terminal-accent);
+  pointer-events: none;
+  animation: caret-blink 1.2s steps(1, end) infinite;
+}
+
+@keyframes caret-blink {
+  0%,
+  52% {
+    opacity: 1;
+  }
+
+  53%,
+  100% {
+    opacity: 0;
+  }
 }
 
 .terminal-status {
@@ -604,6 +693,303 @@ h2 {
   font-size: 0.88em;
 }
 
+/* Reality Shift demo (site/assets/landing-demo.js)
+   All landing-only demo styles are scoped under .landing so the
+   getting-started guide stays calm. */
+.landing .section--demo {
+  border-top: 1px solid var(--rule);
+}
+
+.landing .demo-head {
+  margin-bottom: clamp(2rem, 3.5vw, 3rem);
+}
+
+.landing .shift-demo {
+  display: grid;
+  gap: clamp(1.25rem, 2.4vw, 1.75rem);
+}
+
+.landing .workspace-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(1rem, 2.2vw, 1.5rem);
+}
+
+.landing .reality-workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(1.1rem, 2vw, 1.5rem);
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--ink);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.landing .workspace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding-bottom: 0.95rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.landing .workspace-title {
+  margin: 0;
+  font-size: clamp(1.15rem, 1.6vw, 1.35rem);
+  font-weight: 680;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.landing .workspace-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.2;
+}
+
+.landing .workspace-current__label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+}
+
+.landing .reality-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.65rem;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid rgba(26, 70, 255, 0.35);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 500;
+  line-height: 1;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    border-color 160ms ease;
+}
+
+.landing .shift-controls {
+  min-width: 0;
+  margin: 1rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.landing .shift-legend {
+  margin-bottom: 0.45rem;
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.landing .shift-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.landing .shift-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.1;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+.landing .shift-option:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.landing .shift-option[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.landing .shift-option[aria-pressed="true"]::before {
+  content: "✓";
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  line-height: 1;
+}
+
+.landing .workspace-projections {
+  margin-top: 1rem;
+}
+
+.landing .demo-projection {
+  display: grid;
+  gap: 0.65rem;
+  transition: opacity 160ms ease;
+}
+
+.landing .projection-target {
+  min-width: 0;
+  padding: 0.8rem 0.85rem;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.landing .projection-heading {
+  margin: 0 0 0.55rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.2;
+}
+
+.landing .projection-heading code {
+  color: var(--ink);
+  font-size: 0.86rem;
+}
+
+.landing .projection-list {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.landing .projection-entry {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.landing .projection-kind {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.55;
+}
+
+.landing .projection-entry code {
+  min-width: 0;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.landing .demo-console {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.landing .demo-terminal {
+  min-width: 0;
+  padding: clamp(1rem, 2vw, 1.35rem);
+  border-radius: 16px;
+  background: var(--terminal);
+  color: var(--terminal-ink);
+  box-shadow: 7px 7px 0 var(--accent);
+}
+
+.landing .demo-terminal__top {
+  margin-bottom: 0.75rem;
+}
+
+.landing .demo-terminal__log {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 17rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.landing .demo-terminal__entry {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 0.15rem 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid rgba(241, 244, 248, 0.1);
+}
+
+.landing .demo-terminal__entry:first-child {
+  padding-top: 0.15rem;
+}
+
+.landing .demo-terminal__entry:last-child {
+  padding-bottom: 0.15rem;
+  border-bottom: 0;
+}
+
+.landing .demo-terminal__workspace {
+  grid-row: 1 / span 2;
+  min-width: 0;
+  color: var(--terminal-accent);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.landing .demo-terminal__command {
+  min-width: 0;
+  color: var(--terminal-ink);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.landing .demo-terminal__command .terminal-prompt {
+  margin-right: 0.35rem;
+}
+
+.landing .demo-terminal__result {
+  min-width: 0;
+  color: var(--terminal-muted);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.landing .demo-status {
+  min-height: 1.4rem;
+  margin: 0;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--accent);
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
 .site-footer {
   padding-block: clamp(2.5rem, 5vw, 4rem);
   border-top: 1px solid var(--rule);
@@ -676,10 +1062,111 @@ h2 {
   font-weight: 600;
 }
 
+/* Landing motion (site/assets/landing-motion.js). Scroll reveals are progressive
+   enhancement: without the motion-enhanced class every target stays visible.
+   All landing-only motion, hover, and micro-interaction styles are scoped under
+   the .landing body class so the getting-started guide stays calm. */
+.landing .button--primary {
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.motion-enhanced .landing [data-reveal]:not(.is-revealed) {
+  opacity: 0;
+  translate: 0 16px;
+}
+
+.motion-enhanced .landing [data-reveal].is-revealed {
+  animation: reveal-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms) both;
+}
+
+@keyframes reveal-rise {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .landing .button--primary:hover {
+    box-shadow: 0 10px 22px rgba(26, 70, 255, 0.22);
+  }
+
+  .landing .feature-card {
+    transition: transform 200ms ease;
+  }
+
+  .landing .feature-card h3 {
+    transition: color 160ms ease;
+  }
+
+  .landing .feature-card:hover {
+    transform: translateY(-3px);
+  }
+
+  .landing .feature-card:hover h3 {
+    color: var(--accent);
+  }
+
+  .landing .feature-card .feature-detail {
+    transition: border-color 160ms ease;
+  }
+
+  .landing .feature-card:hover .feature-detail {
+    border-top-color: var(--accent);
+  }
+
+  .landing .step {
+    transition: transform 200ms ease;
+  }
+
+  .landing .step:hover {
+    transform: translateX(3px);
+  }
+
+  .landing .step-command {
+    transition: border-color 160ms ease;
+  }
+
+  .landing .step:hover .step-command {
+    border-color: var(--accent);
+  }
+
+  .landing .wordmark .logo-mark__ghost {
+    transition: transform 220ms ease;
+  }
+
+  .landing .wordmark:hover .logo-mark__ghost {
+    transform: translate(1.2px, 0.8px);
+  }
+
+  .landing .shift-option:not([aria-pressed="true"]):hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .landing .shift-option[aria-pressed="true"]:hover {
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+}
+
 @media (max-width: 960px) {
   .hero-bottom,
   .section-head,
   .quickstart-inner {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .landing .workspace-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -762,6 +1249,18 @@ h2 {
     grid-template-columns: 1.75rem minmax(0, 1fr);
     gap: 0.4rem;
   }
+
+  .landing .demo-terminal {
+    box-shadow: 4px 4px 0 var(--accent);
+  }
+
+  .landing .demo-terminal__entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .landing .demo-terminal__workspace {
+    grid-row: auto;
+  }
 }
 
 @media (max-width: 420px) {
@@ -794,5 +1293,41 @@ h2 {
 
   .button--primary:hover {
     transform: none;
+  }
+
+  .landing .hero-field__fallback {
+    transition: none !important;
+  }
+
+  .landing .shift-mark__ghost,
+  .landing .logo-mark__ghost,
+  .landing .terminal-caret {
+    animation: none !important;
+  }
+
+  .landing .terminal-caret {
+    opacity: 1;
+  }
+
+  .motion-enhanced .landing [data-reveal]:not(.is-revealed),
+  .motion-enhanced .landing [data-reveal].is-revealed {
+    opacity: 1 !important;
+    translate: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .landing .feature-card:hover,
+  .landing .step:hover,
+  .landing .button--primary:hover,
+  .landing .wordmark:hover .logo-mark__ghost {
+    transform: none !important;
+  }
+
+  .landing .reality-chip,
+  .landing .shift-option,
+  .landing .demo-projection {
+    transition: none !important;
+    animation: none !important;
   }
 }
