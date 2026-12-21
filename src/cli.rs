@@ -14,13 +14,17 @@ use crate::domain::{
     AgentTarget, BindingsState, DomainError, EnvironmentManifest, RuleSource, SkillSource,
     WorkspaceBinding, canonicalize_workspace, write_atomic,
 };
+use crate::git_source::{
+    InstallTarget, UpdateStatus, classify_install_target, install_git_skills, resolve_git_skills,
+    select_skills, short_sha, update_env_git_skills,
+};
 use crate::projection::{reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace};
 use crate::rules::{add_rule, list_rules, remove_rule, resolve_target_env};
 use crate::shell::{CompletionShell, DEFAULT_PROMPT_FORMAT, emit_prompt, generate_completions};
 use crate::store::{
     install_local_skill, resolve_target_env as resolve_skill_target_env, uninstall_skill,
 };
-use crate::ui::Ui;
+use crate::ui::{TerminalPrompter, Ui};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -124,13 +128,25 @@ pub enum Commands {
         shell: CompletionShell,
     },
 
-    /// Install a skill package from a local directory into an environment.
+    /// Install a skill package from a local directory or Git/GitHub repository.
     Install {
-        /// Local path to a skill directory containing SKILL.md.
-        path: PathBuf,
-        /// Link directly to the authoring directory as an Editable Skill.
+        /// Local skill path or Git spec (`owner/repo[@skill1,skill2][#ref]` or full Git URL).
+        source: String,
+        /// Link directly to the authoring directory as an Editable Skill (local paths only).
         #[arg(short, long)]
         editable: bool,
+        /// Install all discovered skills from a multi-skill Git repository without prompting.
+        #[arg(long)]
+        all: bool,
+        /// Target environment name (defaults to current workspace's active binding).
+        #[arg(long)]
+        env: Option<String>,
+    },
+
+    /// Update Git-backed skills from upstream repositories and refresh bound workspaces.
+    Update {
+        /// Optional skill name to update (defaults to all Git-backed skills in the environment).
+        skill: Option<String>,
         /// Target environment name (defaults to current workspace's active binding).
         #[arg(long)]
         env: Option<String>,
@@ -218,6 +234,10 @@ struct PackageJson {
     source_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
 }
 
 pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
@@ -252,10 +272,14 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             generate_completions(shell, &mut cmd, &mut stdout)
         }
         Commands::Install {
-            path,
+            source,
             editable,
+            all,
             env,
-        } => cmd_install(paths, ui, &path, editable, env.as_deref()),
+        } => cmd_install(paths, ui, &source, editable, all, env.as_deref()),
+        Commands::Update { skill, env } => {
+            cmd_update(paths, ui, skill.as_deref(), env.as_deref())
+        }
         Commands::Packages { env } => cmd_packages(paths, ui, env.as_deref()),
         Commands::Uninstall { skill, env } => cmd_uninstall(paths, ui, &skill, env.as_deref()),
     }
@@ -777,6 +801,27 @@ fn cmd_rule_remove<U: Ui>(
 fn cmd_install<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
+    source: &str,
+    editable: bool,
+    install_all: bool,
+    env_override: Option<&str>,
+) -> Result<()> {
+    let config = paths.load_config()?;
+    let target = classify_install_target(source, &config.effective_git_base_url())?;
+
+    match target {
+        InstallTarget::LocalPath(local_path) => {
+            cmd_install_local(paths, ui, &local_path, editable, env_override)
+        }
+        InstallTarget::Git(spec) => {
+            cmd_install_git(paths, ui, spec, editable, install_all, env_override)
+        }
+    }
+}
+
+fn cmd_install_local<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
     local_path: &PathBuf,
     editable: bool,
     env_override: Option<&str>,
@@ -862,6 +907,212 @@ fn cmd_install<U: Ui>(
     Ok(())
 }
 
+fn cmd_install_git<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    spec: crate::git_source::GitSkillSpec,
+    editable: bool,
+    install_all: bool,
+    env_override: Option<&str>,
+) -> Result<()> {
+    if editable {
+        anyhow::bail!("--editable is only supported for local skill paths, not Git repositories");
+    }
+
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+
+    ui.step(&format!("Resolving Git source {}", spec.url));
+    let (snapshot, reused_cache) = resolve_git_skills(paths, &spec, ui)?;
+    if reused_cache {
+        ui.step(&format!(
+            "Reused cached revision {} from Skill Store",
+            short_sha(&snapshot.commit)
+        ));
+    }
+
+    let selected = select_skills(
+        &snapshot,
+        &spec,
+        install_all,
+        ui.is_interactive(),
+        &TerminalPrompter,
+    )?;
+
+    let installed = install_git_skills(
+        paths,
+        &env_name,
+        &snapshot,
+        &selected,
+        spec.git_ref.as_deref(),
+    )?;
+
+    let reports = ui.with_spinner(
+        &format!("Refreshing bound workspaces for '{env_name}'"),
+        || reconcile_all_bound_workspaces(paths, &env_name),
+    )?;
+
+    let mut collisions_out = Vec::new();
+    for (ws_root, report) in &reports {
+        for collision in &report.collisions {
+            ui.warn(&format!(
+                "{}: skipped '{}' ({})",
+                ws_root.display(),
+                collision.rel_path,
+                collision.reason
+            ));
+            collisions_out.push(format!(
+                "{}: {}: {}",
+                ws_root.display(),
+                collision.rel_path,
+                collision.reason
+            ));
+        }
+    }
+
+    if ui.is_json() {
+        if installed.len() == 1 {
+            let entry = &installed[0];
+            let (source_kind, source_path, content_hash) = describe_skill_source(&entry.source);
+            let payload = serde_json::json!({
+                "env": env_name,
+                "name": entry.name,
+                "description": entry.description,
+                "source_kind": source_kind,
+                "source_path": source_path,
+                "git_ref": spec.git_ref,
+                "commit": snapshot.commit,
+                "content_hash": content_hash,
+                "reused_cache": reused_cache,
+                "refreshed_workspaces": reports.len(),
+                "collisions": collisions_out,
+                "installed": installed.iter().map(|e| &e.name).collect::<Vec<_>>(),
+            });
+            ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+        } else {
+            let items: Vec<_> = installed
+                .iter()
+                .map(|entry| {
+                    let (source_kind, source_path, content_hash) =
+                        describe_skill_source(&entry.source);
+                    serde_json::json!({
+                        "name": entry.name,
+                        "description": entry.description,
+                        "source_kind": source_kind,
+                        "source_path": source_path,
+                        "git_ref": spec.git_ref,
+                        "commit": snapshot.commit,
+                        "content_hash": content_hash,
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "env": env_name,
+                "source_kind": "git",
+                "source_path": snapshot.url,
+                "git_ref": spec.git_ref,
+                "commit": snapshot.commit,
+                "reused_cache": reused_cache,
+                "installed": items,
+                "refreshed_workspaces": reports.len(),
+                "collisions": collisions_out,
+            });
+            ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+        }
+    } else {
+        let cache_note = if reused_cache {
+            format!("git @ {}, cached", short_sha(&snapshot.commit))
+        } else {
+            format!("git @ {}", short_sha(&snapshot.commit))
+        };
+        let ws_note = if reports.is_empty() {
+            String::new()
+        } else {
+            format!(" across {} workspace(s)", reports.len())
+        };
+        let names = installed
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        ui.success(
+            &format!("Installed '{names}' into '{env_name}' ({cache_note}){ws_note}"),
+            Some(started.elapsed()),
+        );
+    }
+
+    Ok(())
+}
+
+fn cmd_update<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    skill_filter: Option<&str>,
+    env_override: Option<&str>,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
+
+    let mut report = update_env_git_skills(paths, &env_name, skill_filter, ui)?;
+
+    if report.updated_count > 0 {
+        let ws_reports = ui.with_spinner(
+            &format!("Refreshing bound workspaces for '{env_name}'"),
+            || reconcile_all_bound_workspaces(paths, &env_name),
+        )?;
+        report.refreshed_workspaces = ws_reports.len();
+    }
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    if report.items.is_empty() {
+        ui.println(&format!(
+            "No Git-backed skills installed in '{env_name}'."
+        ));
+        return Ok(());
+    }
+
+    for item in &report.items {
+        match item.status {
+            UpdateStatus::Updated => ui.println(&format!(
+                "{}  updated {} -> {}",
+                item.name,
+                short_sha(&item.old_commit),
+                short_sha(&item.new_commit)
+            )),
+            UpdateStatus::UpToDate => ui.println(&format!(
+                "{}  up to date ({})",
+                item.name,
+                short_sha(&item.old_commit)
+            )),
+            UpdateStatus::Pinned => ui.println(&format!(
+                "{}  pinned at {} (unchanged)",
+                item.name,
+                short_sha(&item.old_commit)
+            )),
+        }
+    }
+
+    let ws_note = if report.refreshed_workspaces == 0 {
+        String::new()
+    } else {
+        format!(" across {} workspace(s)", report.refreshed_workspaces)
+    };
+    ui.success(
+        &format!(
+            "Updated {} skill(s) in '{env_name}'{ws_note}",
+            report.updated_count
+        ),
+        Some(started.elapsed()),
+    );
+    Ok(())
+}
+
 fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, env_override: Option<&str>) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let env_name = resolve_skill_target_env(paths, &cwd, env_override)?;
@@ -872,12 +1123,20 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, env_override: Option<&str>) -> 
         .into_iter()
         .map(|s| {
             let (source_kind, source_path, content_hash) = describe_skill_source(&s.source);
+            let (git_ref, commit) = match &s.source {
+                SkillSource::Git {
+                    git_ref, commit, ..
+                } => (git_ref.clone(), Some(commit.clone())),
+                _ => (None, None),
+            };
             PackageJson {
                 name: s.name,
                 description: s.description,
                 source_kind,
                 source_path,
                 content_hash,
+                git_ref,
+                commit,
             }
         })
         .collect();
@@ -894,9 +1153,13 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, env_override: Option<&str>) -> 
 
     for pkg in packages {
         let kind_label = match pkg.source_kind.as_str() {
-            "editable" => "editable",
-            "local-store" => "store",
-            other => other,
+            "editable" => "editable".to_string(),
+            "local-store" => "store".to_string(),
+            "git" => match &pkg.commit {
+                Some(sha) => format!("git@{}", short_sha(sha)),
+                None => "git".to_string(),
+            },
+            other => other.to_string(),
         };
         let desc = pkg.description.unwrap_or_default();
         if desc.is_empty() {
