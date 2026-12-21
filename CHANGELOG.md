@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to Reality (`rlt`) are documented in this file.
+
+## [0.1.0] - Unreleased
+
+First public release. Reality is the project identity, `rlt` is the installed binary, and the domain concept is **Reality**: a named, closed collection of **Skills** and optional **Rules** isolated from every other Reality.
+
+### Added
+
+- **Reality lifecycle**: create an empty Reality, clone one with `rlt create --from`, or import a declarative `reality.toml` manifest with `rlt create --file`; list Realities with `rlt list`; remove them with `rlt remove`.
+- **Reality Shift and Workspace Binding**: shift a Workspace to a Reality with `rlt shift <reality>`, detach it with `rlt off`, and inspect the active Reality, Agent Targets, and projected items with `rlt status`.
+- **Projection**: materialize the active Reality inside `.agents/` and `.claude/` as non-destructive symlinks hidden from Git through `.git/info/exclude`, preserving repository-tracked files and `.gitignore`.
+- **Skills**: install Skill packages from local directories or Git/GitHub repositories with `rlt install`; select multiple Skills from a repository with `--all`; link an **Editable Skill** with `--editable`; update Git-backed Skills with `rlt update`; uninstall with `rlt uninstall`; list installed Skills with `rlt packages`.
+- **Rules**: add, list, and remove persistent Markdown Rules per Reality with `rlt rule add`, `rlt rule list`, and `rlt rule remove`; projected Rules use the `rlt-<slug>.md` filename.
+- **Skill Store**: a local, deduplicated catalog of cached Skill revisions with lockfile and commit tracking, shared across Realities.
+- **Portability**: export a Reality to a `reality.toml` manifest with `rlt export`, clone a Reality into an independent copy with `rlt create --from`, and import manifests into new Realities with `rlt create --file`.
+- **Adoption and global scope**: `rlt init` snapshots and adopts unmanaged global Skills and Rules into a managed Reality (using the `pre-reality-global` snapshot); `rlt adopt` sweeps newly dropped unmanaged global items into a Reality; `rlt global use`, `rlt global off`, and `rlt global restore` manage the explicit, reversible machine-global scope.
+- **Auditing and shell integration**: `rlt doctor --fix` audits Realities, Skill Store references, Workspace bindings, and Git exclusions; `rlt prompt` renders the active Reality with the `{reality}` placeholder quickly and without side effects; `rlt completions bash|zsh|fish` generates completions with dynamic Reality names.
+- **Automation output**: deterministic `--json` output (with the `reality` field), `--quiet` mode, stable exit codes, and pure non-TTY stdout.
+- **Distribution**: prebuilt archives and SHA-256 checksums on GitHub Releases for Linux x86_64/aarch64 (static musl) and macOS arm64/x86_64; a custom installer at `https://otavioabreu27.github.io/reality/install.sh` (`curl -fsSL https://otavioabreu27.github.io/reality/install.sh | sh`) that installs `rlt` into `~/.local/bin`; a Homebrew formula installable with `brew install otavioabreu27/tap/rlt`; and an optional source build with `cargo install --git https://github.com/otavioabreu27/reality`.
+- **Licensing**: dual-licensed under `MIT OR Apache-2.0`, copyright 2026 Otavio Abreu.
+
+### Notes
+
+- v0.1 macOS binaries are unsigned and unnotarized; the installer clears `com.apple.quarantine` when present, and the README documents the Gatekeeper "Open Anyway" flow.
+- This is the first public release under the Reality name and `rlt` binary. No earlier release history exists.
