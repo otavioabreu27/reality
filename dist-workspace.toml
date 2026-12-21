@@ -1,5 +1,4 @@
 # cargo-dist v0.34 configuration for Reality releases.
-# Package repository/homepage overrides live in dist.toml.
 [workspace]
 members = ["cargo:."]
 

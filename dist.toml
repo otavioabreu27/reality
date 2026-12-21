@@ -1,6 +1,0 @@
-# cargo-dist package metadata overrides for the Cargo package `reality`.
-# Keeping the planned repository and homepage here lets release configuration
-# reference the public project identity without preempting Cargo.toml metadata.
-[package]
-repository = "https://github.com/otavioabreu27/reality"
-homepage = "https://otavioabreu27.github.io/reality/"
