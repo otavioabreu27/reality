@@ -384,7 +384,7 @@ fn projection_engine_projects_symlinks_protects_git_tracked_and_fans_out() {
     assert!(!Path::new(&ws2.join(".claude/rules/ctx-concise.md")).exists());
     env.assert_git_clean(&ws2);
 
-    // Direct reconcile_workspace call for codex-override target does not error.
+    // Direct reconcile_workspace call for codex-override target synthesizes AGENTS.override.md.
     let report = reconcile_workspace(
         &paths,
         &manifest,
@@ -393,5 +393,6 @@ fn projection_engine_projects_symlinks_protects_git_tracked_and_fans_out() {
         None,
     )
     .unwrap();
-    assert!(report.projected_paths.is_empty());
+    assert_eq!(report.projected_paths, vec!["AGENTS.override.md".to_string()]);
+    assert!(ws2.join("AGENTS.override.md").is_file());
 }
