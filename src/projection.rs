@@ -250,6 +250,7 @@ pub fn reconcile_all_bound_workspaces(
 ) -> Result<Vec<(PathBuf, ReconcileReport)>> {
     let env = EnvironmentManifest::load(paths, env_name)?;
     let mut state = BindingsState::load(paths)?;
+    state.prune_orphans();
     let bound_roots = state.living_workspaces_for(env_name);
 
     let mut results = Vec::new();

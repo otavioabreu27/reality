@@ -313,6 +313,21 @@ impl BindingsState {
         self.living_workspaces_for(env).len()
     }
 
+    /// Remove bindings whose workspace directory no longer exists on disk.
+    /// Returns the sorted list of pruned workspace root paths.
+    pub fn prune_orphans(&mut self) -> Vec<PathBuf> {
+        let orphans: Vec<PathBuf> = self
+            .workspaces
+            .keys()
+            .filter(|path| !path.exists())
+            .cloned()
+            .collect();
+        for path in &orphans {
+            self.workspaces.remove(path);
+        }
+        orphans
+    }
+
     /// Find the binding whose workspace root is `dir` or an ancestor of `dir`.
     /// Returns the deepest matching workspace root and its binding.
     pub fn find_for_dir<'a>(&'a self, dir: &Path) -> Option<(&'a PathBuf, &'a WorkspaceBinding)> {

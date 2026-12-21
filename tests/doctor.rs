@@ -1,0 +1,372 @@
+mod common;
+
+use std::fs;
+use std::os::unix::fs::symlink;
+
+use common::TestEnv;
+use ctx::config::XdgPaths;
+use ctx::domain::{
+    EnvironmentManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
+};
+use ctx::projection::{GIT_EXCLUDE_END, GIT_EXCLUDE_START, reconcile_all_bound_workspaces};
+use predicates::prelude::*;
+use serde_json::Value;
+
+fn xdg_paths(env: &TestEnv) -> XdgPaths {
+    XdgPaths::from_roots(
+        env.home.clone(),
+        env.config_home.clone(),
+        env.data_home.clone(),
+    )
+}
+
+#[test]
+fn orphan_workspace_is_pruned_on_list_and_does_not_block_remove() {
+    let env = TestEnv::new();
+    let ws = env.create_git_workspace("ephemeral-ws");
+
+    env.ctx().args(["create", "temp"]).assert().success();
+    env.ctx()
+        .current_dir(&ws)
+        .args(["use", "temp"])
+        .assert()
+        .success();
+
+    // Simulate user deleting the workspace outside ctx.
+    fs::remove_dir_all(&ws).unwrap();
+
+    // `ctx list` prunes stale binding so count drops to 0.
+    let list_out = env.ctx().args(["list", "--json"]).assert().success();
+    let envs: Vec<Value> = serde_json::from_slice(&list_out.get_output().stdout).unwrap();
+    let temp = envs.iter().find(|e| e["name"] == "temp").unwrap();
+    assert_eq!(temp["bound_workspaces"], 0);
+
+    // Confirm bindings.toml no longer contains the deleted workspace.
+    let bindings_raw = fs::read_to_string(env.data_home.join("ctx/bindings.toml")).unwrap();
+    assert!(
+        !bindings_raw.contains("ephemeral-ws"),
+        "expected orphan workspace to be pruned from bindings.toml, got:\n{bindings_raw}"
+    );
+
+    // `ctx remove temp` succeeds without --force.
+    env.ctx()
+        .args(["remove", "temp"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Removed environment 'temp'"));
+}
+
+#[test]
+fn doctor_reports_healthy_workspace_with_json_and_exit_zero() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+    let ws = env.create_git_workspace("healthy-ws");
+
+    let skill_src = env.home.join("skills/my-skill");
+    fs::create_dir_all(&skill_src).unwrap();
+    fs::write(skill_src.join("SKILL.md"), "---\nname: my-skill\n---\n").unwrap();
+
+    env.ctx().args(["create", "dev"]).assert().success();
+    let mut manifest = EnvironmentManifest::load(&paths, "dev").unwrap();
+    manifest.skills.push(SkillEntry {
+        name: "my-skill".to_string(),
+        description: Some("Test skill".to_string()),
+        source: SkillSource::Editable {
+            path: skill_src.clone(),
+        },
+        resolved_path: Some(skill_src),
+    });
+    manifest.save(&paths).unwrap();
+
+    env.ctx()
+        .current_dir(&ws)
+        .args(["use", "dev"])
+        .assert()
+        .success();
+
+    let out = env.ctx().args(["doctor", "--json"]).assert().success();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["healthy"], true);
+    assert_eq!(report["summary"]["errors"], 0);
+    assert_eq!(report["summary"]["unresolved"], 0);
+}
+
+#[test]
+fn doctor_detects_missing_workspace_and_fix_prunes_it() {
+    let env = TestEnv::new();
+    let ws = env.create_git_workspace("gone-ws");
+
+    env.ctx().args(["create", "work"]).assert().success();
+    env.ctx()
+        .current_dir(&ws)
+        .args(["use", "work"])
+        .assert()
+        .success();
+
+    fs::remove_dir_all(&ws).unwrap();
+
+    // Without --fix: doctor detects missing workspace and exits non-zero.
+    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["healthy"], false);
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "missing_workspace" && f["status"] == "error")
+    );
+
+    // With --fix: prunes the stale binding and exits zero.
+    let fix_out = env
+        .ctx()
+        .args(["doctor", "--fix", "--json"])
+        .assert()
+        .success();
+    let fixed: Value = serde_json::from_slice(&fix_out.get_output().stdout).unwrap();
+    assert_eq!(fixed["healthy"], true);
+    assert!(
+        fixed["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "missing_workspace" && f["status"] == "fixed")
+    );
+
+    let bindings_raw = fs::read_to_string(env.data_home.join("ctx/bindings.toml")).unwrap();
+    assert!(!bindings_raw.contains("gone-ws"));
+}
+
+#[test]
+fn doctor_detects_and_repairs_deleted_and_broken_symlinks() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+    let ws = env.create_git_workspace("symlink-ws");
+
+    let skill_src = env.home.join("skills/alpha");
+    fs::create_dir_all(&skill_src).unwrap();
+    fs::write(skill_src.join("SKILL.md"), "---\nname: alpha\n---\n").unwrap();
+
+    env.ctx().args(["create", "eng"]).assert().success();
+    env.ctx()
+        .current_dir(&ws)
+        .args(["use", "eng"])
+        .assert()
+        .success();
+
+    let mut manifest = EnvironmentManifest::load(&paths, "eng").unwrap();
+    manifest.skills.push(SkillEntry {
+        name: "alpha".to_string(),
+        description: None,
+        source: SkillSource::Editable {
+            path: skill_src.clone(),
+        },
+        resolved_path: Some(skill_src.clone()),
+    });
+    manifest.save(&paths).unwrap();
+    reconcile_all_bound_workspaces(&paths, "eng").unwrap();
+
+    // Delete one projected symlink and corrupt the other into a dangling symlink.
+    let agents_link = ws.join(".agents/skills/alpha");
+    let claude_link = ws.join(".claude/skills/alpha");
+    fs::remove_file(&agents_link).unwrap();
+    fs::remove_file(&claude_link).unwrap();
+    symlink(env.home.join("does-not-exist"), &claude_link).unwrap();
+
+    // Detection without --fix.
+    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["code"] == "missing_symlink" && f["status"] == "error"));
+    assert!(findings.iter().any(|f| f["code"] == "broken_symlink" && f["status"] == "error"));
+
+    // Repair with --fix.
+    let fix_out = env
+        .ctx()
+        .args(["doctor", "--fix", "--json"])
+        .assert()
+        .success();
+    let fixed: Value = serde_json::from_slice(&fix_out.get_output().stdout).unwrap();
+    assert_eq!(fixed["healthy"], true);
+    assert!(agents_link.is_symlink());
+    assert!(claude_link.is_symlink());
+    assert_eq!(fs::read_link(&agents_link).unwrap(), skill_src);
+    assert_eq!(fs::read_link(&claude_link).unwrap(), skill_src);
+    env.assert_git_clean(&ws);
+}
+
+#[test]
+fn doctor_detects_and_restores_stripped_git_exclude_without_touching_tracked_files() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+    let ws = env.create_git_workspace("exclude-ws");
+    let gitignore_before = fs::read_to_string(ws.join(".gitignore")).unwrap();
+
+    let skill_src = env.home.join("skills/beta");
+    fs::create_dir_all(&skill_src).unwrap();
+    fs::write(skill_src.join("SKILL.md"), "---\nname: beta\n---\n").unwrap();
+
+    // Track a colliding file in git to prove doctor --fix never overwrites repo-tracked files.
+    let tracked = ws.join(".agents/skills/beta");
+    fs::create_dir_all(&tracked).unwrap();
+    fs::write(tracked.join("SKILL.md"), "repo-owned\n").unwrap();
+    env.git(&ws, &["add", "."]);
+    env.git(&ws, &["commit", "-m", "track beta skill"]);
+
+    env.ctx().args(["create", "sec"]).assert().success();
+    let mut manifest = EnvironmentManifest::load(&paths, "sec").unwrap();
+    manifest.skills.push(SkillEntry {
+        name: "beta".to_string(),
+        description: None,
+        source: SkillSource::Editable {
+            path: skill_src.clone(),
+        },
+        resolved_path: Some(skill_src),
+    });
+    manifest.save(&paths).unwrap();
+
+    env.ctx()
+        .current_dir(&ws)
+        .args(["use", "sec"])
+        .assert()
+        .success();
+
+    // Strip the managed block while preserving custom user lines.
+    let exclude_path = ws.join(".git/info/exclude");
+    fs::write(&exclude_path, "# custom rule\n*.scratch\n").unwrap();
+
+    let out = env.ctx().args(["doctor", "--json"]).assert().failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "missing_git_exclude" && f["status"] == "error")
+    );
+
+    let fix_out = env
+        .ctx()
+        .args(["doctor", "--fix", "--json"])
+        .assert()
+        .success();
+    let fixed: Value = serde_json::from_slice(&fix_out.get_output().stdout).unwrap();
+    assert_eq!(fixed["healthy"], true);
+
+    let exclude_after = env.read_git_exclude(&ws);
+    assert!(exclude_after.contains("*.scratch"));
+    assert!(exclude_after.contains(GIT_EXCLUDE_START));
+    assert!(exclude_after.contains(GIT_EXCLUDE_END));
+    assert_eq!(
+        fs::read_to_string(tracked.join("SKILL.md")).unwrap(),
+        "repo-owned\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.join(".gitignore")).unwrap(),
+        gitignore_before
+    );
+    env.assert_git_clean(&ws);
+}
+
+#[test]
+fn doctor_reports_missing_editable_sources_and_stays_nonzero_after_fix() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+
+    let missing_skill = env.home.join("gone/editable-skill");
+    let missing_rule = env.home.join("gone/editable-rule.md");
+
+    env.ctx().args(["create", "broken-env"]).assert().success();
+    let mut manifest = EnvironmentManifest::load(&paths, "broken-env").unwrap();
+    manifest.skills.push(SkillEntry {
+        name: "missing-s".to_string(),
+        description: None,
+        source: SkillSource::Editable {
+            path: missing_skill.clone(),
+        },
+        resolved_path: Some(missing_skill),
+    });
+    manifest.rules.push(RuleEntry {
+        slug: "missing-r".to_string(),
+        description: None,
+        source: RuleSource::Editable {
+            path: missing_rule.clone(),
+        },
+        resolved_path: Some(missing_rule),
+    });
+    manifest.save(&paths).unwrap();
+
+    let out = env
+        .ctx()
+        .args(["doctor", "--fix", "--json"])
+        .assert()
+        .failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["healthy"], false);
+    let findings = report["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "missing_editable_skill" && f["status"] == "error")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "missing_editable_rule" && f["status"] == "error")
+    );
+}
+
+#[test]
+fn doctor_detects_manually_replaced_projection_and_does_not_overwrite_it() {
+    let env = TestEnv::new();
+    let paths = xdg_paths(&env);
+    let ws = env.create_git_workspace("replaced-ws");
+
+    let skill_src = env.home.join("skills/gamma");
+    fs::create_dir_all(&skill_src).unwrap();
+    fs::write(skill_src.join("SKILL.md"), "---\nname: gamma\n---\n").unwrap();
+
+    env.ctx().args(["create", "custom"]).assert().success();
+    let mut manifest = EnvironmentManifest::load(&paths, "custom").unwrap();
+    manifest.skills.push(SkillEntry {
+        name: "gamma".to_string(),
+        description: None,
+        source: SkillSource::Editable {
+            path: skill_src.clone(),
+        },
+        resolved_path: Some(skill_src),
+    });
+    manifest.save(&paths).unwrap();
+
+    env.ctx()
+        .current_dir(&ws)
+        .args(["use", "custom"])
+        .assert()
+        .success();
+
+    // Replace managed symlink with a regular directory containing user edits.
+    let link_path = ws.join(".agents/skills/gamma");
+    fs::remove_file(&link_path).unwrap();
+    fs::create_dir_all(&link_path).unwrap();
+    fs::write(link_path.join("SKILL.md"), "manual-override\n").unwrap();
+
+    let out = env
+        .ctx()
+        .args(["doctor", "--fix", "--json"])
+        .assert()
+        .failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(report["healthy"], false);
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "replaced_symlink" && f["status"] == "error")
+    );
+    assert_eq!(
+        fs::read_to_string(link_path.join("SKILL.md")).unwrap(),
+        "manual-override\n"
+    );
+}
+
