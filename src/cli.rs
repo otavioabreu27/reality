@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use crate::config::XdgPaths;
+use crate::doctor::{CheckStatus, run_doctor};
 use crate::domain::{
     AgentTarget, BindingsState, DomainError, EnvironmentManifest, WorkspaceBinding,
     canonicalize_workspace,
@@ -70,6 +71,13 @@ pub enum Commands {
 
     /// Show the current workspace's active environment, targets, and projected items.
     Status,
+
+    /// Audit environments, skill store references, workspace bindings, and local Git exclusions.
+    Doctor {
+        /// Automatically prune stale bindings, repair missing/broken symlinks, and restore Git exclusions.
+        #[arg(long)]
+        fix: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -101,6 +109,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
         Commands::Use { name, targets } => cmd_use(paths, ui, &name, targets),
         Commands::Off => cmd_off(paths, ui),
         Commands::Status => cmd_status(paths, ui),
+        Commands::Doctor { fix } => cmd_doctor(paths, ui, fix),
     }
 }
 
@@ -129,7 +138,10 @@ fn cmd_create<U: Ui>(
 
 fn cmd_list<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     let envs = EnvironmentManifest::load_all(paths)?;
-    let state = BindingsState::load(paths)?;
+    let mut state = BindingsState::load(paths)?;
+    if !state.prune_orphans().is_empty() {
+        state.save(paths)?;
+    }
 
     let summaries: Vec<EnvSummaryJson> = envs
         .into_iter()
@@ -174,6 +186,10 @@ fn cmd_remove<U: Ui>(paths: &XdgPaths, ui: &U, name: &str, force: bool) -> Resul
     // Ensure the environment exists before checking bindings.
     let _ = EnvironmentManifest::load(paths, name)?;
     let mut state = BindingsState::load(paths)?;
+    let pruned = state.prune_orphans();
+    if !pruned.is_empty() {
+        state.save(paths)?;
+    }
     let living = state.living_workspaces_for(name);
 
     if !living.is_empty() && !force {
@@ -257,6 +273,7 @@ fn cmd_use<U: Ui>(
     };
 
     let mut state = BindingsState::load(paths)?;
+    state.prune_orphans();
     let previous = state.workspaces.get(&workspace).cloned();
 
     let report = ui.with_spinner(
@@ -317,6 +334,7 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
     let mut state = BindingsState::load(paths)?;
+    let pruned = !state.prune_orphans().is_empty();
 
     let binding = state.workspaces.remove(&workspace);
     let mut removed_paths = Vec::new();
@@ -325,6 +343,8 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     if let Some(binding) = binding {
         previous_env = Some(binding.env.clone());
         removed_paths = unproject_workspace(&workspace, &binding)?;
+        state.save(paths)?;
+    } else if pruned {
         state.save(paths)?;
     }
 
@@ -349,7 +369,10 @@ fn cmd_off<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
 fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
-    let state = BindingsState::load(paths)?;
+    let mut state = BindingsState::load(paths)?;
+    if !state.prune_orphans().is_empty() {
+        state.save(paths)?;
+    }
 
     let matched = state.find_for_dir(&workspace);
 
@@ -410,6 +433,42 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             ui.println(&format!("Workspace:   {}", workspace.display()));
             ui.println("Environment: (none)");
         }
+    }
+    Ok(())
+}
+
+fn cmd_doctor<U: Ui>(paths: &XdgPaths, ui: &U, fix: bool) -> Result<()> {
+    let report = ui.with_spinner("Running diagnostics", || run_doctor(paths, fix))?;
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+    } else {
+        for f in &report.findings {
+            let label = match f.status {
+                CheckStatus::Ok => "ok",
+                CheckStatus::Warning => "warn",
+                CheckStatus::Error => "error",
+                CheckStatus::Fixed => "fixed",
+            };
+            ui.println(&format!("[{label}] {} ({}): {}", f.scope, f.code, f.message));
+            if let Some(hint) = &f.hint {
+                ui.println(&format!("       hint: {hint}"));
+            }
+        }
+        ui.println(&format!(
+            "Summary: {} ok, {} fixed, {} warning(s), {} error(s)",
+            report.summary.ok,
+            report.summary.fixed,
+            report.summary.warnings,
+            report.summary.errors
+        ));
+    }
+
+    if !report.healthy {
+        anyhow::bail!(
+            "doctor found {} unresolved issue(s)",
+            report.summary.unresolved
+        );
     }
     Ok(())
 }
