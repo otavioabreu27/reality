@@ -529,6 +529,77 @@ fn completions_generate_valid_scripts_for_bash_zsh_and_fish() {
     assert_eq!(names, vec!["alpha", "beta"]);
 }
 
+#[test]
+fn content_command_help_and_completions_document_global_scope() {
+    let env = TestEnv::new();
+    let command_help: &[&[&str]] = &[
+        &["install", "--help"],
+        &["update", "--help"],
+        &["packages", "--help"],
+        &["uninstall", "--help"],
+        &["rule", "add", "--help"],
+        &["rule", "list", "--help"],
+        &["rule", "remove", "--help"],
+    ];
+    for args in command_help {
+        let out = env.rlt().args(*args).assert().success();
+        let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+        assert!(text.contains("--global"), "{args:?} help: {text}");
+        assert!(text.contains("--reality"), "{args:?} help: {text}");
+        assert!(
+            text.to_lowercase().contains("global scope"),
+            "{args:?} help should describe the Global Scope: {text}"
+        );
+        assert!(
+            text.contains("Current Reality"),
+            "{args:?} help should mention Current Reality: {text}"
+        );
+    }
+
+    let bash_out = env.rlt().args(["completions", "bash"]).assert().success();
+    let bash_script = String::from_utf8(bash_out.get_output().stdout.clone()).unwrap();
+    for marker in [
+        "rlt__subcmd__install)",
+        "rlt__subcmd__update)",
+        "rlt__subcmd__packages)",
+        "rlt__subcmd__uninstall)",
+        "rlt__subcmd__rule__subcmd__add)",
+        "rlt__subcmd__rule__subcmd__list)",
+        "rlt__subcmd__rule__subcmd__remove)",
+    ] {
+        let (_, rest) = bash_script
+            .split_once(marker)
+            .unwrap_or_else(|| panic!("bash completions missing {marker}"));
+        let block = rest
+            .split_once(";;")
+            .map(|(block, _)| block)
+            .unwrap_or(rest);
+        assert!(
+            block.contains("--global") && block.contains("--reality"),
+            "bash completions for {marker} should include --reality and --global: {block}"
+        );
+    }
+
+    let fish_out = env.rlt().args(["completions", "fish"]).assert().success();
+    let fish_script = String::from_utf8(fish_out.get_output().stdout.clone()).unwrap();
+    for subcommand in ["install", "update", "packages", "uninstall"] {
+        let needle = format!("__fish_rlt_using_subcommand {subcommand}\" -l global");
+        assert!(
+            fish_script.contains(&needle),
+            "fish completions for {subcommand} should include -l global"
+        );
+    }
+    for subcommand in ["add", "list", "remove"] {
+        let needle = format!(
+            "__fish_rlt_using_subcommand rule; and __fish_seen_subcommand_from {subcommand}\" -l global"
+        );
+        assert!(
+            fish_script.contains(&needle),
+            "fish completions for rule {subcommand} should include -l global"
+        );
+    }
+}
+
 fn which_exists(cmd: &str) -> bool {
     std::process::Command::new("which")
         .arg(cmd)
