@@ -3,18 +3,19 @@
 
   const doc = document;
   const MAX_TERMINAL_ENTRIES = 8;
+  // Shared demo data: Agent Target list, Reality identities and sample
+  // Skills/Rules, and Workspace names with their initial Realities. The
+  // Reality key is also its identity/palette modifier (e.g.
+  // reality-chip--work).
+  const TARGETS = ["agents", "claude"];
   const REALITIES = {
     work: {
-      name: "work",
       icon: "icon-briefcase",
-      tone: "work",
       skills: ["code-review", "deploy"],
       rules: [{ name: "release-checklist", file: "rlt-release-checklist.md" }],
     },
     personal: {
-      name: "personal",
       icon: "icon-moon",
-      tone: "personal",
       skills: ["frontend-design"],
       rules: [{ name: "writing-voice", file: "rlt-writing-voice.md" }],
     },
@@ -36,11 +37,12 @@
     }
   };
 
-  // Reality Shift demo: progressive enhancement for the two concrete project
-  // mockups. The markup ships each project's initial Reality, Agent sees chips,
-  // Projection details, and terminal entries so the section stays readable
-  // without JavaScript. Every update is driven by an explicit click or key
-  // activation; there are no timers or automatic rotations.
+  // Reality Shift demo: progressive enhancement for the two concrete
+  // Workspace mockups. The markup ships each Workspace's initial Reality,
+  // Agent sees chips, target badges, Projection details, and terminal entries
+  // so the section stays readable without JavaScript; this script rebuilds
+  // that state from the shared data on init and after each explicit click.
+  // There are no timers or automatic rotations.
   const initShiftDemo = () => {
     const demo = doc.querySelector("[data-shift-demo]");
     if (!demo) return;
@@ -53,20 +55,31 @@
       );
       if (!workspace) return;
       workspaces[id] = workspace;
-      state[id] = workspace.getAttribute("data-reality");
+      state[id] = WORKSPACES[id].initialReality;
     });
 
     const log = demo.querySelector("[data-demo-log]");
     const status = demo.querySelector("[data-demo-status]");
-    const targets = demo.getAttribute("data-demo-targets");
-    const targetDirs = (targets || "")
-      .split(",")
-      .map((name) => "." + name.trim())
-      .filter((dir) => dir.length > 1);
+    const targetDirs = TARGETS.map((target) => "." + target);
+    const targetNames = TARGETS.join(", ");
 
     const formatCommand = (reality) => "rlt shift " + reality;
     const formatResult = (reality) =>
-      "Shifted to '" + reality + "' (targets: " + targets + ")";
+      "Shifted to '" + reality + "' (targets: " + targetNames + ")";
+
+    const renderTargetBadges = (workspace) => {
+      const badges = workspace.querySelector("[data-target-badges]");
+      if (!badges) return;
+      badges.replaceChildren();
+      TARGETS.forEach((target) => {
+        const badge = doc.createElement("li");
+        badge.className = "target-badge";
+        const code = doc.createElement("code");
+        code.textContent = "." + target;
+        badge.append(code);
+        badges.append(badge);
+      });
+    };
 
     const appendProjectionEntry = (list, kind, path) => {
       const entry = doc.createElement("li");
@@ -114,10 +127,9 @@
     const appendChip = (list, kind, name) => {
       const chip = doc.createElement("li");
       chip.className = "agent-chip agent-chip--" + kind.toLowerCase();
-      chip.setAttribute("data-kind", kind.toLowerCase());
       const kindLabel = doc.createElement("span");
       kindLabel.className = "agent-chip__kind";
-      kindLabel.textContent = kind + " ";
+      kindLabel.textContent = kind;
       const nameLabel = doc.createElement("code");
       nameLabel.className = "agent-chip__name";
       nameLabel.textContent = name;
@@ -125,22 +137,27 @@
       list.append(chip);
     };
 
-    const applyWorkspaceState = (id, reality) => {
+    const renderWorkspace = (id, reality) => {
       const workspace = workspaces[id];
       const data = REALITIES[reality];
+      if (!workspace || !data) return;
       workspace.setAttribute("data-reality", reality);
 
-      const chip = workspace.querySelector("[data-current-reality]");
-      chip.classList.remove("reality-chip--work", "reality-chip--personal");
-      chip.classList.add("reality-chip--" + data.tone);
-      chip.querySelector("[data-reality-name]").textContent = data.name;
-      const iconUse = chip.querySelector("use");
+      const identity = workspace.querySelector("[data-current-reality]");
+      Object.keys(REALITIES).forEach((name) => {
+        identity.classList.remove("reality-chip--" + name);
+      });
+      identity.classList.add("reality-chip--" + reality);
+      identity.querySelector("[data-reality-name]").textContent = reality;
+      const iconUse = identity.querySelector("use");
       if (iconUse) iconUse.setAttribute("href", "#" + data.icon);
 
       const chips = workspace.querySelector("[data-agent-chips]");
       chips.replaceChildren();
       data.skills.forEach((skill) => appendChip(chips, "Skill", skill));
       data.rules.forEach((rule) => appendChip(chips, "Rule", rule.name));
+
+      renderTargetBadges(workspace);
 
       const projections = workspace.querySelector("[data-workspace-projections]");
       projections.replaceChildren(buildProjection(reality));
@@ -151,7 +168,7 @@
         );
       });
       const cueReality = workspace.querySelector("[data-unchanged-reality]");
-      if (cueReality) cueReality.textContent = data.name;
+      if (cueReality) cueReality.textContent = reality;
       state[id] = reality;
     };
 
@@ -159,9 +176,9 @@
       const entry = doc.createElement("li");
       entry.className = "demo-terminal__entry";
 
-      const projectTag = doc.createElement("span");
-      projectTag.className = "demo-terminal__workspace";
-      projectTag.textContent = WORKSPACES[id].name;
+      const workspaceTag = doc.createElement("span");
+      workspaceTag.className = "demo-terminal__workspace";
+      workspaceTag.textContent = WORKSPACES[id].name;
 
       const command = doc.createElement("code");
       command.className = "demo-terminal__command";
@@ -175,7 +192,7 @@
       result.className = "demo-terminal__result";
       result.textContent = formatResult(reality);
 
-      entry.append(projectTag, command, result);
+      entry.append(workspaceTag, command, result);
       log.append(entry);
       while (log.children.length > MAX_TERMINAL_ENTRIES) {
         log.firstElementChild.remove();
@@ -189,34 +206,40 @@
     };
 
     const shiftWorkspace = (id, reality) => {
+      if (!workspaces[id] || !REALITIES[reality] || state[id] === reality) return;
       const workspace = workspaces[id];
       const other = Object.keys(workspaces).find((key) => key !== id);
       clearShiftMotion();
-      applyWorkspaceState(id, reality);
+      renderWorkspace(id, reality);
 
-      const otherCue = workspaces[other].querySelector(
-        "[data-workspace-unchanged]"
-      );
-      if (otherCue) {
-        const otherReality = otherCue.querySelector(
-          "[data-unchanged-reality]"
+      if (other) {
+        const otherCue = workspaces[other].querySelector(
+          "[data-workspace-unchanged]"
         );
-        if (otherReality) otherReality.textContent = state[other];
-        otherCue.hidden = false;
+        if (otherCue) {
+          const otherReality = otherCue.querySelector(
+            "[data-unchanged-reality]"
+          );
+          if (otherReality) otherReality.textContent = state[other];
+          otherCue.hidden = false;
+        }
+        status.textContent =
+          WORKSPACES[id].name +
+          " shifted to " +
+          reality +
+          ". " +
+          WORKSPACES[other].name +
+          " stays " +
+          state[other] +
+          " (unchanged).";
+      } else {
+        status.textContent =
+          WORKSPACES[id].name + " shifted to " + reality + ".";
       }
       const targetCue = workspace.querySelector("[data-workspace-unchanged]");
       if (targetCue) targetCue.hidden = true;
 
       appendTerminalEntry(id, reality);
-      status.textContent =
-        WORKSPACES[id].name +
-        " shifted to " +
-        reality +
-        ". " +
-        WORKSPACES[other].name +
-        " stays " +
-        state[other] +
-        " (unchanged).";
 
       if (!reduceQuery.matches) {
         // Force a style flush so repeated shifts restart the CSS animations.
@@ -227,9 +250,10 @@
 
     Object.keys(workspaces).forEach((id) => {
       const workspace = workspaces[id];
+      renderWorkspace(id, state[id]);
       workspace.addEventListener("animationend", (event) => {
         if (event.target !== workspace) return;
-        if (event.animationName !== "shift-card-highlight") return;
+        if (event.animationName !== "shift-glow") return;
         workspace.classList.remove("is-shifting");
       });
     });
@@ -242,8 +266,9 @@
     demo.addEventListener("click", (event) => {
       const control = event.target.closest("[data-shift-control]");
       if (!control) return;
-      const id = control.getAttribute("data-workspace");
-      if (!workspaces[id]) return;
+      const workspace = control.closest(".reality-workspace");
+      const id = workspace && workspace.getAttribute("data-workspace");
+      if (!id || !workspaces[id]) return;
       shiftWorkspace(id, control.getAttribute("data-reality"));
     });
   };
