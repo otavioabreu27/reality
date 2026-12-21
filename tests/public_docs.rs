@@ -2,7 +2,7 @@ mod common;
 
 use common::{
     assert_forbidden_terms_absent, assert_in_order, assert_no_legacy_vocabulary, read_at_root,
-    CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND,
+    root, CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND,
     GLOBAL_SCOPE_SHIFT_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND, HOMEBREW_INSTALL_COMMAND,
     PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
 };
@@ -134,9 +134,38 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         ],
     );
     assert!(
-        readme.contains("```"),
-        "README.md should include a fenced isolation diagram"
+        readme.contains("<picture>") && readme.contains("prefers-color-scheme: dark"),
+        "README.md should use theme-adaptive <picture> brand assets"
     );
+    for asset in [
+        "docs/assets/readme-hero-light.png",
+        "docs/assets/readme-hero-dark.png",
+        "docs/assets/readme-diagram-light.png",
+        "docs/assets/readme-diagram-dark.png",
+    ] {
+        assert!(
+            readme.contains(asset),
+            "README.md should reference brand asset '{asset}'"
+        );
+        let path = root().join(asset);
+        assert!(
+            path.is_file(),
+            "README.md brand asset should exist: {}",
+            path.display()
+        );
+    }
+    for markup in [
+        "alt=\"Reality — Every project, its own Reality.",
+        "alt=\"Diagram:",
+        "actions/workflows/ci.yml/badge.svg",
+        "license-MIT-1a46ff",
+        "license-Apache%202.0-0b0d12",
+    ] {
+        assert!(
+            readme.contains(markup),
+            "README.md should contain branded element '{markup}'"
+        );
+    }
 }
 
 #[test]
