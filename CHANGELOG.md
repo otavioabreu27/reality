@@ -6,6 +6,8 @@ All notable changes to Reality (`rlt`) are documented in this file.
 
 ## [0.2.0] - 2026-12-22
 
+> **Release note:** v0.2.0 prebuilt archives are Linux x86_64/aarch64 only for now. macOS arm64/x86_64 builds are temporarily paused because GitHub-hosted macOS runner capacity is unavailable; macOS targets return in a later release.
+
 ### Added
 
 - **Skill Provider strategy**: provider-neutral Skill Provider acquisition keyed by provider id, with SkillMD as the first adapter (`skillmd`). Portable Reality Manifests gain the generic `kind = "provider"` source (`name`, optional `description`, required `provider` and `locator`, optional `content_hash`); export always emits the resolved provider id, locator, and pinned `content_hash`, manifest import/replace/clone carry provider sources first-class, and unknown providers or malformed locators fail clearly. `rlt create --from` cloning re-resolves provider entries through their provider, verifies the source Reality's pinned `content_hash` before mutation, requires `--allow-untrusted` for risky packages without prompting, validates the full package, and stores the re-verified immutable revision with rollback so clones never dangle. Existing `git`, `local-store`, and `editable` sources keep their behavior.

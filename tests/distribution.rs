@@ -2,8 +2,8 @@ mod common;
 
 use common::{
     assert_no_legacy_vocabulary, job_block, read_at_root, root, top_level_permissions,
-    trigger_block, CANONICAL_INSTALL_COMMAND, CI_WORKFLOW, PLANNED_REPO_URL, RELEASE_WORKFLOW,
-    TARGETS,
+    trigger_block, CANONICAL_INSTALL_COMMAND, CI_WORKFLOW, PLANNED_REPO_URL, RELEASE_TARGETS,
+    RELEASE_WORKFLOW, TARGETS,
 };
 
 const RELEASE_FORBIDDEN_TERMS: &[&str] = &[
@@ -26,7 +26,7 @@ fn string_values(value: &toml::Value) -> Vec<&str> {
 }
 
 #[test]
-fn cargo_dist_config_declares_v0_1_targets_and_checksums_without_homebrew() {
+fn cargo_dist_config_declares_linux_targets_and_checksums_without_homebrew() {
     let raw = read_at_root("dist-workspace.toml");
     let config: toml::Value = toml::from_str(&raw).expect("dist-workspace.toml should parse");
     let dist = &config["dist"];
@@ -44,7 +44,7 @@ fn cargo_dist_config_declares_v0_1_targets_and_checksums_without_homebrew() {
         dist["targets"]
             .as_array()
             .map(|_| string_values(&dist["targets"])),
-        Some(TARGETS.to_vec())
+        Some(RELEASE_TARGETS.to_vec())
     );
     assert!(
         dist.get("tap").is_none(),

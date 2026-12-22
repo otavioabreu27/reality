@@ -79,7 +79,7 @@
         <section class="docs-section" id="install" aria-labelledby="install-title">
           <p class="docs-kicker">01</p>
           <h2 id="install-title">Install rlt</h2>
-          <p>Reality runs on Linux (x86_64 and aarch64) and macOS (Apple Silicon and Intel). Install the <code>rlt</code> binary with the curl installer:</p>
+          <p>Reality runs on Linux (x86_64 and aarch64) and macOS (Apple Silicon and Intel). Prebuilt v0.2.0 release archives are Linux-only for now; macOS arm64/x86_64 builds are temporarily paused while GitHub-hosted macOS runner capacity is unavailable. Install the <code>rlt</code> binary with the curl installer:</p>
 
           <figure class="code-card">
             <div class="code-card__bar">
@@ -99,7 +99,7 @@
           <div class="docs-grid">
             <div class="docs-card">
               <h3>Prebuilt binaries</h3>
-              <p>The curl installer downloads the matching GitHub Release archive for Linux x86_64/aarch64 or macOS arm64/x86_64 and verifies its SHA-256 checksum before installing <code>rlt</code>.</p>
+              <p>The curl installer downloads the matching GitHub Release archive for Linux x86_64/aarch64 (macOS arm64/x86_64 archives are temporarily paused for v0.2.0) and verifies its SHA-256 checksum before installing <code>rlt</code>.</p>
             </div>
             <div class="docs-card">
               <h3>Build from source</h3>
@@ -436,7 +436,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
         <section class="docs-section" id="auto-update" aria-labelledby="auto-update-title">
           <p class="docs-kicker">07</p>
           <h2 id="auto-update-title">Keep rlt up to date</h2>
-          <p>In interactive terminals, <code>rlt</code> uses <strong>Auto-Update</strong> to stay current: at most once every 24 hours it checks for a newer stable release; when one exists for Linux x86_64/aarch64 or macOS arm64/x86_64, it downloads the matching release archive, verifies its SHA-256 checksum, extracts it with the host <code>tar -xJf</code>, validates that the extracted <code>rlt</code> is a regular executable file, atomically replaces the running binary while preserving permissions, then re-executes once with the same arguments. The check runs after CLI parsing and before your command, so <code>rlt prompt</code>, <code>--help</code>, <code>--version</code>, and usage errors skip it and stay fast and side-effect-free.</p>
+          <p>In interactive terminals, <code>rlt</code> uses <strong>Auto-Update</strong> to stay current: at most once every 24 hours it checks for a newer stable release; when one exists for Linux x86_64/aarch64 or macOS arm64/x86_64 (v0.2.0 ships Linux archives only for now while GitHub-hosted macOS runners are unavailable), it downloads the matching release archive, verifies its SHA-256 checksum, extracts it with the host <code>tar -xJf</code>, validates that the extracted <code>rlt</code> is a regular executable file, atomically replaces the running binary while preserving permissions, then re-executes once with the same arguments. The check runs after CLI parsing and before your command, so <code>rlt prompt</code>, <code>--help</code>, <code>--version</code>, and usage errors skip it and stay fast and side-effect-free.</p>
           <p>Auto-Update is silent and best-effort: network, checksum, extraction, or replacement failures are ignored and your command runs with the current binary. It is interactive-only and skipped in CI, non-interactive shells (stderr not a TTY), debug builds, <code>--quiet</code>, and <code>--json</code>. The check state is cached in <code>$XDG_DATA_HOME/reality/update-check.json</code>, so most invocations make no network request, and a best-effort lock prevents concurrent replacement races. Release archives are verified with SHA-256 checksums published with the release (a <code>.sha256</code> sidecar, falling back to <code>sha256.sum</code> only when the sidecar is unavailable or has no checksum token; an invalid sidecar checksum fails the update), not cryptographic signatures. Extraction uses the host <code>tar -xJf</code> with xz support, like the installer; no shell is required at runtime. The updater sends no authentication token or telemetry and never issues <code>POST</code> requests; it only issues read-only <code>GET</code> requests.</p>
 
           <h3>Disable Auto-Update</h3>
@@ -467,7 +467,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             <pre class="code-card__pre"><code id="cmd-auto-update-config">auto_update = false</code></pre>
           </figure>
 
-          <p>For tests and development, <code>RLT_AUTO_UPDATE_FORCE=1</code> bypasses only the debug-build and CI gates while still honoring TTY, <code>--quiet</code>/<code>--json</code>, config, and <code>RLT_NO_AUTO_UPDATE</code> opt-outs; <code>RLT_RELEASE_BASE_URL</code> overrides the release host (default <code>https://github.com/otavioabreu27/reality</code>) for mirrors or hermetic tests. Auto-Update supports only the four prebuilt Linux and macOS targets and never changes your Reality data; it ships in v0.2.0, so users on v0.1.0 must install v0.2.0 once to receive it.</p>
+          <p>For tests and development, <code>RLT_AUTO_UPDATE_FORCE=1</code> bypasses only the debug-build and CI gates while still honoring TTY, <code>--quiet</code>/<code>--json</code>, config, and <code>RLT_NO_AUTO_UPDATE</code> opt-outs; <code>RLT_RELEASE_BASE_URL</code> overrides the release host (default <code>https://github.com/otavioabreu27/reality</code>) for mirrors or hermetic tests. Auto-Update supports only the four prebuilt Linux and macOS targets and never changes your Reality data; v0.2.0 temporarily ships Linux x86_64/aarch64 archives while macOS arm64/x86_64 builds are paused. Auto-Update ships in v0.2.0, so users on v0.1.0 must install v0.2.0 once to receive it.</p>
         </section>
 
         <section class="docs-section" id="editable" aria-labelledby="editable-title">

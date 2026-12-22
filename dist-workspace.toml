@@ -14,19 +14,13 @@ pr-run-mode = "skip"
 # No cargo-dist installers in v0.1: the user-facing installer is install.sh served from Pages.
 # Homebrew publishing is deferred beyond v0.1; releases publish GitHub Release archives/checksums only.
 installers = []
-# Explicit v0.1 targets; musl targets are not part of cargo-dist's default suite.
+# Explicit targets; v0.2.0 temporarily ships Linux archives only because GitHub-hosted
+# macOS runner capacity is unavailable. macOS targets return in a later release.
 targets = [
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
 ]
 # Versionless archives with SHA-256 checksum sidecars (the default naming in cargo-dist v0.34).
 checksum = "sha256"
 # Distribute package `reality` despite Cargo.toml setting publish = false.
 dist = true
-
-# Build Apple Silicon from the available Intel macOS runner because GitHub-hosted
-# macos-15 (arm64) capacity can leave jobs queued until GitHub cancels them.
-[dist.github-custom-runners]
-aarch64-apple-darwin = "macos-15-intel"

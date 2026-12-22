@@ -1,17 +1,18 @@
 # Reality deployment and release runbook
 
-**Current state:** the repository is public at `otavioabreu27/reality`, GitHub Pages is enabled with GitHub Actions and serves the landing page plus the custom curl installer, and `v0.2.0` and `v0.1.0` are tagged and released. The repository was renamed from its initial `otavioabreu27/context-switcher` name and made public during the completed one-time setup. Both released GitHub Releases contain the four prebuilt `reality-<target>.tar.xz` archives with `.sha256` sidecars, `sha256.sum`, `dist-manifest.json`, and source archives; `v0.2.0` is the first Auto-Update-capable release. Homebrew distribution is deferred beyond v0.1 and is not part of the release workflow; no package publication is configured. This runbook is the explicit, reviewed sequence for verifying the current public state, cutting a new release, and running post-release smoke tests.
+**Current state:** the repository is public at `otavioabreu27/reality`, GitHub Pages is enabled with GitHub Actions and serves the landing page plus the custom curl installer, and `v0.2.0` and `v0.1.0` are tagged and released. The repository was renamed from its initial `otavioabreu27/context-switcher` name and made public during the completed one-time setup. The `v0.1.0` release contains four prebuilt archives including macOS; `v0.2.0` is the first Auto-Update-capable release and temporarily publishes Linux x86_64/aarch64 `reality-<target>.tar.xz` archives only (with `.sha256` sidecars, `sha256.sum`, `dist-manifest.json`, and source archives) because GitHub-hosted macOS runner capacity is unavailable. All releases use the same checksum and manifest layout. Homebrew distribution is deferred beyond v0.1 and is not part of the release workflow; no package publication is configured. This runbook is the explicit, reviewed sequence for verifying the current public state, cutting a new release, and running post-release smoke tests.
 
-Auto-Update shipped in `v0.2.0`, the first Auto-Update-capable release. The already-released `v0.1.0` predates Auto-Update, so users on `v0.1.0` must install `v0.2.0` once with the curl installer or a release archive; after that, interactive Linux and macOS users receive later stable releases automatically at most once every 24 hours. Auto-Update reads `releases/latest/download/dist-manifest.json` and the matching `reality-<target>.tar.xz`, verifies its SHA-256 from the `.sha256` sidecar (falling back to `sha256.sum` only when the sidecar is unavailable or has no checksum token), validates the extracted `rlt` executable, and extracts with the host `tar -xJf` (`tar` with xz support). Keep the release assets, checksum files, and stable non-prerelease tags intact; Auto-Update requires no release workflow changes.
+Auto-Update shipped in `v0.2.0`, the first Auto-Update-capable release. The already-released `v0.1.0` predates Auto-Update, so users on `v0.1.0` must install `v0.2.0` once with the curl installer or a release archive; after that, interactive Linux users (and macOS users once macOS archives return) receive later stable releases automatically at most once every 24 hours. Auto-Update reads `releases/latest/download/dist-manifest.json` and the matching `reality-<target>.tar.xz`, verifies its SHA-256 from the `.sha256` sidecar (falling back to `sha256.sum` only when the sidecar is unavailable or has no checksum token), validates the extracted `rlt` executable, and extracts with the host `tar -xJf` (`tar` with xz support). Keep the release assets, checksum files, and stable non-prerelease tags intact; Auto-Update requires no release workflow changes.
 
 ## Prerequisites
 
 - `gh` authenticated as an account with admin access to `otavioabreu27/reality` and permission to manage releases.
 - `git` with push access to the repository, and a clean checkout of the reviewed `main` branch.
 - `cargo-dist` (`dist`) v0.34.0, used for release planning and workflow validation.
-- The four supported release targets:
+- Current v0.2.0 release targets (Linux-only temporarily while GitHub-hosted macOS runner capacity is unavailable):
   - `x86_64-unknown-linux-musl` (Linux x86_64)
   - `aarch64-unknown-linux-musl` (Linux aarch64)
+- macOS targets paused for now and restored in a later release:
   - `aarch64-apple-darwin` (macOS arm64)
   - `x86_64-apple-darwin` (macOS x86_64)
 
@@ -82,15 +83,15 @@ gh release view v0.3.0 --repo otavioabreu27/reality \
   --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[].name]}'
 ```
 
-Expected release asset names:
+Expected release asset names for v0.2.0 (Linux-only temporarily while GitHub-hosted macOS runners are unavailable):
 
 - `reality-x86_64-unknown-linux-musl.tar.xz` and `reality-x86_64-unknown-linux-musl.tar.xz.sha256`
 - `reality-aarch64-unknown-linux-musl.tar.xz` and `reality-aarch64-unknown-linux-musl.tar.xz.sha256`
-- `reality-aarch64-apple-darwin.tar.xz` and `reality-aarch64-apple-darwin.tar.xz.sha256`
-- `reality-x86_64-apple-darwin.tar.xz` and `reality-x86_64-apple-darwin.tar.xz.sha256`
 - `sha256.sum`
 - `dist-manifest.json`
 - `source.tar.gz` and `source.tar.gz.sha256`
+
+macOS archives (`aarch64-apple-darwin`, `x86_64-apple-darwin`) return in a later release once runner capacity is available; do not expect them in v0.2.0.
 
 Verify one archive and its checksum:
 
@@ -113,7 +114,7 @@ curl -fsSL https://github.com/otavioabreu27/reality/releases/latest/download/dis
 
 ## Step 4 — Run post-release smoke tests
 
-Run the curl installer once on each supported target (Linux x86_64, Linux aarch64, macOS arm64, and macOS x86_64) using an isolated temporary `HOME`:
+Run the curl installer once on each target published in the release (v0.2.0 temporarily covers Linux x86_64 and Linux aarch64; macOS arm64 and macOS x86_64 smoke tests resume when those archives return) using an isolated temporary `HOME`:
 
 ```sh
 tmp_home=$(mktemp -d)
@@ -129,8 +130,8 @@ The smoke test on each target verifies the expected binary and checksum path:
 | --- | --- | --- |
 | Linux x86_64 | `x86_64-unknown-linux-musl` | `curl ... \| HOME="$tmp_home" sh`, then `rlt --version` |
 | Linux aarch64 | `aarch64-unknown-linux-musl` | `curl ... \| HOME="$tmp_home" sh`, then `rlt --version` |
-| macOS arm64 | `aarch64-apple-darwin` | `curl ... \| HOME="$tmp_home" sh`, then `rlt --version` |
-| macOS x86_64 | `x86_64-apple-darwin` | `curl ... \| HOME="$tmp_home" sh`, then `rlt --version` |
+| macOS arm64 | `aarch64-apple-darwin` | Paused in v0.2.0 while GitHub-hosted macOS runners are unavailable |
+| macOS x86_64 | `x86_64-apple-darwin` | Paused in v0.2.0 while GitHub-hosted macOS runners are unavailable |
 
 Also verify version pinning and `--dir` support:
 
@@ -149,6 +150,6 @@ After a newer Auto-Update-capable release is published (for example `v0.3.0`), v
 
 ### Unsigned macOS Gatekeeper caveat
 
-Reality v0.1 macOS binaries are unsigned and unnotarized. The curl installer avoids Gatekeeper quarantine because `curl` does not apply `com.apple.quarantine`, and `install.sh` clears the attribute defensively when `xattr` is available.
+Reality v0.1 macOS binaries were unsigned and unnotarized; macOS prebuilt archives are temporarily paused for v0.2.0. The curl installer avoids Gatekeeper quarantine because `curl` does not apply `com.apple.quarantine`, and `install.sh` clears the attribute defensively when `xattr` is available.
 
 If a user downloads a release archive through a browser instead, macOS Gatekeeper may block the first launch of `rlt`. The user must open **System Settings → Privacy & Security** and choose **Open Anyway** for `rlt`. Document this caveat in release notes and support replies; Developer ID signing and notarization are deferred beyond v0.1.

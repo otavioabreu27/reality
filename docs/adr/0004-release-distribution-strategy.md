@@ -15,3 +15,5 @@ Reality v0.1 ships prebuilt archives with SHA-256 checksums from GitHub Releases
 - The landing page is a single static GitHub Pages site whose primary CTA is the copyable `curl | sh` command; documentation lists GitHub Releases and the curl installer as the official channels, with Homebrew deferred beyond v0.1.
 - macOS browser downloads remain subject to Gatekeeper and may require "Open Anyway"; the curl installer avoids quarantine because `curl` does not apply it and also strips it defensively.
 - Actual public deployment actions — making/renaming the repository, enabling Pages, tagging `v0.1.0`, and triggering the first release — stay outside normal development and require an explicit deploy step.
+
+- v0.2.0 temporarily publishes Linux x86_64/aarch64 archives only while GitHub-hosted macOS runner capacity is unavailable; the four-target distribution configuration (including macOS arm64/x86_64) returns in a later release.

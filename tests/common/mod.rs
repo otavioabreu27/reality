@@ -355,6 +355,9 @@ pub const TARGETS: [&str; 4] = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
 ];
+// v0.2.0 temporarily publishes Linux archives only while GitHub-hosted macOS runners
+// are unavailable; TARGETS keeps the installer's macOS mappings covered.
+pub const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 pub const CI_WORKFLOW: &str = ".github/workflows/ci.yml";
 pub const PAGES_WORKFLOW: &str = ".github/workflows/pages.yml";
 pub const RELEASE_WORKFLOW: &str = ".github/workflows/v-release.yml";
