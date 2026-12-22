@@ -25,3 +25,8 @@ targets = [
 checksum = "sha256"
 # Distribute package `reality` despite Cargo.toml setting publish = false.
 dist = true
+
+# Build Apple Silicon from the available Intel macOS runner because GitHub-hosted
+# macos-15 (arm64) capacity can leave jobs queued until GitHub cancels them.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15-intel"
