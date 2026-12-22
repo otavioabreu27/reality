@@ -73,6 +73,21 @@ pub(crate) fn prepare_reality<U: Ui>(
                 provider: provider.clone(),
                 locator: locator.clone(),
             },
+            SourceDeclaration::Plugin {
+                url,
+                path,
+                git_ref,
+                subpath,
+                components,
+                ..
+            } => SourceDeclaration::Plugin {
+                id: source.id.clone(),
+                url: url.clone(),
+                path: path.clone(),
+                git_ref: git_ref.clone(),
+                subpath: subpath.clone(),
+                components: components.clone(),
+            },
         };
         normalized_sources.push(declaration);
         let identity = descriptor.identity();

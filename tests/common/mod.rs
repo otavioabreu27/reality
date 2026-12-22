@@ -4,6 +4,7 @@ pub mod archive;
 pub mod fake_release;
 pub mod fake_skillmd;
 pub mod host_tools;
+pub mod plugin_fixture;
 pub mod pty;
 
 use std::collections::BTreeMap;

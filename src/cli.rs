@@ -27,6 +27,7 @@ use crate::global::{
 use crate::manifest::{
     clone_reality, create_from_manifest, discover_manifest_path, export_reality,
 };
+use crate::plugin::{add_plugin, list_plugins, remove_plugin, resolve_plugin_declaration};
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
@@ -167,6 +168,12 @@ pub enum Commands {
         command: SubagentCommands,
     },
 
+    /// Manage Plugin Sources (full plugin bundles of Skills, Subagents, and Rules) in a Reality.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommands,
+    },
+
     /// Print the Current Reality name for shell prompts (Workspace Current Reality first,
     /// then Global Scope with a `global:` prefix).
     Prompt {
@@ -299,6 +306,73 @@ pub enum SubagentCommands {
     Remove {
         /// Subagent name to remove.
         name: String,
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
+        #[arg(long, conflicts_with = "global")]
+        reality: Option<String>,
+        /// Target the Global Scope's Current Reality instead of the Workspace.
+        #[arg(long, conflicts_with = "reality")]
+        global: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginCommands {
+    /// Install a Plugin Source (Git repository or local bundle with a plugin manifest and/or
+    /// standard skills/, agents/, and rules/ directories) into a Reality.
+    #[command(visible_alias = "install")]
+    Add {
+        /// Local plugin bundle path, Git URL, or `owner/repo` shorthand
+        /// (supports `@component1,component2` and `#ref` suffixes for Git sources).
+        source: String,
+        /// Optional subpath inside the repository/bundle that contains the plugin root
+        /// (for example `pstack` in a multi-plugin repository).
+        #[arg(long)]
+        subpath: Option<String>,
+        /// Git ref (branch, tag, or commit SHA) to resolve for a Git-backed Plugin Source.
+        #[arg(long = "ref", value_name = "GIT_REF")]
+        git_ref: Option<String>,
+        /// Restrict installation to specific component names (repeatable or comma-separated;
+        /// Skills/Subagents by name, Rules by slug). Defaults to all components in the bundle.
+        #[arg(long = "component", alias = "components", value_name = "NAME")]
+        components: Vec<String>,
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
+        #[arg(long, conflicts_with = "global")]
+        reality: Option<String>,
+        /// Target the Global Scope's Current Reality instead of the Workspace.
+        #[arg(long, conflicts_with = "reality")]
+        global: bool,
+    },
+
+    /// List Plugin Sources installed in a Reality with their components and refresh status.
+    List {
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
+        #[arg(long, conflicts_with = "global")]
+        reality: Option<String>,
+        /// Target the Global Scope's Current Reality instead of the Workspace.
+        #[arg(long, conflicts_with = "reality")]
+        global: bool,
+    },
+
+    /// Remove a Plugin Source and all of its components from a Reality without touching
+    /// manual/editable content, other Realities, or shared snapshot caches.
+    #[command(visible_alias = "uninstall")]
+    Remove {
+        /// Plugin name, manifest source id, or Source identity to remove.
+        name: String,
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
+        #[arg(long, conflicts_with = "global")]
+        reality: Option<String>,
+        /// Target the Global Scope's Current Reality instead of the Workspace.
+        #[arg(long, conflicts_with = "reality")]
+        global: bool,
+    },
+
+    /// Refresh the Plugin Sources referenced by a Reality to their shared latest revision.
+    #[command(visible_alias = "refresh")]
+    Update {
+        /// Optional plugin name/source id to validate before refreshing (defaults to all
+        /// external Sources referenced by the Reality).
+        name: Option<String>,
         /// Target Reality (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
         reality: Option<String>,
@@ -489,6 +563,10 @@ struct PackageJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    subpath: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
@@ -601,6 +679,42 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
                 reality,
                 global,
             } => cmd_subagent_remove(paths, ui, &name, RealityTarget::from_cli(reality, global)),
+        },
+        Commands::Plugin { command } => match command {
+            PluginCommands::Add {
+                source,
+                subpath,
+                git_ref,
+                components,
+                reality,
+                global,
+            } => cmd_plugin_add(
+                paths,
+                ui,
+                &source,
+                subpath,
+                git_ref,
+                components,
+                RealityTarget::from_cli(reality, global),
+            ),
+            PluginCommands::List { reality, global } => {
+                cmd_plugin_list(paths, ui, RealityTarget::from_cli(reality, global))
+            }
+            PluginCommands::Remove {
+                name,
+                reality,
+                global,
+            } => cmd_plugin_remove(paths, ui, &name, RealityTarget::from_cli(reality, global)),
+            PluginCommands::Update {
+                name,
+                reality,
+                global,
+            } => cmd_plugin_update(
+                paths,
+                ui,
+                name.as_deref(),
+                RealityTarget::from_cli(reality, global),
+            ),
         },
         Commands::Prompt { format, bare } => emit_prompt(paths, &format, bare),
         Commands::Completions { shell } => {
@@ -1299,6 +1413,7 @@ fn render_sources<U: Ui>(sources: &[SourceStatusJson], ui: &U) {
         let locator = source
             .url
             .clone()
+            .or_else(|| source.path.clone())
             .or_else(|| {
                 source
                     .provider
@@ -1310,12 +1425,25 @@ fn render_sources<U: Ui>(sources: &[SourceStatusJson], ui: &U) {
         let revision = source
             .revision
             .as_deref()
-            .map(short_hash)
-            .unwrap_or("(not cached)");
+            .map(short_content_hash)
+            .unwrap_or_else(|| "(not cached)".to_string());
+        let plugin_label = source
+            .plugin_name
+            .as_deref()
+            .map(|name| format!("{name} "))
+            .unwrap_or_default();
         ui.println(&format!(
-            "  - {}  [{}]  {}  @ {}  ({})",
+            "  - {}{plugin_label}  [{}]  {}  @ {}  ({})",
             source.id, source.kind, locator, revision, source.status
         ));
+        if source.component_counts.total > 0 {
+            ui.println(&format!(
+                "    components: {} skills, {} rules, {} subagents",
+                source.component_counts.skills,
+                source.component_counts.rules,
+                source.component_counts.subagents
+            ));
+        }
         if let Some(warning) = &source.warning {
             ui.println(&format!("    warning: {warning}"));
         }
@@ -1805,6 +1933,392 @@ fn cmd_subagent_remove<U: Ui>(
     Ok(())
 }
 
+fn expand_plugin_components(raw: Vec<String>) -> Result<Vec<String>> {
+    let mut expanded = Vec::new();
+    for value in raw {
+        for part in value.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("plugin component filter cannot contain an empty name");
+            }
+            expanded.push(trimmed.to_string());
+        }
+    }
+    Ok(expanded)
+}
+
+fn parse_plugin_add_descriptor(
+    raw: &str,
+    subpath: Option<String>,
+    git_ref: Option<String>,
+    mut components: Vec<String>,
+    base_url: &str,
+) -> Result<SourceDescriptor> {
+    let install_target = classify_install_target(raw, base_url)?;
+    match install_target {
+        InstallTarget::LocalPath(path) => Ok(SourceDescriptor::Plugin {
+            url: None,
+            path: Some(path.to_string_lossy().into_owned()),
+            git_ref,
+            subpath,
+            components: expand_plugin_components(components)?,
+        }),
+        InstallTarget::Git(spec) => {
+            let resolved_ref = match (git_ref, spec.git_ref) {
+                (Some(flag), Some(spec)) if flag.trim() != spec.trim() => {
+                    anyhow::bail!(
+                        "conflicting Git refs for plugin source: --ref '{}' vs '{}'",
+                        flag,
+                        spec
+                    );
+                }
+                (Some(flag), _) => Some(flag),
+                (None, Some(spec)) => Some(spec),
+                (None, None) => None,
+            };
+            components.extend(spec.skills);
+            Ok(SourceDescriptor::Plugin {
+                url: Some(spec.url),
+                path: None,
+                git_ref: resolved_ref,
+                subpath,
+                components: expand_plugin_components(components)?,
+            })
+        }
+        InstallTarget::Provider(_) => {
+            anyhow::bail!(
+                "Skill Provider locators are not supported by `rlt plugin add`; use `rlt install` for Skill Provider packages"
+            )
+        }
+    }
+}
+
+struct DescriptorPluginFields {
+    url: Option<String>,
+    path: Option<String>,
+    git_ref: Option<String>,
+    subpath: Option<String>,
+    components: Vec<String>,
+}
+
+fn descriptor_plugin_fields(descriptor: &SourceDescriptor) -> DescriptorPluginFields {
+    match descriptor {
+        SourceDescriptor::Plugin {
+            url,
+            path,
+            git_ref,
+            subpath,
+            components,
+        } => DescriptorPluginFields {
+            url: url.clone(),
+            path: path.clone(),
+            git_ref: git_ref.clone(),
+            subpath: subpath.clone(),
+            components: components.clone(),
+        },
+        _ => DescriptorPluginFields {
+            url: None,
+            path: None,
+            git_ref: None,
+            subpath: None,
+            components: Vec::new(),
+        },
+    }
+}
+
+fn cmd_plugin_add<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    source: &str,
+    subpath: Option<String>,
+    git_ref: Option<String>,
+    components: Vec<String>,
+    target: RealityTarget,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let config = paths.load_config()?;
+    let base_url = config.effective_git_base_url();
+    let descriptor = parse_plugin_add_descriptor(source, subpath, git_ref, components, &base_url)?;
+    let result = ui.with_spinner(
+        &format!("Resolving plugin source into '{reality_name}'"),
+        || add_plugin(paths, &reality_name, descriptor, ui),
+    )?;
+    for collision in &result.collisions {
+        ui.warn(&format!("projection collision: {collision}"));
+    }
+
+    if ui.is_json() {
+        let DescriptorPluginFields {
+            url,
+            path,
+            git_ref,
+            subpath,
+            components: component_filter,
+        } = descriptor_plugin_fields(&result.descriptor);
+        let skills = result.skill_names();
+        let rules = result.rule_names();
+        let subagents = result.subagent_names();
+        let counts = result.component_counts();
+        let mut installed: Vec<String> = Vec::new();
+        installed.extend(skills.iter().cloned());
+        installed.extend(rules.iter().cloned());
+        installed.extend(subagents.iter().cloned());
+        let source_path = url.clone().or_else(|| path.clone());
+        let commit = Some(result.revision.clone());
+        let plugin_obj = serde_json::json!({
+            "name": result.plugin_name,
+            "id": result.declaration_id,
+            "source_id": result.source_id,
+            "kind": "plugin",
+            "lifecycle": "external",
+            "url": url,
+            "path": path,
+            "git_ref": git_ref,
+            "subpath": subpath,
+            "component_filter": component_filter,
+            "skills": skills,
+            "rules": rules,
+            "subagents": subagents,
+            "component_counts": counts,
+            "revision": result.revision,
+            "source_revision": result.revision,
+            "snapshot_hash": result.snapshot_hash,
+            "status": result.status,
+            "warning": result.warning,
+        });
+        let payload = serde_json::json!({
+            "reality": reality_name,
+            "plugin": plugin_obj,
+            "name": result.plugin_name,
+            "plugin_name": result.plugin_name,
+            "description": result.plugin_description,
+            "lifecycle": "external",
+            "source_kind": "plugin",
+            "source_id": result.source_id,
+            "source_path": source_path,
+            "id": result.declaration_id,
+            "url": url,
+            "path": path,
+            "git_ref": git_ref,
+            "subpath": subpath,
+            "component_filter": component_filter,
+            "revision": result.revision,
+            "source_revision": result.revision,
+            "snapshot_hash": result.snapshot_hash,
+            "commit": commit,
+            "status": result.status,
+            "warning": result.warning,
+            "reused_snapshot": result.reused_snapshot,
+            "reused_cache": result.reused_snapshot,
+            "skills": skills,
+            "rules": rules,
+            "subagents": subagents,
+            "components": {
+                "skills": skills.clone(),
+                "rules": rules.clone(),
+                "subagents": subagents.clone(),
+                "counts": counts.clone(),
+            },
+            "component_counts": counts,
+            "installed": installed,
+            "refreshed_workspaces": result.refreshed_workspaces,
+            "refreshed_global": result.refreshed_global,
+            "collisions": result.collisions,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let counts = result.component_counts();
+        let ws_note = if result.refreshed_workspaces == 0 {
+            String::new()
+        } else {
+            format!(" across {} workspace(s)", result.refreshed_workspaces)
+        };
+        let cache_note = if result.reused_snapshot {
+            format!(", cached @ {}", short_hash(&result.revision))
+        } else {
+            format!(" @ {}", short_hash(&result.revision))
+        };
+        ui.success(
+            &format!(
+                "Added plugin '{}' to '{}' ({} skills, {} rules, {} subagents{cache_note}){ws_note}",
+                result.plugin_name,
+                reality_name,
+                counts.skills,
+                counts.rules,
+                counts.subagents
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_plugin_list<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Result<()> {
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let plugins = list_plugins(paths, &reality_name)?;
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&plugins)?);
+        return Ok(());
+    }
+    if plugins.is_empty() {
+        ui.println(&format!(
+            "No plugin sources in reality '{reality_name}'. Add one with `rlt plugin add <source>`."
+        ));
+        return Ok(());
+    }
+    for plugin in plugins {
+        let locator = plugin
+            .url
+            .clone()
+            .or_else(|| plugin.path.clone())
+            .unwrap_or_else(|| plugin.source_id.clone());
+        let revision = plugin
+            .revision
+            .as_deref()
+            .map(short_hash)
+            .unwrap_or("(not cached)");
+        ui.println(&format!(
+            "{}  [plugin]  {}  @ {}  ({})",
+            plugin.name, locator, revision, plugin.status
+        ));
+        ui.println(&format!(
+            "  source: {}  ({} skills, {} rules, {} subagents)",
+            plugin.id,
+            plugin.component_counts.skills,
+            plugin.component_counts.rules,
+            plugin.component_counts.subagents
+        ));
+        if let Some(subpath) = &plugin.subpath {
+            ui.println(&format!("  subpath: {subpath}"));
+        }
+        if let Some(warning) = &plugin.warning {
+            ui.println(&format!("  warning: {warning}"));
+        }
+    }
+    Ok(())
+}
+
+fn cmd_plugin_remove<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    name: &str,
+    target: RealityTarget,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let result = ui.with_spinner(
+        &format!("Removing plugin source '{name}' from '{reality_name}'"),
+        || remove_plugin(paths, &reality_name, name, ui),
+    )?;
+    for collision in &result.collisions {
+        ui.warn(&format!("projection collision: {collision}"));
+    }
+    if ui.is_json() {
+        let payload = serde_json::json!({
+            "reality": reality_name,
+            "removed": result.plugin_name,
+            "plugin": result.plugin_name,
+            "source_id": result.source_id,
+            "id": result.declaration_id,
+            "removed_components": {
+                "skills": result.removed_skills.clone(),
+                "rules": result.removed_rules.clone(),
+                "subagents": result.removed_subagents.clone(),
+            },
+            "removed_skills": result.removed_skills,
+            "removed_rules": result.removed_rules,
+            "removed_subagents": result.removed_subagents,
+            "reconciled_workspaces": result.reconciled_workspaces,
+            "reconciled_global": result.reconciled_global,
+            "collisions": result.collisions,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let ws_note = if result.reconciled_workspaces == 0 {
+            String::new()
+        } else {
+            format!(" across {} workspace(s)", result.reconciled_workspaces)
+        };
+        ui.success(
+            &format!(
+                "Removed plugin '{}' from '{}' ({} skills, {} rules, {} subagents){ws_note}",
+                result.plugin_name,
+                reality_name,
+                result.removed_skills.len(),
+                result.removed_rules.len(),
+                result.removed_subagents.len()
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_plugin_update<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    name: Option<&str>,
+    target: RealityTarget,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    if let Some(name) = name {
+        let manifest = RealityManifest::load(paths, &reality_name)?;
+        if resolve_plugin_declaration(paths, &manifest, name)?.is_none() {
+            anyhow::bail!("plugin source '{name}' not found in Reality '{reality_name}'");
+        }
+    }
+    let txn = StoreTxn::new();
+    let report = refresh_referenced_sources(paths, &reality_name, None, &txn, ui)?;
+    txn.commit();
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.items.is_empty() {
+        ui.println(&format!(
+            "No external Source content referenced by '{reality_name}'."
+        ));
+        return Ok(());
+    }
+    for item in &report.items {
+        let from = item
+            .old_commit
+            .as_deref()
+            .map(short_content_hash)
+            .unwrap_or_else(|| "(none)".to_string());
+        let to = item
+            .new_commit
+            .as_deref()
+            .or(item.revision.as_deref())
+            .map(short_content_hash)
+            .unwrap_or_else(|| "(none)".to_string());
+        let status = match item.status {
+            UpdateStatus::Updated => format!("updated {from} -> {to}"),
+            UpdateStatus::UpToDate => format!("up to date ({to})"),
+        };
+        ui.println(&format!("{}  {status}", item.name));
+    }
+    let ws_note = if report.refreshed_workspaces == 0 {
+        String::new()
+    } else {
+        format!(" across {} workspace(s)", report.refreshed_workspaces)
+    };
+    ui.success(
+        &format!(
+            "Updated {} item(s) in '{reality_name}'{ws_note}",
+            report.updated_count
+        ),
+        Some(started.elapsed()),
+    );
+    Ok(())
+}
+
 fn cmd_install<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
@@ -2147,6 +2661,7 @@ fn final_descriptor_url(descriptor: &SourceDescriptor) -> Option<String> {
     match descriptor {
         SourceDescriptor::Git { url, .. } => Some(url.clone()),
         SourceDescriptor::Provider { .. } => None,
+        SourceDescriptor::Plugin { url, path, .. } => url.clone().or_else(|| path.clone()),
     }
 }
 
@@ -2329,8 +2844,8 @@ fn cmd_update<U: Ui>(
                     ui.println(&format!(
                         "{}  updated {} -> {}",
                         item.name,
-                        short_sha(item.old_commit.as_deref().unwrap_or("")),
-                        short_sha(item.new_commit.as_deref().unwrap_or(""))
+                        short_update_revision(item.old_commit.as_deref().unwrap_or("")),
+                        short_update_revision(item.new_commit.as_deref().unwrap_or(""))
                     ));
                 }
             }
@@ -2345,7 +2860,7 @@ fn cmd_update<U: Ui>(
                     ui.println(&format!(
                         "{}  up to date ({})",
                         item.name,
-                        short_sha(item.new_commit.as_deref().unwrap_or(""))
+                        short_update_revision(item.new_commit.as_deref().unwrap_or(""))
                     ));
                 }
             }
@@ -2416,6 +2931,8 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             source_status: None,
             source_warning: None,
             git_ref: None,
+            subpath: None,
+            plugin_name: None,
             commit: None,
             provider: None,
             locator: None,
@@ -2442,8 +2959,11 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                     package.source_warning = entry.latest.warning.clone();
                 }
                 match &descriptor {
-                    SourceDescriptor::Git { git_ref, .. } => {
+                    SourceDescriptor::Git {
+                        git_ref, subpath, ..
+                    } => {
                         package.git_ref = git_ref.clone();
+                        package.subpath = subpath.clone();
                         package.commit = Some(revision.clone());
                         package.source_kind = "git".to_string();
                         package.source_path = final_descriptor_url(&descriptor);
@@ -2452,6 +2972,7 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                             "source_id": descriptor.identity(),
                             "url": final_descriptor_url(&descriptor),
                             "git_ref": git_ref,
+                            "subpath": subpath,
                             "revision": revision,
                             "content_hash": entry_hash,
                         }));
@@ -2476,6 +2997,32 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                             }
                         }
                     }
+                    SourceDescriptor::Plugin {
+                        url,
+                        path,
+                        git_ref,
+                        subpath,
+                        ..
+                    } => {
+                        package.source_kind = "plugin".to_string();
+                        package.source_path = url.clone().or_else(|| path.clone());
+                        package.git_ref = git_ref.clone();
+                        package.subpath = subpath.clone();
+                        package.plugin_name =
+                            crate::source::latest_snapshot_plugin_metadata(paths, &descriptor)
+                                .and_then(|(name, _)| name);
+                        package.commit = Some(revision.clone());
+                        package.provenance = Some(serde_json::json!({
+                            "kind": "plugin",
+                            "source_id": descriptor.identity(),
+                            "url": url,
+                            "path": path,
+                            "git_ref": git_ref,
+                            "subpath": subpath,
+                            "revision": revision,
+                            "content_hash": entry_hash,
+                        }));
+                    }
                 }
             }
         }
@@ -2498,6 +3045,8 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             source_status: None,
             source_warning: None,
             git_ref: None,
+            subpath: None,
+            plugin_name: None,
             commit: None,
             provider: None,
             locator: None,
@@ -2524,8 +3073,11 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                     package.source_warning = entry.latest.warning.clone();
                 }
                 match &descriptor {
-                    SourceDescriptor::Git { git_ref, .. } => {
+                    SourceDescriptor::Git {
+                        git_ref, subpath, ..
+                    } => {
                         package.git_ref = git_ref.clone();
+                        package.subpath = subpath.clone();
                         package.commit = Some(revision.clone());
                         package.source_kind = "git".to_string();
                         package.source_path = final_descriptor_url(&descriptor);
@@ -2534,6 +3086,7 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                             "source_id": descriptor.identity(),
                             "url": final_descriptor_url(&descriptor),
                             "git_ref": git_ref,
+                            "subpath": subpath,
                             "revision": revision,
                             "content_hash": entry_hash,
                         }));
@@ -2543,6 +3096,32 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                         package.locator = Some(locator.clone());
                         package.source_kind = "provider".to_string();
                         package.source_path = Some(format!("{provider}:{locator}"));
+                    }
+                    SourceDescriptor::Plugin {
+                        url,
+                        path,
+                        git_ref,
+                        subpath,
+                        ..
+                    } => {
+                        package.source_kind = "plugin".to_string();
+                        package.source_path = url.clone().or_else(|| path.clone());
+                        package.git_ref = git_ref.clone();
+                        package.subpath = subpath.clone();
+                        package.plugin_name =
+                            crate::source::latest_snapshot_plugin_metadata(paths, &descriptor)
+                                .and_then(|(name, _)| name);
+                        package.commit = Some(revision.clone());
+                        package.provenance = Some(serde_json::json!({
+                            "kind": "plugin",
+                            "source_id": descriptor.identity(),
+                            "url": url,
+                            "path": path,
+                            "git_ref": git_ref,
+                            "subpath": subpath,
+                            "revision": revision,
+                            "content_hash": entry_hash,
+                        }));
                     }
                 }
             }
@@ -2567,6 +3146,8 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             source_status: None,
             source_warning: None,
             git_ref: None,
+            subpath: None,
+            plugin_name: None,
             commit: None,
             provider: None,
             locator: None,
@@ -2590,8 +3171,11 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                     package.source_warning = entry.latest.warning.clone();
                 }
                 match &descriptor {
-                    SourceDescriptor::Git { git_ref, .. } => {
+                    SourceDescriptor::Git {
+                        git_ref, subpath, ..
+                    } => {
                         package.git_ref = git_ref.clone();
+                        package.subpath = subpath.clone();
                         package.commit = Some(revision.clone());
                         package.source_kind = "git".to_string();
                         package.source_path = final_descriptor_url(&descriptor);
@@ -2600,6 +3184,7 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                             "source_id": descriptor.identity(),
                             "url": final_descriptor_url(&descriptor),
                             "git_ref": git_ref,
+                            "subpath": subpath,
                             "revision": revision,
                         }));
                     }
@@ -2608,6 +3193,31 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                         package.locator = Some(locator.clone());
                         package.source_kind = "provider".to_string();
                         package.source_path = Some(format!("{provider}:{locator}"));
+                    }
+                    SourceDescriptor::Plugin {
+                        url,
+                        path,
+                        git_ref,
+                        subpath,
+                        ..
+                    } => {
+                        package.source_kind = "plugin".to_string();
+                        package.source_path = url.clone().or_else(|| path.clone());
+                        package.git_ref = git_ref.clone();
+                        package.subpath = subpath.clone();
+                        package.plugin_name =
+                            crate::source::latest_snapshot_plugin_metadata(paths, &descriptor)
+                                .and_then(|(name, _)| name);
+                        package.commit = Some(revision.clone());
+                        package.provenance = Some(serde_json::json!({
+                            "kind": "plugin",
+                            "source_id": descriptor.identity(),
+                            "url": url,
+                            "path": path,
+                            "git_ref": git_ref,
+                            "subpath": subpath,
+                            "revision": revision,
+                        }));
                     }
                 }
             }
@@ -2642,6 +3252,17 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 "provider" => match &pkg.provider {
                     Some(provider) => format!("provider:{provider}"),
                     None => "provider".to_string(),
+                },
+                "plugin" => match &pkg.commit {
+                    Some(sha) => format!(
+                        "plugin{}@{}",
+                        pkg.plugin_name
+                            .as_deref()
+                            .map(|name| format!(":{name}"))
+                            .unwrap_or_default(),
+                        short_content_hash(sha)
+                    ),
+                    None => "plugin".to_string(),
                 },
                 other => other.to_string(),
             },
@@ -2871,6 +3492,14 @@ fn short_content_hash(hash: &str) -> String {
     match hash.strip_prefix("sha256:") {
         Some(hex) => format!("sha256:{}", short_hash(hex)),
         None => short_hash(hash).to_string(),
+    }
+}
+
+fn short_update_revision(value: &str) -> String {
+    if value.starts_with("sha256:") {
+        short_content_hash(value)
+    } else {
+        short_sha(value).to_string()
     }
 }
 
