@@ -14,7 +14,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::domain::ProviderProvenance;
-use crate::provider::http::{self, HttpResponse};
+use crate::http::{self, HttpResponse};
 use crate::provider::{
     create_staging_dir, validate_package_path, ProviderPackage, ProviderRequest,
     SkillProviderAdapter, MAX_PACKAGE_FILES, MAX_PACKAGE_TOTAL_BYTES,

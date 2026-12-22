@@ -1,8 +1,9 @@
 //! Small, isolated HTTP/1.1 GET client with rustls-backed TLS.
 //!
-//! Provider adapters are the only consumers of this module. It intentionally supports only
-//! read-only `GET` requests with bounded timeouts and response sizes, no authentication
-//! headers, and no runtime dependency on external tools such as curl.
+//! Both Skill Provider adapters and the auto-updater consume this module. It intentionally
+//! supports only read-only `GET` requests with bounded timeouts, bounded redirect following,
+//! and bounded response sizes, no authentication headers, and no runtime dependency on
+//! external tools such as curl.
 
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -14,15 +15,86 @@ use anyhow::{anyhow, bail, Context, Result};
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_REDIRECTS: usize = 5;
 
-/// Minimal HTTP response returned by [`get`].
+/// Minimal HTTP response returned by [`get`] after redirects are resolved.
 pub(crate) struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
 }
 
-/// Perform a bounded HTTP/HTTPS `GET` request and return the raw response.
+struct RawHttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+/// Perform a bounded HTTP/HTTPS `GET` request, following at most five redirects.
 pub(crate) fn get(url: &str, max_body_bytes: usize) -> Result<HttpResponse> {
+    let mut current = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        let response = get_once(&current, max_body_bytes)?;
+        if is_redirect(response.status) {
+            if hop == MAX_REDIRECTS {
+                bail!("too many HTTP redirects while fetching {url}");
+            }
+            let location = response
+                .headers
+                .iter()
+                .find(|(key, _)| key == "location")
+                .map(|(_, value)| value.as_str())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "HTTP redirect {} from {current} is missing a Location header",
+                        response.status
+                    )
+                })?;
+            current = resolve_redirect_url(&current, location)?;
+            continue;
+        }
+        return Ok(HttpResponse {
+            status: response.status,
+            body: response.body,
+        });
+    }
+    unreachable!("redirect loop either returns a response or fails")
+}
+
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+fn resolve_redirect_url(current: &str, location: &str) -> Result<String> {
+    let location = location.trim();
+    if location.is_empty() {
+        bail!("empty HTTP redirect Location from {current}");
+    }
+    if location
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        bail!("invalid HTTP redirect Location from {current}");
+    }
+    let has_scheme = |prefix: &str| {
+        location
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    if has_scheme("http://") || has_scheme("https://") {
+        ParsedUrl::parse(location)?;
+        return Ok(location.to_string());
+    }
+    if location.starts_with('/') && !location.starts_with("//") {
+        let base = ParsedUrl::parse(current)?;
+        return Ok(format!(
+            "{}://{}{}",
+            base.scheme, base.host_header, location
+        ));
+    }
+    bail!("unsupported HTTP redirect Location '{location}' from {current}");
+}
+
+fn get_once(url: &str, max_body_bytes: usize) -> Result<RawHttpResponse> {
     let parsed = ParsedUrl::parse(url)?;
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: rlt/{}\r\nAccept: application/json, */*\r\nConnection: close\r\n\r\n",
@@ -82,7 +154,7 @@ fn send_and_read<S: Read + Write>(
     request: &[u8],
     max_body_bytes: usize,
     url: &str,
-) -> Result<HttpResponse> {
+) -> Result<RawHttpResponse> {
     stream
         .write_all(request)
         .with_context(|| format!("failed to write HTTP request to {url}"))?;
@@ -183,7 +255,11 @@ fn send_and_read<S: Read + Write>(
         body
     };
 
-    Ok(HttpResponse { status, body })
+    Ok(RawHttpResponse {
+        status,
+        headers,
+        body,
+    })
 }
 
 fn decode_chunked<S: Read>(

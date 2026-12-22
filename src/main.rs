@@ -23,6 +23,8 @@ fn main() -> ExitCode {
         }
     };
 
+    reality::update::maybe_auto_update(cli.quiet, cli.json, &paths);
+
     match run(cli, &paths, &ui) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

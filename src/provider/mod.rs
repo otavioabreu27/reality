@@ -4,7 +4,6 @@
 //! this module. Provider-specific endpoint shapes and package formats live in adapters such
 //! as [`skillmd`].
 
-mod http;
 mod skillmd;
 
 use std::env;

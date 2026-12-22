@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 pub struct PtyOutput {
@@ -52,16 +53,35 @@ fn open_pty_pair() -> io::Result<(File, File)> {
 /// the child exits or `timeout` elapses.
 pub fn run_in_pty(mut command: Command, input: &str, timeout: Duration) -> PtyOutput {
     let (master, slave) = open_pty_pair().expect("open pseudo-terminal");
-    let stdin = slave.try_clone().expect("clone PTY slave for stdin");
-    let stdout = slave.try_clone().expect("clone PTY slave for stdout");
-    command
-        .stdin(Stdio::from(stdin))
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(slave));
-    let mut child = command.spawn().expect("spawn rlt in PTY");
+    let mut child = {
+        let mut attempts = 0;
+        loop {
+            command
+                .stdin(Stdio::from(
+                    slave.try_clone().expect("clone PTY slave for stdin"),
+                ))
+                .stdout(Stdio::from(
+                    slave.try_clone().expect("clone PTY slave for stdout"),
+                ))
+                .stderr(Stdio::from(
+                    slave.try_clone().expect("clone PTY slave for stderr"),
+                ));
+            match command.spawn() {
+                Ok(child) => break child,
+                // Parallel tests copy/replace binaries; another thread's fork can briefly
+                // keep a write descriptor open until its exec closes it.
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && attempts < 50 => {
+                    attempts += 1;
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("spawn rlt in PTY: {err:?}"),
+            }
+        }
+    };
     // Drop the command so the parent's copies of the PTY slave descriptors are closed;
     // otherwise the master never observes EOF after the child exits.
     drop(command);
+    drop(slave);
     let master_fd = master.as_raw_fd();
 
     // Write the answer immediately; the PTY line discipline buffers it until the child reads.
