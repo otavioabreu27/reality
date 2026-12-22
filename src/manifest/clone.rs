@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use crate::config::XdgPaths;
 use crate::domain::{
     utc_now_rfc3339, validate_reality_name, DomainError, RealityManifest, RuleSource, SkillEntry,
-    SkillSource,
+    SkillSource, SubagentSource,
 };
 use crate::provider::{
     display_provider_metadata, ensure_provider_consent, resolve_provider_package,
@@ -157,12 +157,41 @@ pub fn clone_reality<U: Ui>(
         rules.push(cloned);
     }
 
+    let mut subagents = Vec::with_capacity(source.subagents.len());
+    for subagent in &source.subagents {
+        let mut cloned = subagent.clone();
+        if let Some(resolved) = &subagent.resolved_path {
+            if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
+                let dst = new_reality_dir.join(rel);
+                if resolved.exists() || is_symlink(resolved) {
+                    txn.guard_path(&dst)?;
+                    copy_entry_recursive(resolved, &dst)?;
+                }
+                cloned.resolved_path = Some(dst);
+            }
+        } else if matches!(subagent.source, SubagentSource::Store { .. }) {
+            let src = paths
+                .reality_subagents_dir(source_name)
+                .join(format!("{}.md", subagent.name));
+            if src.exists() || is_symlink(&src) {
+                let dst = paths
+                    .reality_subagents_dir(new_name)
+                    .join(format!("{}.md", subagent.name));
+                txn.guard_path(&dst)?;
+                copy_entry_recursive(&src, &dst)?;
+                cloned.resolved_path = Some(dst);
+            }
+        }
+        subagents.push(cloned);
+    }
+
     let manifest = RealityManifest {
         name: new_name.to_string(),
         description: description_override.or_else(|| source.description.clone()),
         created_at: utc_now_rfc3339(),
         skills,
         rules,
+        subagents,
     };
     let manifest_toml = manifest.to_toml_string()?;
     txn.write_atomic(

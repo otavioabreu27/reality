@@ -12,6 +12,7 @@ pub mod rules;
 pub mod shell;
 pub mod store;
 mod store_txn;
+pub mod subagents;
 pub mod targets;
 pub mod ui;
 pub mod update;

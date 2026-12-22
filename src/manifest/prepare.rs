@@ -3,11 +3,15 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 
 use crate::config::XdgPaths;
-use crate::domain::{RuleEntry, RuleSource, SkillEntry, SkillSource};
+use crate::domain::{
+    RuleEntry, RuleSource, SkillEntry, SkillSource, SubagentEntry, SubagentSource,
+};
 use crate::git_source::{
     normalize_git_url, short_sha, CommitSnapshot, DiscoveredSkill, GitResolver,
 };
-use crate::manifest::validation::{ValidatedManifest, ValidatedRuleSource, ValidatedSkillSource};
+use crate::manifest::validation::{
+    ValidatedManifest, ValidatedRuleSource, ValidatedSkillSource, ValidatedSubagentSource,
+};
 use crate::provider::{
     display_provider_metadata, ensure_provider_consent, resolve_provider_package,
     store_provider_package, ProviderConsentContext, ProviderPackage,
@@ -20,7 +24,9 @@ use crate::ui::Ui;
 pub(crate) struct PreparedReality {
     pub skills: Vec<SkillEntry>,
     pub rules: Vec<RuleEntry>,
+    pub subagents: Vec<SubagentEntry>,
     pub stored_rule_contents: Vec<(String, Vec<u8>)>,
+    pub stored_subagent_contents: Vec<(String, Vec<u8>)>,
 }
 
 /// Resolve every source and prepare the Reality contents before mutating installed state.
@@ -173,6 +179,40 @@ pub(crate) fn prepare_reality<U: Ui>(
     }
     rules.sort_by(|a, b| a.slug.cmp(&b.slug));
 
+    let mut subagents = Vec::with_capacity(manifest.subagents.len());
+    let mut stored_subagent_contents = Vec::new();
+    for subagent in &manifest.subagents {
+        let entry = match &subagent.source {
+            ValidatedSubagentSource::Store { content } => {
+                let bytes = content.as_bytes().to_vec();
+                let stored_path = paths
+                    .reality_subagents_dir(target_name)
+                    .join(format!("{}.md", subagent.name));
+                let content_hash = sha256_content_hash(&bytes);
+                stored_subagent_contents.push((subagent.name.clone(), bytes));
+                SubagentEntry {
+                    name: subagent.name.clone(),
+                    description: subagent.description.clone(),
+                    source: SubagentSource::Store {
+                        origin: stored_path.clone(),
+                        content_hash: Some(content_hash),
+                    },
+                    resolved_path: Some(stored_path),
+                }
+            }
+            ValidatedSubagentSource::Editable { source } => SubagentEntry {
+                name: subagent.name.clone(),
+                description: subagent.description.clone(),
+                source: SubagentSource::Editable {
+                    path: source.clone(),
+                },
+                resolved_path: Some(source.clone()),
+            },
+        };
+        subagents.push(entry);
+    }
+    subagents.sort_by(|a, b| a.name.cmp(&b.name));
+
     // Materialize local-store skills only after every source and rule has been prepared;
     // the transaction still rolls these back if materialization or the final commit fails.
     let mut skills = Vec::with_capacity(pending_skills.len());
@@ -210,7 +250,9 @@ pub(crate) fn prepare_reality<U: Ui>(
     Ok(PreparedReality {
         skills,
         rules,
+        subagents,
         stored_rule_contents,
+        stored_subagent_contents,
     })
 }
 

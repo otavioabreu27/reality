@@ -11,7 +11,9 @@ use crate::config::XdgPaths;
 use crate::domain::{
     write_atomic, AgentTarget, BindingsState, RealityManifest, SkillEntry, WorkspaceBinding,
 };
-use crate::targets::{ProjectionScope, RenderContext, RenderedFile, RENDERED_FILE_MARKER};
+use crate::targets::{
+    ProjectionScope, RenderContext, RenderedFile, SubagentFormat, RENDERED_FILE_MARKER,
+};
 
 pub const GIT_EXCLUDE_START: &str = "# >>> rlt managed projection";
 pub const GIT_EXCLUDE_END: &str = "# <<< rlt managed projection";
@@ -79,6 +81,23 @@ pub fn compute_desired_entries(
                     rel_path,
                     source_path: src,
                 });
+            }
+        }
+
+        // Markdown Subagents are projected as symlinks to their canonical definition.
+        // Adapters whose native format cannot be symlinked (for example Codex TOML)
+        // generate managed files through `rendered_files` instead.
+        if adapter.subagent_layout().format == SubagentFormat::Markdown {
+            for subagent in &reality.subagents {
+                let rel_path = adapter.subagent_rel_path(&subagent.name);
+                if seen.insert(rel_path.clone()) {
+                    let src =
+                        crate::subagents::resolve_subagent_path(paths, &reality.name, subagent);
+                    entries.push(ProjectedEntry {
+                        rel_path,
+                        source_path: src,
+                    });
+                }
             }
         }
     }

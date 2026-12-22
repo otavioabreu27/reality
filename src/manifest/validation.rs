@@ -7,11 +7,12 @@ use crate::domain::validate_reality_name;
 use crate::manifest::paths::{
     canonical_local_source, resolve_manifest_local_path, LocalSourceKind,
 };
-use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill};
+use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill, PortableSubagent};
 use crate::provider::{
     validate_content_hash, validate_provider_id, validate_provider_locator, ProviderLocator,
 };
 use crate::store::{validate_skill_dir, validate_skill_name};
+use crate::subagents::{parse_subagent, render_canonical_subagent, validate_subagent_name};
 
 /// Portable manifest validated against schema, local paths, and Skill packages.
 pub(crate) struct ValidatedManifest {
@@ -19,6 +20,7 @@ pub(crate) struct ValidatedManifest {
     pub description: Option<String>,
     pub skills: Vec<ValidatedSkill>,
     pub rules: Vec<ValidatedRule>,
+    pub subagents: Vec<ValidatedSubagent>,
 }
 
 pub(crate) struct ValidatedSkill {
@@ -54,6 +56,17 @@ pub(crate) struct ValidatedRule {
 }
 
 pub(crate) enum ValidatedRuleSource {
+    Store { content: String },
+    Editable { source: PathBuf },
+}
+
+pub(crate) struct ValidatedSubagent {
+    pub name: String,
+    pub description: Option<String>,
+    pub source: ValidatedSubagentSource,
+}
+
+pub(crate) enum ValidatedSubagentSource {
     Store { content: String },
     Editable { source: PathBuf },
 }
@@ -97,11 +110,28 @@ pub(crate) fn validate_portable_manifest(
         rules.push(validate_rule(rule, manifest_dir, manifest_path)?);
     }
 
+    let mut seen_subagents = BTreeSet::new();
+    let mut subagents = Vec::with_capacity(manifest.subagents.len());
+    for subagent in &manifest.subagents {
+        let name = subagent.name();
+        if name.trim().is_empty() {
+            bail!("invalid manifest {display}: subagent entry has an empty name");
+        }
+        validate_subagent_name(name).with_context(|| {
+            format!("invalid manifest {display}: invalid subagent entry '{name}'")
+        })?;
+        if !seen_subagents.insert(name) {
+            bail!("invalid manifest {display}: duplicate subagent entry '{name}'");
+        }
+        subagents.push(validate_subagent(subagent, manifest_dir, manifest_path)?);
+    }
+
     Ok(ValidatedManifest {
         name: manifest.name.clone(),
         description: manifest.description.clone(),
         skills,
         rules,
+        subagents,
     })
 }
 
@@ -334,6 +364,113 @@ fn validate_rule(
         description,
         source,
     })
+}
+
+fn validate_subagent(
+    subagent: &PortableSubagent,
+    manifest_dir: &Path,
+    manifest_path: &Path,
+) -> Result<ValidatedSubagent> {
+    let display = manifest_path.display();
+    let name = subagent.name().to_string();
+    let manifest_description = subagent.description().map(ToString::to_string);
+    match subagent {
+        PortableSubagent::Store {
+            content,
+            content_hash,
+            ..
+        } => {
+            if content.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: stored subagent '{name}' content cannot be empty"
+                );
+            }
+            if let Some(content_hash) = content_hash {
+                if content_hash.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: stored subagent '{name}' content_hash cannot be empty"
+                    );
+                }
+                validate_content_hash(content_hash).with_context(|| {
+                    format!(
+                        "invalid manifest {display}: stored subagent '{name}' has malformed content_hash"
+                    )
+                })?;
+            }
+            let parsed = parse_subagent(content).with_context(|| {
+                format!(
+                    "invalid manifest {display}: stored subagent '{name}' has an invalid canonical definition"
+                )
+            })?;
+            if parsed.name != name {
+                bail!(
+                    "invalid manifest {display}: subagent '{name}' does not match frontmatter name '{}'",
+                    parsed.name
+                );
+            }
+            if let Some(description) = manifest_description.as_deref() {
+                if description.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: stored subagent '{name}' description cannot be empty"
+                    );
+                }
+                if description.trim() != parsed.description {
+                    bail!(
+                        "invalid manifest {display}: subagent '{name}' description does not match frontmatter description '{}'",
+                        parsed.description
+                    );
+                }
+            }
+            let canonical =
+                render_canonical_subagent(&name, &parsed.description, &parsed.instructions);
+            Ok(ValidatedSubagent {
+                name,
+                description: Some(parsed.description),
+                source: ValidatedSubagentSource::Store { content: canonical },
+            })
+        }
+        PortableSubagent::Editable { path, .. } => {
+            if path.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: editable subagent '{name}' path cannot be empty"
+                );
+            }
+            let source = resolve_manifest_local_path(manifest_dir, path);
+            let label =
+                format!("invalid manifest {display}: subagent '{name}' editable source path");
+            let canonical = canonical_local_source(&source, LocalSourceKind::File, &label)?;
+            let raw = std::fs::read_to_string(&canonical).with_context(|| {
+                format!(
+                    "invalid manifest {display}: failed to read editable subagent '{name}' at {}",
+                    canonical.display()
+                )
+            })?;
+            let parsed = parse_subagent(&raw).with_context(|| {
+                format!(
+                    "invalid manifest {display}: editable subagent '{name}' has an invalid definition at {}",
+                    canonical.display()
+                )
+            })?;
+            if let Some(description) = manifest_description.as_deref() {
+                if description.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: editable subagent '{name}' description cannot be empty"
+                    );
+                }
+                if description.trim() != parsed.description {
+                    bail!(
+                        "invalid manifest {display}: subagent '{name}' description does not match frontmatter description '{}'",
+                        parsed.description
+                    );
+                }
+            }
+            Ok(ValidatedSubagent {
+                name,
+                description: Some(parsed.description),
+                source: ValidatedSubagentSource::Editable { source: canonical },
+            })
+        }
+    }
 }
 
 fn validate_rule_slug(slug: &str) -> Result<()> {
