@@ -17,7 +17,7 @@ use crate::domain::{
 };
 use crate::git_source::{
     classify_install_target, install_git_skills, resolve_git_skills, select_skills, short_sha,
-    update_reality_git_skills, InstallTarget, UpdateStatus,
+    update_reality_skills, InstallTarget, UpdateStatus,
 };
 use crate::global::{
     adopt_global, clear_global_scope_binding, global_off, global_restore, global_shift,
@@ -193,10 +193,15 @@ pub enum Commands {
         global: bool,
     },
 
-    /// Update Git-backed skills from upstream repositories and refresh bound workspaces.
+    /// Update Git-backed and Skill Provider skills from upstream sources and refresh bound workspaces.
     Update {
-        /// Optional skill name to update (defaults to all Git-backed skills in the Reality).
+        /// Optional skill name to update (defaults to all Git-backed and Skill Provider skills
+        /// in the Reality).
         skill: Option<String>,
+        /// Allow updating to a risky Skill Provider package without confirmation.
+        /// Updates never prompt; risky provider packages fail without this flag.
+        #[arg(long)]
+        allow_untrusted: bool,
         /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
         reality: Option<String>,
@@ -506,12 +511,14 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
         ),
         Commands::Update {
             skill,
+            allow_untrusted,
             reality,
             global,
         } => cmd_update(
             paths,
             ui,
             skill.as_deref(),
+            allow_untrusted,
             RealityTarget::from_cli(reality, global),
         ),
         Commands::Packages { reality, global } => {
@@ -1791,13 +1798,15 @@ fn cmd_update<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     skill_filter: Option<&str>,
+    allow_untrusted: bool,
     target: RealityTarget,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
 
-    let mut report = update_reality_git_skills(paths, &reality_name, skill_filter, ui)?;
+    let mut report =
+        update_reality_skills(paths, &reality_name, skill_filter, allow_untrusted, ui)?;
 
     if report.updated_count > 0 {
         let refresh = refresh_after_mutation(paths, ui, &reality_name)?;
@@ -1812,28 +1821,50 @@ fn cmd_update<U: Ui>(
 
     if report.items.is_empty() {
         ui.println(&format!(
-            "No Git-backed skills installed in '{reality_name}'."
+            "No Git-backed or Skill Provider skills installed in '{reality_name}'."
         ));
         return Ok(());
     }
 
     for item in &report.items {
+        let is_provider = item.provider.is_some();
         match item.status {
-            UpdateStatus::Updated => ui.println(&format!(
-                "{}  updated {} -> {}",
-                item.name,
-                short_sha(&item.old_commit),
-                short_sha(&item.new_commit)
-            )),
-            UpdateStatus::UpToDate => ui.println(&format!(
-                "{}  up to date ({})",
-                item.name,
-                short_sha(&item.old_commit)
-            )),
+            UpdateStatus::Updated => {
+                if is_provider {
+                    ui.println(&format!(
+                        "{}  updated {} -> {}",
+                        item.name,
+                        short_content_hash(item.old_content_hash.as_deref().unwrap_or("")),
+                        short_content_hash(item.new_content_hash.as_deref().unwrap_or(""))
+                    ));
+                } else {
+                    ui.println(&format!(
+                        "{}  updated {} -> {}",
+                        item.name,
+                        short_sha(item.old_commit.as_deref().unwrap_or("")),
+                        short_sha(item.new_commit.as_deref().unwrap_or(""))
+                    ));
+                }
+            }
+            UpdateStatus::UpToDate => {
+                if is_provider {
+                    ui.println(&format!(
+                        "{}  up to date ({})",
+                        item.name,
+                        short_content_hash(item.content_hash.as_deref().unwrap_or(""))
+                    ));
+                } else {
+                    ui.println(&format!(
+                        "{}  up to date ({})",
+                        item.name,
+                        short_sha(item.old_commit.as_deref().unwrap_or(""))
+                    ));
+                }
+            }
             UpdateStatus::Pinned => ui.println(&format!(
                 "{}  pinned at {} (unchanged)",
                 item.name,
-                short_sha(&item.old_commit)
+                short_sha(item.old_commit.as_deref().unwrap_or(""))
             )),
         }
     }
@@ -2059,6 +2090,17 @@ fn cmd_global_restore<U: Ui>(paths: &XdgPaths, ui: &U, snapshot: Option<&str>) -
         );
     }
     Ok(())
+}
+
+fn short_content_hash(hash: &str) -> String {
+    let Some(hex) = hash.strip_prefix("sha256:") else {
+        return hash.to_string();
+    };
+    if hex.len() > 12 {
+        format!("sha256:{}", &hex[..12])
+    } else {
+        hash.to_string()
+    }
 }
 
 fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Option<String>) {

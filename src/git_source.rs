@@ -10,7 +10,11 @@ use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
 use crate::domain::{write_atomic, RealityManifest, SkillEntry, SkillSource};
-use crate::provider::{parse_provider_scheme, ProviderInstallSpec};
+use crate::provider::{
+    display_provider_metadata, ensure_provider_update_consent, parse_provider_scheme,
+    provider_provenance_json, resolve_provider_package, validate_provider_id,
+    validate_provider_locator, ProviderInstallSpec, ProviderPackage,
+};
 use crate::store::{store_skill_dir_txn, validate_skill_dir};
 use crate::store_txn::StoreTxn;
 use crate::ui::{Prompter, Ui};
@@ -69,16 +73,28 @@ pub enum UpdateStatus {
 }
 
 /// Detailed outcome for a single skill inspected by `rlt update`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UpdateItem {
     pub name: String,
     pub status: UpdateStatus,
-    pub old_commit: String,
-    pub new_commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_commit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -624,28 +640,111 @@ pub fn install_git_skills(
     Ok(entries)
 }
 
-/// Check upstream refs for Git-backed skills in `reality_name` and update newer commits.
+/// Check upstream sources for Git-backed and Skill Provider skills in `reality_name` and
+/// update changed content.
 ///
-/// Explicitly SHA-pinned skills are left unchanged unless re-pinned via `rlt install`.
+/// Explicitly SHA-pinned Git skills are left unchanged unless re-pinned via `rlt install`.
+/// Provider packages are re-resolved through their Skill Provider adapter with full package
+/// validation, provenance snapshots, and explicit consent for risky packages. All resolution
+/// and validation happen before mutation; failures roll back new store, manifest, and Git
+/// cache artifacts through a shared [`StoreTxn`].
 pub fn update_reality_git_skills<U: Ui>(
     paths: &XdgPaths,
     reality_name: &str,
     skill_filter: Option<&str>,
     ui: &U,
 ) -> Result<UpdateReport> {
+    update_reality_skills(paths, reality_name, skill_filter, false, ui)
+}
+
+/// Transactional update entry point supporting both Git-backed and Skill Provider skills.
+pub fn update_reality_skills<U: Ui>(
+    paths: &XdgPaths,
+    reality_name: &str,
+    skill_filter: Option<&str>,
+    allow_untrusted: bool,
+    ui: &U,
+) -> Result<UpdateReport> {
     let mut manifest = RealityManifest::load(paths, reality_name)?;
+
+    // Reject corrupt runtime manifests with duplicate skill names before any network or store
+    // work so update cannot ambiguously update one of two entries.
+    let mut seen_names = BTreeMap::new();
+    for skill in &manifest.skills {
+        if seen_names.insert(skill.name.clone(), ()).is_some() {
+            bail!(
+                "duplicate skill name '{}' in Reality '{}'",
+                skill.name,
+                reality_name
+            );
+        }
+    }
 
     if let Some(target_name) = skill_filter {
         let Some(entry) = manifest.skills.iter().find(|s| s.name == target_name) else {
             bail!("skill '{target_name}' is not installed in Reality '{reality_name}'");
         };
-        if !matches!(entry.source, SkillSource::Git { .. }) {
+        if !matches!(
+            entry.source,
+            SkillSource::Git { .. } | SkillSource::Provider { .. }
+        ) {
             bail!(
-                "skill '{target_name}' in Reality '{reality_name}' is not a Git-backed skill and cannot be updated with `rlt update`"
+                "skill '{target_name}' in Reality '{reality_name}' is not a Git-backed or Skill Provider skill and cannot be updated with `rlt update`"
             );
         }
     }
 
+    // Resolve and validate every targeted provider package before any mutation (including
+    // Git cache/store changes), so network/validation/integrity/consent failures are atomic.
+    let mut resolved_providers: BTreeMap<String, ProviderPackage> = BTreeMap::new();
+    for skill in &manifest.skills {
+        if let Some(filter) = skill_filter {
+            if skill.name != filter {
+                continue;
+            }
+        }
+        let SkillSource::Provider {
+            provider, locator, ..
+        } = &skill.source
+        else {
+            continue;
+        };
+        validate_provider_id(provider).with_context(|| {
+            format!(
+                "invalid Skill Provider '{}' for skill '{}' in Reality '{}'",
+                provider, skill.name, reality_name
+            )
+        })?;
+        let validated_locator = validate_provider_locator(locator).with_context(|| {
+            format!(
+                "invalid Skill Provider locator '{}' for skill '{}' in Reality '{}'",
+                locator, skill.name, reality_name
+            )
+        })?;
+        ui.step(&format!(
+            "Resolving Skill Provider package '{}:{}'",
+            provider, locator
+        ));
+        let package = ui.with_spinner(
+            &format!("Fetching Skill Provider package '{}:{}'", provider, locator),
+            || resolve_provider_package(provider, &validated_locator, None),
+        )?;
+        display_provider_metadata(ui, &package.provenance);
+        if package.name != skill.name {
+            bail!(
+                "skill '{}' in Reality '{}' does not match SKILL.md name '{}' from Skill Provider '{}:{}'; refusing to rename",
+                skill.name,
+                reality_name,
+                package.name,
+                provider,
+                locator
+            );
+        }
+        ensure_provider_update_consent(&package.provenance, allow_untrusted)?;
+        resolved_providers.insert(skill.name.clone(), package);
+    }
+
+    let txn = StoreTxn::new();
     let mut report = UpdateReport {
         reality: reality_name.to_string(),
         items: Vec::new(),
@@ -665,118 +764,249 @@ pub fn update_reality_git_skills<U: Ui>(
             }
         }
 
-        let SkillSource::Git {
-            url,
-            subpath,
-            git_ref,
-            commit,
-            content_hash,
-        } = &skill.source
-        else {
-            continue;
-        };
+        match skill.source.clone() {
+            SkillSource::Git {
+                url,
+                subpath,
+                git_ref,
+                commit,
+                content_hash,
+            } => {
+                if is_sha_pin(git_ref.as_deref()) {
+                    report.items.push(UpdateItem {
+                        name: skill.name.clone(),
+                        status: UpdateStatus::Pinned,
+                        old_commit: Some(commit.clone()),
+                        new_commit: Some(commit.clone()),
+                        git_ref: git_ref.clone(),
+                        content_hash: content_hash.clone(),
+                        old_content_hash: None,
+                        new_content_hash: None,
+                        provider: None,
+                        locator: None,
+                        provenance: None,
+                        reason: Some("explicitly pinned to commit SHA".to_string()),
+                    });
+                    continue;
+                }
 
-        if is_sha_pin(git_ref.as_deref()) {
-            report.items.push(UpdateItem {
-                name: skill.name.clone(),
-                status: UpdateStatus::Pinned,
-                old_commit: commit.clone(),
-                new_commit: commit.clone(),
-                git_ref: git_ref.clone(),
-                content_hash: content_hash.clone(),
-                reason: Some("explicitly pinned to commit SHA".to_string()),
-            });
-            continue;
+                let url_key = url_cache_key(&url);
+                let bare_repo = if let Some(existing) = fetched_urls.get(&url) {
+                    existing.clone()
+                } else {
+                    let repo_dir = bare_repo_path(paths, &url_key);
+                    ui.with_spinner(&format!("Checking updates for {url}"), || {
+                        fetch_bare_repo(&url, &repo_dir, Some(&txn))
+                    })?;
+                    fetched_urls.insert(url.clone(), repo_dir.clone());
+                    repo_dir
+                };
+
+                let latest_commit = resolve_commit_in_bare_repo(&bare_repo, git_ref.as_deref())?;
+                record_cached_ref(
+                    paths,
+                    &url_key,
+                    git_ref.as_deref(),
+                    &latest_commit,
+                    Some(&txn),
+                )?;
+
+                if latest_commit == commit {
+                    report.items.push(UpdateItem {
+                        name: skill.name.clone(),
+                        status: UpdateStatus::UpToDate,
+                        old_commit: Some(commit.clone()),
+                        new_commit: Some(latest_commit),
+                        git_ref: git_ref.clone(),
+                        content_hash: content_hash.clone(),
+                        old_content_hash: None,
+                        new_content_hash: None,
+                        provider: None,
+                        locator: None,
+                        provenance: None,
+                        reason: None,
+                    });
+                    continue;
+                }
+
+                let snapshot = match load_commit_snapshot(paths, &url_key, &latest_commit)? {
+                    Some(s) => s,
+                    None => ui.with_spinner(
+                        &format!("Indexing {} at {}", skill.name, short_sha(&latest_commit)),
+                        || {
+                            index_commit_snapshot(
+                                paths,
+                                &bare_repo,
+                                &url,
+                                &url_key,
+                                &latest_commit,
+                                Some(&txn),
+                            )
+                        },
+                    )?,
+                };
+
+                let discovered = snapshot
+                    .skills
+                    .iter()
+                    .find(|s| s.name == skill.name)
+                    .or_else(|| {
+                        subpath.as_deref().and_then(|sp| {
+                            snapshot
+                                .skills
+                                .iter()
+                                .find(|s| s.subpath.as_deref() == Some(sp))
+                        })
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "skill '{}' no longer exists in '{}' at commit {}",
+                            skill.name,
+                            url,
+                            short_sha(&latest_commit)
+                        )
+                    })?;
+
+                let old_commit = commit.clone();
+                let url_owned = url.clone();
+                let git_ref_owned = git_ref.clone();
+                skill.description = Some(discovered.description.clone());
+                skill.source = SkillSource::Git {
+                    url: url_owned,
+                    subpath: discovered.subpath.clone(),
+                    git_ref: git_ref_owned.clone(),
+                    commit: latest_commit.clone(),
+                    content_hash: Some(discovered.content_hash.clone()),
+                };
+                skill.resolved_path = Some(discovered.store_path.clone());
+                manifest_dirty = true;
+                report.updated_count += 1;
+
+                report.items.push(UpdateItem {
+                    name: skill.name.clone(),
+                    status: UpdateStatus::Updated,
+                    old_commit: Some(old_commit),
+                    new_commit: Some(latest_commit),
+                    git_ref: git_ref_owned,
+                    content_hash: Some(discovered.content_hash.clone()),
+                    old_content_hash: None,
+                    new_content_hash: None,
+                    provider: None,
+                    locator: None,
+                    provenance: None,
+                    reason: None,
+                });
+            }
+            SkillSource::Provider { content_hash, .. } => {
+                let package = resolved_providers.remove(&skill.name).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "internal error: Skill Provider package for '{}' was not resolved",
+                        skill.name
+                    )
+                })?;
+                let old_hash = content_hash.clone();
+                let old_resolved_path = skill.resolved_path.clone().unwrap_or_else(|| {
+                    crate::projection::provider_store_path(paths, &skill.name, &old_hash)
+                });
+                let preserve_description_override =
+                    provider_description_is_override(skill, &old_resolved_path);
+                let candidate_source = SkillSource::from_provider_provenance(
+                    &package.content_hash,
+                    &package.provenance,
+                );
+
+                if package.content_hash == old_hash {
+                    // Unchanged content is a no-op for store/projections. Refresh only the
+                    // provenance metadata snapshot if it changed, deterministically.
+                    if skill.source != candidate_source {
+                        skill.source = candidate_source;
+                        manifest_dirty = true;
+                    }
+                    report.items.push(UpdateItem {
+                        name: skill.name.clone(),
+                        status: UpdateStatus::UpToDate,
+                        old_commit: None,
+                        new_commit: None,
+                        git_ref: None,
+                        content_hash: Some(package.content_hash.clone()),
+                        old_content_hash: Some(old_hash),
+                        new_content_hash: Some(package.content_hash.clone()),
+                        provider: Some(package.provenance.provider.clone()),
+                        locator: Some(package.provenance.locator.clone()),
+                        provenance: Some(provider_provenance_json(&package.provenance)),
+                        reason: None,
+                    });
+                    continue;
+                }
+
+                let stored =
+                    store_skill_dir_txn(paths, &package.name, package.staging.path(), Some(&txn))
+                        .with_context(|| {
+                        format!(
+                            "failed to store Skill Provider package '{}:{}'",
+                            package.provenance.provider, package.provenance.locator
+                        )
+                    })?;
+                if stored.content_hash != package.content_hash {
+                    bail!(
+                        "internal content hash mismatch while storing Skill Provider package '{}:{}'",
+                        package.provenance.provider,
+                        package.provenance.locator
+                    );
+                }
+
+                if !preserve_description_override {
+                    skill.description = Some(package.description.clone());
+                }
+                skill.source = SkillSource::from_provider_provenance(
+                    &stored.content_hash,
+                    &package.provenance,
+                );
+                skill.resolved_path = Some(stored.store_path.clone());
+                manifest_dirty = true;
+                report.updated_count += 1;
+
+                report.items.push(UpdateItem {
+                    name: skill.name.clone(),
+                    status: UpdateStatus::Updated,
+                    old_commit: None,
+                    new_commit: None,
+                    git_ref: None,
+                    content_hash: Some(stored.content_hash.clone()),
+                    old_content_hash: Some(old_hash),
+                    new_content_hash: Some(stored.content_hash.clone()),
+                    provider: Some(package.provenance.provider.clone()),
+                    locator: Some(package.provenance.locator.clone()),
+                    provenance: Some(provider_provenance_json(&package.provenance)),
+                    reason: None,
+                });
+            }
+            SkillSource::LocalStore { .. } | SkillSource::Editable { .. } => {}
         }
-
-        let url_key = url_cache_key(url);
-        let bare_repo = if let Some(existing) = fetched_urls.get(url) {
-            existing.clone()
-        } else {
-            let repo_dir = bare_repo_path(paths, &url_key);
-            ui.with_spinner(&format!("Checking updates for {url}"), || {
-                fetch_bare_repo(url, &repo_dir, None)
-            })?;
-            fetched_urls.insert(url.clone(), repo_dir.clone());
-            repo_dir
-        };
-
-        let latest_commit = resolve_commit_in_bare_repo(&bare_repo, git_ref.as_deref())?;
-        record_cached_ref(paths, &url_key, git_ref.as_deref(), &latest_commit, None)?;
-
-        if latest_commit == *commit {
-            report.items.push(UpdateItem {
-                name: skill.name.clone(),
-                status: UpdateStatus::UpToDate,
-                old_commit: commit.clone(),
-                new_commit: latest_commit,
-                git_ref: git_ref.clone(),
-                content_hash: content_hash.clone(),
-                reason: None,
-            });
-            continue;
-        }
-
-        let snapshot = match load_commit_snapshot(paths, &url_key, &latest_commit)? {
-            Some(s) => s,
-            None => ui.with_spinner(
-                &format!("Indexing {} at {}", skill.name, short_sha(&latest_commit)),
-                || index_commit_snapshot(paths, &bare_repo, url, &url_key, &latest_commit, None),
-            )?,
-        };
-
-        let discovered = snapshot
-            .skills
-            .iter()
-            .find(|s| s.name == skill.name)
-            .or_else(|| {
-                subpath.as_deref().and_then(|sp| {
-                    snapshot
-                        .skills
-                        .iter()
-                        .find(|s| s.subpath.as_deref() == Some(sp))
-                })
-            })
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "skill '{}' no longer exists in '{}' at commit {}",
-                    skill.name,
-                    url,
-                    short_sha(&latest_commit)
-                )
-            })?;
-
-        let old_commit = commit.clone();
-        let url_owned = url.clone();
-        let git_ref_owned = git_ref.clone();
-        skill.description = Some(discovered.description.clone());
-        skill.source = SkillSource::Git {
-            url: url_owned,
-            subpath: discovered.subpath.clone(),
-            git_ref: git_ref_owned.clone(),
-            commit: latest_commit.clone(),
-            content_hash: Some(discovered.content_hash.clone()),
-        };
-        skill.resolved_path = Some(discovered.store_path.clone());
-        manifest_dirty = true;
-        report.updated_count += 1;
-
-        report.items.push(UpdateItem {
-            name: skill.name.clone(),
-            status: UpdateStatus::Updated,
-            old_commit,
-            new_commit: latest_commit,
-            git_ref: git_ref_owned,
-            content_hash: Some(discovered.content_hash.clone()),
-            reason: None,
-        });
     }
 
     if manifest_dirty {
-        manifest.save(paths)?;
+        let manifest_toml = manifest.to_toml_string()?;
+        txn.write_atomic(
+            &paths.reality_manifest_file(reality_name),
+            manifest_toml.as_bytes(),
+        )?;
     }
+    txn.commit();
 
     Ok(report)
+}
+
+/// Detect whether an existing provider skill description overrides the package's SKILL.md
+/// description. If the previous package cannot be inspected, preserve the current value.
+fn provider_description_is_override(skill: &SkillEntry, old_resolved_path: &Path) -> bool {
+    let Some(current) = skill.description.as_deref() else {
+        return false;
+    };
+    match validate_skill_dir(old_resolved_path) {
+        Ok(metadata) => current != metadata.description,
+        Err(_) => true,
+    }
 }
 
 /// Shorten a Git commit SHA to 12 characters for human-readable output.
