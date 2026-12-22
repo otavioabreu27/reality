@@ -2,14 +2,16 @@ mod common;
 
 use common::{
     assert_forbidden_terms_absent, assert_in_order, assert_no_legacy_vocabulary, read_at_root,
-    root, ADR_0007_PATH, ALLOW_UNTRUSTED_FLAG, CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND,
+    root, ADR_0007_PATH, ADR_0008_PATH, ALLOW_UNTRUSTED_FLAG, AUTO_UPDATE_CONFIG_FILE,
+    AUTO_UPDATE_FORCE_ENV, CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND,
     GLOBAL_SCOPE_RESTORE_COMMAND, GLOBAL_SCOPE_SHIFT_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND,
     LEGACY_MANIFEST_IMPORT_PHRASES, MANIFEST_ALIAS_FLAG, MANIFEST_CREATE_DISCOVERY_COMMAND,
     MANIFEST_CREATE_FROM_FILE_COMMAND, MANIFEST_EXPORT_COMMAND, MANIFEST_EXPORT_WORK_COMMAND,
     MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND, MANIFEST_SHIFT_COMMAND,
-    PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
-    SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND, SKILLMD_API_BASE, SKILLMD_API_BASE_ENV,
-    SKILLMD_INSTALL_COMMAND, SKILLMD_PROVIDER_ID, SKILL_PROVIDER_TERM,
+    NO_AUTO_UPDATE_ENV, PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
+    RELEASE_BASE_URL_ENV, REMOVED_GLOBAL_COMMANDS, SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND,
+    SKILLMD_API_BASE, SKILLMD_API_BASE_ENV, SKILLMD_INSTALL_COMMAND, SKILLMD_PROVIDER_ID,
+    SKILL_PROVIDER_TERM,
 };
 
 #[test]
@@ -160,7 +162,33 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "confirmation",
         "interactive",
         "ADR-0007",
-        "0001–0007",
+        "ADR-0008",
+        "0001–0008",
+        "Auto-Update",
+        "24 hours",
+        "re-executes",
+        "atomic",
+        "best-effort",
+        "silent",
+        "interactive",
+        "CI",
+        "--quiet",
+        "--json",
+        "debug builds",
+        "dist-manifest.json",
+        "reality-<target>.tar.xz",
+        "tar -xJf",
+        ".sha256",
+        "sha256.sum",
+        "SHA-256",
+        "cryptographic signatures",
+        "no authentication",
+        "update-check.json",
+        "update.lock",
+        "four prebuilt Linux and macOS targets",
+        "v0.1.0",
+        AUTO_UPDATE_CONFIG_FILE,
+        "auto_update = false",
         "Git repository root",
         "filesystem root",
         "created_at",
@@ -182,6 +210,20 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
             "README.md should contain '{required}'"
         );
     }
+    for required in [
+        format!("{NO_AUTO_UPDATE_ENV}=1"),
+        format!("{AUTO_UPDATE_FORCE_ENV}=1"),
+        RELEASE_BASE_URL_ENV.to_string(),
+    ] {
+        assert!(
+            readme.contains(required.as_str()),
+            "README.md should contain '{required}'"
+        );
+    }
+    assert!(
+        !readme.contains("0001–0007"),
+        "README.md should advertise the ADR range through 0008"
+    );
     assert_in_order(
         "README.md",
         &readme,
@@ -270,7 +312,18 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "Reality Manifest",
         "0006",
         "0007",
-        "0001–0007",
+        "0008",
+        "0001–0008",
+        "ADR-0008",
+        "Auto-Update",
+        "tests/auto_update.rs",
+        "tests/common/fake_release.rs",
+        "RLT_AUTO_UPDATE_FORCE=1",
+        "RLT_RELEASE_BASE_URL",
+        "RLT_NO_AUTO_UPDATE",
+        "copied",
+        "pseudo-terminal",
+        "fake release server",
         "Skill Provider",
         "SkillMD",
         "skillmd:",
@@ -284,12 +337,16 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         );
     }
     assert!(
+        !contributing.contains("0001–0007"),
+        "CONTRIBUTING.md should advertise the ADR range through 0008"
+    );
+    assert!(
         !contributing.contains("0001–0006"),
-        "CONTRIBUTING.md should advertise the ADR range through 0007"
+        "CONTRIBUTING.md should advertise the ADR range through 0008"
     );
     assert!(
         !contributing.contains("0001–0005"),
-        "CONTRIBUTING.md should advertise the ADR range through 0007"
+        "CONTRIBUTING.md should advertise the ADR range through 0008"
     );
 }
 
@@ -406,6 +463,30 @@ fn changelog_records_unreleased_skill_provider_integration() {
         "rollback",
         "fake SkillMD",
         "ADR-0007",
+        "Auto-Update",
+        "24 hours",
+        "RLT_NO_AUTO_UPDATE=1",
+        "auto_update = false",
+        AUTO_UPDATE_CONFIG_FILE,
+        "RLT_AUTO_UPDATE_FORCE=1",
+        "RLT_RELEASE_BASE_URL",
+        "RLT_SELF_UPDATED=1",
+        "dist-manifest.json",
+        "reality-<target>.tar.xz",
+        "tar -xJf",
+        ".sha256",
+        "sha256.sum",
+        "no signatures",
+        "atomic",
+        "re-executes",
+        "update-check.json",
+        "update.lock",
+        "best-effort",
+        "no authentication",
+        "Linux x86_64/aarch64",
+        "macOS arm64/x86_64",
+        "v0.1.0",
+        "ADR-0008",
     ] {
         assert!(
             section.contains(required),
@@ -695,6 +776,81 @@ fn adr_0007_records_skill_provider_strategy_and_skillmd_adapter_decisions() {
         assert!(
             adr7.contains(required),
             "ADR-0007 should contain '{required}'"
+        );
+    }
+}
+
+#[test]
+fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
+    let adr8 = read_at_root(ADR_0008_PATH);
+    assert_no_legacy_vocabulary("ADR-0008", &adr8);
+    assert_forbidden_terms_absent("ADR-0008", &adr8, &REMOVED_GLOBAL_COMMANDS);
+    for required in [
+        "Auto-Update",
+        "24 hours",
+        "86400",
+        AUTO_UPDATE_CONFIG_FILE,
+        "auto_update = false",
+        "RLT_NO_AUTO_UPDATE",
+        "RLT_AUTO_UPDATE_FORCE=1",
+        "RLT_SELF_UPDATED=1",
+        "RLT_RELEASE_BASE_URL",
+        "https://github.com/otavioabreu27/reality",
+        "releases/latest/download/dist-manifest.json",
+        "announcement_tag",
+        "prerelease",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "reality-<target>.tar.xz",
+        "rustls",
+        "redirect",
+        "timeouts",
+        "size",
+        ".sha256",
+        "sha256.sum",
+        "64",
+        "hex",
+        "SHA-256",
+        "tar -xJf",
+        "atomic rename",
+        "read-only",
+        "re-exec",
+        "silent",
+        "best-effort",
+        "update-check.json",
+        "update.lock",
+        "last_checked",
+        "copied",
+        "fake release server",
+        "PTY",
+        "RLT_AUTO_UPDATE_FORCE",
+        "no signatures",
+        "GitHub API",
+        "rate limit",
+        "raw binary",
+        "delta",
+        "release workflow",
+        "v0.1.0",
+        "ADR-0007",
+        "quiet",
+        "JSON",
+        "debug",
+        "CI",
+        "stderr",
+        "prompt",
+        "--help",
+        "--version",
+        "no authentication",
+        "POST",
+        "telemetry",
+        "## Considered Options",
+        "## Consequences",
+    ] {
+        assert!(
+            adr8.contains(required),
+            "ADR-0008 should contain '{required}'"
         );
     }
 }
