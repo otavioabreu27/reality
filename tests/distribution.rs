@@ -193,6 +193,8 @@ fn deploy_runbook_reflects_current_release_state_and_next_release_steps() {
         "workflow_dispatch",
         "v0.1.0",
         "v0.2.0",
+        "v0.3.0",
+        "first Auto-Update-capable release",
         "already-released `v0.1.0` predates Auto-Update",
         "Auto-Update",
         "dist-manifest.json",

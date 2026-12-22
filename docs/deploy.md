@@ -1,8 +1,8 @@
 # Reality deployment and release runbook
 
-**Current state:** the repository is public at `otavioabreu27/reality`, GitHub Pages is enabled with GitHub Actions and serves the landing page plus the custom curl installer, and `v0.1.0` is tagged and released. The repository was renamed from its initial `otavioabreu27/context-switcher` name and made public during the completed one-time setup. The released `v0.1.0` GitHub Release contains the four prebuilt `reality-<target>.tar.xz` archives with `.sha256` sidecars, `sha256.sum`, `dist-manifest.json`, and source archives. Homebrew distribution is deferred beyond v0.1 and is not part of the release workflow; no package publication is configured. This runbook is the explicit, reviewed sequence for verifying the current public state, cutting a new release, and running post-release smoke tests.
+**Current state:** the repository is public at `otavioabreu27/reality`, GitHub Pages is enabled with GitHub Actions and serves the landing page plus the custom curl installer, and `v0.2.0` and `v0.1.0` are tagged and released. The repository was renamed from its initial `otavioabreu27/context-switcher` name and made public during the completed one-time setup. Both released GitHub Releases contain the four prebuilt `reality-<target>.tar.xz` archives with `.sha256` sidecars, `sha256.sum`, `dist-manifest.json`, and source archives; `v0.2.0` is the first Auto-Update-capable release. Homebrew distribution is deferred beyond v0.1 and is not part of the release workflow; no package publication is configured. This runbook is the explicit, reviewed sequence for verifying the current public state, cutting a new release, and running post-release smoke tests.
 
-Auto-Update is present in the integration branch and ships in the first release after `v0.1.0`, for example `v0.2.0`. The already-released `v0.1.0` predates Auto-Update, so users on `v0.1.0` must install that first Auto-Update-capable release once with the curl installer or a release archive; after that, interactive Linux and macOS users receive later stable releases automatically at most once every 24 hours. Auto-Update reads `releases/latest/download/dist-manifest.json` and the matching `reality-<target>.tar.xz`, verifies its SHA-256 from the `.sha256` sidecar (falling back to `sha256.sum` only when the sidecar is unavailable or has no checksum token), validates the extracted `rlt` executable, and extracts with the host `tar -xJf` (`tar` with xz support). Keep the release assets, checksum files, and stable non-prerelease tags intact; Auto-Update requires no release workflow changes.
+Auto-Update shipped in `v0.2.0`, the first Auto-Update-capable release. The already-released `v0.1.0` predates Auto-Update, so users on `v0.1.0` must install `v0.2.0` once with the curl installer or a release archive; after that, interactive Linux and macOS users receive later stable releases automatically at most once every 24 hours. Auto-Update reads `releases/latest/download/dist-manifest.json` and the matching `reality-<target>.tar.xz`, verifies its SHA-256 from the `.sha256` sidecar (falling back to `sha256.sum` only when the sidecar is unavailable or has no checksum token), validates the extracted `rlt` executable, and extracts with the host `tar -xJf` (`tar` with xz support). Keep the release assets, checksum files, and stable non-prerelease tags intact; Auto-Update requires no release workflow changes.
 
 ## Prerequisites
 
@@ -15,24 +15,24 @@ Auto-Update is present in the integration branch and ships in the first release 
   - `aarch64-apple-darwin` (macOS arm64)
   - `x86_64-apple-darwin` (macOS x86_64)
 
-Before starting, merge the reviewed work into `main`, push it, and run the preparation checks with the next stable version tag (the examples below use `v0.2.0`; substitute the intended tag). The full test suite includes the workflow-structure, distribution, landing-page, installer, and Auto-Update contract checks; none of these checks perform a public action:
+Before starting, merge the reviewed work into `main`, push it, and run the preparation checks with the next stable version tag (the examples below use `v0.3.0`; substitute the intended tag). The full test suite includes the workflow-structure, distribution, landing-page, installer, and Auto-Update contract checks; none of these checks perform a public action:
 
 ```sh
 cargo fmt --check
 cargo clippy -- -D warnings
 cargo test
-dist plan --tag=v0.2.0 --output-format=json
+dist plan --tag=v0.3.0 --output-format=json
 dist generate --check --mode ci
 ```
 
 ## Step 1 — Verify the current public state
 
-Confirm the repository identity and visibility, and that the `v0.1.0` release exists with its public assets:
+Confirm the repository identity and visibility, and that the `v0.2.0` and `v0.1.0` releases exist with their public assets:
 
 ```sh
 gh repo view otavioabreu27/reality --json nameWithOwner,visibility,url,homepageUrl
 git ls-remote --heads origin main
-gh release view v0.1.0 --repo otavioabreu27/reality \
+gh release view v0.2.0 --repo otavioabreu27/reality \
   --json tagName,isDraft,isPrerelease,assets \
   --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[].name]}'
 ```
@@ -60,9 +60,9 @@ Pushing an annotated `v*` tag triggers `.github/workflows/v-release.yml`, which 
 ```sh
 git switch main
 git pull --ff-only origin main
-git tag -l v0.2.0
-git tag -a v0.2.0 -m "Reality v0.2.0"
-git push origin v0.2.0
+git tag -l v0.3.0
+git tag -a v0.3.0 -m "Reality v0.3.0"
+git push origin v0.3.0
 ```
 
 Use a stable, non-prerelease tag so Auto-Update selects the release. Monitor the release workflow:
@@ -77,7 +77,7 @@ gh run watch <run-id> --repo otavioabreu27/reality
 Verify that the release exists with all expected assets:
 
 ```sh
-gh release view v0.2.0 --repo otavioabreu27/reality \
+gh release view v0.3.0 --repo otavioabreu27/reality \
   --json tagName,isDraft,isPrerelease,assets \
   --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[].name]}'
 ```
@@ -96,7 +96,7 @@ Verify one archive and its checksum:
 
 ```sh
 mkdir -p /tmp/rlt-release-check
-gh release download v0.2.0 \
+gh release download v0.3.0 \
   --repo otavioabreu27/reality \
   --dir /tmp/rlt-release-check \
   --pattern "reality-x86_64-unknown-linux-musl.tar.xz*"
@@ -108,7 +108,7 @@ On macOS, use `shasum -a 256 -c reality-x86_64-unknown-linux-musl.tar.xz.sha256`
 Confirm that the latest-download manifest is reachable and advertises the new stable tag without a prerelease flag:
 
 ```sh
-curl -fsSL https://github.com/otavioabreu27/reality/releases/latest/download/dist-manifest.json | grep -F '"announcement_tag": "v0.2.0"'
+curl -fsSL https://github.com/otavioabreu27/reality/releases/latest/download/dist-manifest.json | grep -F '"announcement_tag": "v0.3.0"'
 ```
 
 ## Step 4 — Run post-release smoke tests
@@ -136,16 +136,16 @@ Also verify version pinning and `--dir` support:
 
 ```sh
 tmp_home=$(mktemp -d)
-curl -fsSL https://otavioabreu27.github.io/reality/install.sh | HOME="$tmp_home" sh -s -- --version v0.2.0 --dir "$tmp_home/bin"
+curl -fsSL https://otavioabreu27.github.io/reality/install.sh | HOME="$tmp_home" sh -s -- --version v0.3.0 --dir "$tmp_home/bin"
 "$tmp_home/bin/rlt" --version
 rm -rf "$tmp_home"
 ```
 
-The curl installer should print `Installed rlt to ...`, and `rlt --version` should report `0.2.0` (adjust for the tag being verified). For the released `v0.1.0` baseline, the same pinning check with `--version v0.1.0` reports `0.1.0`.
+The curl installer should print `Installed rlt to ...`, and `rlt --version` should report `0.3.0` (adjust for the tag being verified). For the released `v0.2.0` baseline the same pinning check reports `0.2.0`, and for `v0.1.0` it reports `0.1.0`.
 
 ### Auto-Update release smoke check
 
-After the first Auto-Update-capable release is published, verify one upgrade path interactively in a PTY once a newer stable release exists. Install an earlier Auto-Update-capable release into an isolated `HOME`, remove any cached check state (`$XDG_DATA_HOME/reality/update-check.json`) or wait for the 24-hour interval, then run an interactive command such as `rlt list` in a terminal. The command should update to the newer release, re-execute once, and keep working. `rlt prompt`, `--help`, and `--version` intentionally skip Auto-Update, and non-interactive, CI, `--quiet`, and `--json` runs must not trigger a check.
+After a newer Auto-Update-capable release is published (for example `v0.3.0`), verify one upgrade path interactively in a PTY. Install the earlier Auto-Update-capable `v0.2.0` release into an isolated `HOME`, remove any cached check state (`$XDG_DATA_HOME/reality/update-check.json`) or wait for the 24-hour interval, then run an interactive command such as `rlt list` in a terminal. The command should update to the newer release, re-execute once, and keep working. `rlt prompt`, `--help`, and `--version` intentionally skip Auto-Update, and non-interactive, CI, `--quiet`, and `--json` runs must not trigger a check.
 
 ### Unsigned macOS Gatekeeper caveat
 

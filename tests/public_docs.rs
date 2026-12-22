@@ -56,7 +56,7 @@ fn cargo_metadata_declares_v0_1_identity_and_distribution_links() {
     let package = &cargo["package"];
 
     assert_eq!(package["name"].as_str(), Some("reality"));
-    assert_eq!(package["version"].as_str(), Some("0.1.0"));
+    assert_eq!(package["version"].as_str(), Some("0.2.0"));
     assert_eq!(package["publish"].as_bool(), Some(false));
     assert_eq!(package["license"].as_str(), Some("MIT OR Apache-2.0"));
     assert_eq!(
@@ -190,6 +190,7 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "update-check.json",
         "update.lock",
         "four prebuilt Linux and macOS targets",
+        "v0.2.0",
         "v0.1.0",
         AUTO_UPDATE_CONFIG_FILE,
         "auto_update = false",
@@ -383,8 +384,8 @@ fn changelog_records_v0_1_0_capabilities_and_identity() {
     assert_forbidden_terms_absent("CHANGELOG.md", &changelog, &forbidden);
 
     assert!(
-        changelog.contains("0.1.0"),
-        "CHANGELOG.md should have a v0.1.0 entry"
+        changelog.contains("0.2.0") && changelog.contains("0.1.0"),
+        "CHANGELOG.md should have v0.2.0 and v0.1.0 entries"
     );
     for required in [
         "Reality",
@@ -437,14 +438,17 @@ fn changelog_records_unreleased_skill_provider_integration() {
     let unreleased = changelog
         .find("## [Unreleased]")
         .expect("CHANGELOG.md should have an Unreleased section");
+    let v0_2 = changelog
+        .find("## [0.2.0] - 2026-12-22")
+        .expect("CHANGELOG.md should have a 0.2.0 release section");
     let v0_1 = changelog
         .find("## [0.1.0] - 2026-12-21")
         .expect("CHANGELOG.md should keep its 0.1.0 release section");
     assert!(
-        unreleased < v0_1,
-        "CHANGELOG.md should list Unreleased before 0.1.0"
+        unreleased < v0_2 && v0_2 < v0_1,
+        "CHANGELOG.md should list Unreleased before 0.2.0 before 0.1.0"
     );
-    let section = &changelog[unreleased..v0_1];
+    let section = &changelog[v0_2..v0_1];
     for required in [
         SKILL_PROVIDER_TERM,
         SKILLMD_PROVIDER_ID,
@@ -850,6 +854,7 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
         "raw binary",
         "delta",
         "release workflow",
+        "v0.2.0",
         "v0.1.0",
         "ADR-0007",
         "quiet",

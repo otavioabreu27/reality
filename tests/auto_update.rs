@@ -175,7 +175,7 @@ fn successful_update_replaces_binary_preserves_permissions_and_reexecs_with_same
     let (server, routes) = dynamic_server();
     let marker = "NEW_REALITY_BINARY";
     let script = fake_rlt_script(marker);
-    let published = publish_release(&routes, target, "v0.2.0", &script);
+    let published = publish_release(&routes, target, "v9.9.9", &script);
 
     let mut command = forced_command(&fixture, &env, &server.base_url());
     // Force must bypass both debug-build and CI gates; NO_COLOR must not affect eligibility.
@@ -234,7 +234,7 @@ fn fresh_cache_skips_network_request_without_updating() {
     let target = host_target();
     let (server, routes) = dynamic_server();
     let marker = "FRESH_CACHE_MUST_NOT_RUN";
-    publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
+    publish_release(&routes, target, "v9.9.9", &fake_rlt_script(marker));
     write_raw_cache(&env, &format!("{{\"last_checked\":{}}}", now_unix()));
 
     let command = forced_command(&fixture, &env, &server.base_url());
@@ -324,7 +324,7 @@ fn cache_write_failure_does_not_break_update_or_command_output() {
     let (server, routes) = dynamic_server();
     let marker = "UPDATED_DESPITE_CACHE_FAILURE";
     let script = fake_rlt_script(marker);
-    let published = publish_release(&routes, target, "v0.2.0", &script);
+    let published = publish_release(&routes, target, "v9.9.9", &script);
 
     let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
@@ -357,7 +357,7 @@ fn unwritable_data_directory_skips_update_silently() {
     let target = host_target();
     let (server, routes) = dynamic_server();
     let marker = "UNWRITABLE_DATA_MUST_NOT_RUN";
-    publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
+    publish_release(&routes, target, "v9.9.9", &fake_rlt_script(marker));
 
     let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
@@ -384,7 +384,7 @@ fn read_only_binary_directory_skips_update_safely() {
     let (server, routes) = dynamic_server();
     let marker = "READ_ONLY_BINARY_MUST_NOT_RUN";
     let script = fake_rlt_script(marker);
-    publish_release(&routes, target, "v0.2.0", &script);
+    publish_release(&routes, target, "v9.9.9", &script);
 
     let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
@@ -414,14 +414,20 @@ fn read_only_binary_directory_skips_update_safely() {
 fn non_newer_prerelease_and_malformed_manifests_are_skipped() {
     let cases: Vec<(&str, FakeResponse)> = vec![
         ("older", FakeResponse::json(manifest_json("v0.0.9", false))),
-        ("equal", FakeResponse::json(manifest_json("v0.1.0", false))),
+        (
+            "equal",
+            FakeResponse::json(manifest_json(
+                &format!("v{}", env!("CARGO_PKG_VERSION")),
+                false,
+            )),
+        ),
         (
             "prerelease-flag",
-            FakeResponse::json(manifest_json("v0.2.0", true)),
+            FakeResponse::json(manifest_json("v9.9.9", true)),
         ),
         (
             "prerelease-tag",
-            FakeResponse::json(manifest_json("v0.2.0-rc.1", false)),
+            FakeResponse::json(manifest_json("v9.9.9-rc.1", false)),
         ),
         (
             "unparseable-tag",
@@ -484,7 +490,7 @@ fn follows_bounded_redirects_for_manifest_and_archive() {
     let (server, routes) = dynamic_server();
     let marker = "REDIRECTED_UPDATE";
     let script = fake_rlt_script(marker);
-    let published = publish_release(&routes, target, "v0.2.0", &script);
+    let published = publish_release(&routes, target, "v9.9.9", &script);
 
     let standard_manifest = manifest_target_path();
     let mirror_manifest = "/mirror/dist-manifest.json".to_string();
@@ -499,7 +505,7 @@ fn follows_bounded_redirects_for_manifest_and_archive() {
     set_route(
         &routes,
         &mirror_manifest,
-        FakeResponse::json(manifest_json("v0.2.0", false)),
+        FakeResponse::json(manifest_json("v9.9.9", false)),
     );
     set_route(
         &routes,
@@ -597,7 +603,7 @@ fn verifies_checksum_from_sha256_sum_fallback_when_sidecar_is_unavailable_or_emp
         let (server, routes) = dynamic_server();
         let marker = "SUM_FALLBACK_UPDATE";
         let script = fake_rlt_script(marker);
-        set_manifest(&routes, "v0.2.0", false);
+        set_manifest(&routes, "v9.9.9", false);
         let archive_bytes = archive_for(target, &script);
         let published = publish_archive(&routes, target, archive_bytes, false, true);
         if let Some(body) = sidecar_body {
@@ -650,7 +656,7 @@ fn invalid_or_mismatched_sidecar_does_not_fall_back_to_sha256_sum() {
         let marker = "INVALID_SIDECAR_MUST_NOT_RUN";
         let script = fake_rlt_script(marker);
         let archive_bytes = archive_for(target, &script);
-        set_manifest(&routes, "v0.2.0", false);
+        set_manifest(&routes, "v9.9.9", false);
         let published = publish_archive(&routes, target, archive_bytes, false, true);
         let sidecar_body = match case {
             "malformed" => b"not-a-valid-checksum\n".to_vec(),
@@ -706,7 +712,7 @@ fn checksum_mismatch_missing_and_malformed_checksums_leave_binary_intact() {
         let marker = "BAD_CHECKSUM_MUST_NOT_RUN";
         let script = fake_rlt_script(marker);
         let archive_bytes = archive_for(target, &script);
-        set_manifest(&routes, "v0.2.0", false);
+        set_manifest(&routes, "v9.9.9", false);
         let published = publish_archive(&routes, target, archive_bytes, false, false);
         let sidecar_path = release_target_path(&format!("{}.sha256", published.archive_name));
         let sum_path = release_target_path("sha256.sum");
@@ -773,7 +779,7 @@ fn unextractable_or_incomplete_archives_leave_binary_intact() {
             }
             other => panic!("unexpected case {other}"),
         };
-        set_manifest(&routes, "v0.2.0", false);
+        set_manifest(&routes, "v9.9.9", false);
         publish_archive(&routes, target, archive_bytes, true, false);
 
         let command = forced_command(&fixture, &env, &server.base_url());
@@ -802,7 +808,7 @@ fn archive_with_non_executable_rlt_does_not_update() {
         script.as_bytes(),
         0o644,
     );
-    set_manifest(&routes, "v0.2.0", false);
+    set_manifest(&routes, "v9.9.9", false);
     let published = publish_archive(&routes, target, archive_bytes, true, false);
 
     let command = forced_command(&fixture, &env, &server.base_url());
@@ -834,7 +840,7 @@ fn missing_tar_in_controlled_path_skips_update_silently() {
     let target = host_target();
     let (server, routes) = dynamic_server();
     let marker = "MISSING_TAR_MUST_NOT_RUN";
-    publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
+    publish_release(&routes, target, "v9.9.9", &fake_rlt_script(marker));
     let empty_tools = env.home.join("empty-tools");
     fs::create_dir_all(&empty_tools).expect("create empty tools directory");
 
@@ -909,7 +915,7 @@ fn config_auto_update_false_disables_update_even_with_force_and_tty() {
     let target = host_target();
     let (server, routes) = dynamic_server();
     let marker = "CONFIG_DISABLED_MUST_NOT_RUN";
-    publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
+    publish_release(&routes, target, "v9.9.9", &fake_rlt_script(marker));
 
     let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
@@ -931,7 +937,7 @@ fn legacy_config_without_auto_update_defaults_to_enabled() {
     let (server, routes) = dynamic_server();
     let marker = "LEGACY_CONFIG_UPDATE";
     let script = fake_rlt_script(marker);
-    publish_release(&routes, target, "v0.2.0", &script);
+    publish_release(&routes, target, "v9.9.9", &script);
 
     let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
@@ -977,7 +983,7 @@ fn env_quiet_json_guard_and_non_tty_gates_block_even_with_force() {
         let (server, routes) = dynamic_server();
         let marker = "GATED_MUST_NOT_RUN";
         let script = fake_rlt_script(marker);
-        publish_release(&routes, target, "v0.2.0", &script);
+        publish_release(&routes, target, "v9.9.9", &script);
 
         match case {
             GateCase::NoAutoUpdate => {
@@ -1053,7 +1059,7 @@ fn debug_build_without_force_skips_even_on_tty() {
     let target = host_target();
     let (server, routes) = dynamic_server();
     let marker = "DEBUG_BUILD_MUST_NOT_RUN";
-    publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
+    publish_release(&routes, target, "v9.9.9", &fake_rlt_script(marker));
 
     // No RLT_AUTO_UPDATE_FORCE on a debug build inside a PTY.
     let command = base_command(&fixture, &env, &server.base_url());
@@ -1085,7 +1091,7 @@ fn prompt_fast_path_help_version_and_clap_errors_skip_auto_update() {
         let target = host_target();
         let (server, routes) = dynamic_server();
         let marker = "SKIPPED_PATH_MUST_NOT_RUN";
-        publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
+        publish_release(&routes, target, "v9.9.9", &fake_rlt_script(marker));
 
         let command = forced_command(&fixture, &env, &server.base_url());
         let output = run_pty(command, &args);
@@ -1116,7 +1122,7 @@ fn concurrent_invocations_serialize_update_and_leave_a_valid_binary() {
     let (server, routes) = dynamic_server();
     let marker = "CONCURRENT_NEW_BINARY";
     let script = fake_rlt_script(marker);
-    let published = publish_release(&routes, target, "v0.2.0", &script);
+    let published = publish_release(&routes, target, "v9.9.9", &script);
 
     let (first, second) = std::thread::scope(|scope| {
         let mut first = forced_command(&fixture, &env, &server.base_url());

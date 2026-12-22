@@ -93,7 +93,7 @@ auto_update = false
 For tests and developers, `RLT_AUTO_UPDATE_FORCE=1` bypasses only the debug-build and `CI` gates while still honoring TTY, `--quiet`/`--json`, config, and `RLT_NO_AUTO_UPDATE` opt-outs; `RLT_RELEASE_BASE_URL` overrides the release host (default `https://github.com/otavioabreu27/reality`) for mirrors or hermetic tests. The updater sends no authentication token, telemetry, or `POST` request.
 
 > [!WARNING]
-> Release archives are verified with SHA-256 checksums published with the release, not cryptographic signatures or a transparency log. The already-released v0.1.0 predates Auto-Update, so a newer release is required to receive the updater itself.
+> Release archives are verified with SHA-256 checksums published with the release, not cryptographic signatures or a transparency log. Auto-Update ships in v0.2.0; users on v0.1.0 must install v0.2.0 once with the curl installer or a release archive to receive the updater itself, after which stable updates arrive automatically.
 
 ## Skill Providers
 
@@ -212,7 +212,7 @@ rlt off --global
 ## Documentation
 
 - **[Getting started](https://otavioabreu27.github.io/reality/getting-started/)** — a step-by-step guide to managing a project's Skills and Rules with `rlt`, including the Reality Manifest workflow.
-- **[CHANGELOG.md](CHANGELOG.md)** — release notes for v0.1.0 and unreleased changes.
+- **[CHANGELOG.md](CHANGELOG.md)** — release notes for v0.2.0, v0.1.0, and unreleased changes.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — build, test, and contribution workflow.
 - **[GLOSSARY.md](GLOSSARY.md)** — the vocabulary used throughout Reality: **Reality**, **Reality Manifest**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Skill Provider**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
 - **[docs/adr/](docs/adr/)** — architecture decisions 0001–0008, including the portable Reality Manifest, the Skill Provider strategy and SkillMD adapter (ADR-0007), Auto-Update (ADR-0008), the two-scope Current Reality model, brand, closed-reality model, and distribution strategy.
