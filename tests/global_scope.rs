@@ -77,8 +77,8 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
     for rel in [
         ".agents/skills/global-skill",
         ".claude/skills/global-skill",
-        ".agents/rules/rlt-global-policy.md",
-        ".claude/rules/rlt-global-policy.md",
+        ".agents/rules/global-policy.md",
+        ".claude/rules/global-policy.md",
     ] {
         assert!(
             is_symlink(&env.home.join(rel)),
@@ -117,10 +117,7 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
     assert!(text.contains("work"), "{text}");
     assert!(text.contains("Targets:"), "{text}");
     assert!(text.contains(".agents/skills/global-skill"), "{text}");
-    assert!(
-        text.contains(".claude/rules/rlt-global-policy.md"),
-        "{text}"
-    );
+    assert!(text.contains(".claude/rules/global-policy.md"), "{text}");
 
     let status_json = env
         .rlt()
@@ -131,7 +128,10 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
     assert_eq!(payload["scope"], "global_scope");
     assert_eq!(payload["active"], true);
     assert_eq!(payload["reality"], "work");
-    assert_eq!(payload["targets"], serde_json::json!(["agents", "claude"]));
+    assert_eq!(
+        payload["targets"],
+        serde_json::json!(["agents", "claude", "codex", "gemini", "deepseek", "cursor"])
+    );
     let projected: Vec<&str> = payload["projected_paths"]
         .as_array()
         .unwrap()
@@ -142,9 +142,9 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
         projected,
         vec![
             ".agents/skills/global-skill",
-            ".agents/rules/rlt-global-policy.md",
+            ".agents/rules/global-policy.md",
             ".claude/skills/global-skill",
-            ".claude/rules/rlt-global-policy.md",
+            ".claude/rules/global-policy.md",
         ]
     );
     assert_eq!(payload["collisions"], serde_json::json!([]));
@@ -162,7 +162,7 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
     assert_eq!(shift_payload["reality"], "work");
     assert_eq!(
         shift_payload["targets"],
-        serde_json::json!(["agents", "claude"])
+        serde_json::json!(["agents", "claude", "codex", "gemini", "deepseek", "cursor"])
     );
     assert_eq!(shift_payload["projected_paths"], payload["projected_paths"]);
     assert_eq!(shift_payload["collisions"], serde_json::json!([]));
@@ -232,10 +232,10 @@ fn shift_global_honors_target_overrides_and_replaces_stale_links() {
 
     assert!(is_symlink(&env.home.join(".claude/skills/alpha")));
     assert!(is_symlink(&env.home.join(".claude/skills/only-first")));
-    assert!(is_symlink(&env.home.join(".claude/rules/rlt-policy.md")));
+    assert!(is_symlink(&env.home.join(".claude/rules/policy.md")));
     assert!(!env.home.join(".agents/skills/alpha").exists());
     assert!(!env.home.join(".agents/skills/only-first").exists());
-    assert!(!env.home.join(".agents/rules/rlt-policy.md").exists());
+    assert!(!env.home.join(".agents/rules/policy.md").exists());
 
     let first_link_target = fs::read_link(env.home.join(".claude/skills/alpha")).unwrap();
 
@@ -254,7 +254,7 @@ fn shift_global_honors_target_overrides_and_replaces_stale_links() {
         serde_json::json!([
             ".claude/skills/alpha",
             ".claude/skills/only-first",
-            ".claude/rules/rlt-policy.md"
+            ".claude/rules/policy.md"
         ])
     );
 
@@ -280,8 +280,8 @@ fn shift_global_honors_target_overrides_and_replaces_stale_links() {
 
     assert!(!env.home.join(".agents/skills/only-first").exists());
     assert!(!env.home.join(".claude/skills/only-first").exists());
-    assert!(!env.home.join(".agents/rules/rlt-policy.md").exists());
-    assert!(!env.home.join(".claude/rules/rlt-policy.md").exists());
+    assert!(!env.home.join(".agents/rules/policy.md").exists());
+    assert!(!env.home.join(".claude/rules/policy.md").exists());
 
     // No temporary symlink artifacts are left behind during atomic replacement.
     for relative in [".agents/skills", ".claude/skills"] {
@@ -304,7 +304,10 @@ fn shift_global_honors_target_overrides_and_replaces_stale_links() {
     )
     .unwrap();
     assert_eq!(status["reality"], "second");
-    assert_eq!(status["targets"], serde_json::json!(["agents", "claude"]));
+    assert_eq!(
+        status["targets"],
+        serde_json::json!(["agents", "claude", "codex", "gemini", "deepseek", "cursor"])
+    );
     assert_eq!(
         status["projected_paths"],
         serde_json::json!([".agents/skills/alpha", ".claude/skills/alpha"])
@@ -341,7 +344,7 @@ fn shift_global_preserves_collisions_ignored_patterns_and_synced_bucket() {
         &env.home.join("custom-policy.md"),
         "# Custom Policy\nUser-owned symlink target.\n",
     );
-    let claude_policy = env.home.join(".claude/rules/rlt-policy.md");
+    let claude_policy = env.home.join(".claude/rules/policy.md");
     fs::create_dir_all(claude_policy.parent().unwrap()).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&custom_policy, &claude_policy).unwrap();
@@ -384,7 +387,7 @@ fn shift_global_preserves_collisions_ignored_patterns_and_synced_bucket() {
         let policy_link = fs::read_link(&claude_policy).unwrap();
         assert_eq!(policy_link, custom_policy);
     }
-    assert!(is_symlink(&env.home.join(".agents/rules/rlt-policy.md")));
+    assert!(is_symlink(&env.home.join(".agents/rules/policy.md")));
 
     // Ignored `synced` patterns and the cloud-sync bucket are untouched.
     assert!(!env.home.join(".agents/skills/synced").exists());
@@ -405,7 +408,7 @@ fn shift_global_preserves_collisions_ignored_patterns_and_synced_bucket() {
     .unwrap();
     assert_eq!(
         status["projected_paths"],
-        serde_json::json!([".agents/rules/rlt-policy.md", ".claude/skills/beta"])
+        serde_json::json!([".agents/rules/policy.md", ".claude/skills/beta"])
     );
     let collisions: Vec<&str> = status["collisions"]
         .as_array()
@@ -419,7 +422,7 @@ fn shift_global_preserves_collisions_ignored_patterns_and_synced_bucket() {
         .any(|c| c.starts_with(".agents/skills/beta:") && c.contains("unmanaged")));
     assert!(collisions
         .iter()
-        .any(|c| c.starts_with(".claude/rules/rlt-policy.md:") && c.contains("unmanaged symlink")));
+        .any(|c| c.starts_with(".claude/rules/policy.md:") && c.contains("unmanaged symlink")));
     assert!(collisions
         .iter()
         .any(|c| c.starts_with(".agents/skills/synced:") && c.contains("ignored_global_patterns")));
@@ -523,8 +526,8 @@ fn off_global_is_friendly_noop_when_unset_and_cleans_active_projection() {
     for rel in [
         ".agents/skills/shared-skill",
         ".claude/skills/shared-skill",
-        ".agents/rules/rlt-shared-rule.md",
-        ".claude/rules/rlt-shared-rule.md",
+        ".agents/rules/shared-rule.md",
+        ".claude/rules/shared-rule.md",
     ] {
         assert!(is_symlink(&env.home.join(rel)), "expected {rel}");
     }
@@ -537,8 +540,8 @@ fn off_global_is_friendly_noop_when_unset_and_cleans_active_projection() {
     for rel in [
         ".agents/skills/shared-skill",
         ".claude/skills/shared-skill",
-        ".agents/rules/rlt-shared-rule.md",
-        ".claude/rules/rlt-shared-rule.md",
+        ".agents/rules/shared-rule.md",
+        ".claude/rules/shared-rule.md",
     ] {
         assert!(!env.home.join(rel).exists(), "{rel} should be removed");
     }
@@ -601,9 +604,9 @@ fn off_global_is_friendly_noop_when_unset_and_cleans_active_projection() {
         payload["removed_paths"],
         serde_json::json!([
             ".agents/skills/shared-skill",
-            ".agents/rules/rlt-shared-rule.md",
+            ".agents/rules/shared-rule.md",
             ".claude/skills/shared-skill",
-            ".claude/rules/rlt-shared-rule.md"
+            ".claude/rules/shared-rule.md"
         ])
     );
     assert!(payload.get("deactivated").is_none());
@@ -981,23 +984,37 @@ fn remove_refuses_when_bound_to_workspace_and_global_scope_and_force_clears_both
 }
 
 #[test]
-fn shift_global_rejects_workspace_only_codex_override_target_with_guidance() {
+fn shift_global_accepts_codex_and_projects_shared_skills_without_workspace_override() {
     let env = TestEnv::new();
     let outside = env.create_plain_workspace("codex-outside");
+    let skill_src = write_skill(
+        &env.workspaces_root.join("codex-global-skill-src"),
+        "codex-global-skill",
+        "Codex global skill",
+        "# Codex Global Skill",
+    );
+    let rule_src = write_rule(
+        &env.home.join("codex-global-rule.md"),
+        "# Codex Global Rule\nBody.\n",
+    );
 
     env.rlt().args(["create", "work"]).assert().success();
-    let out = env
-        .rlt()
-        .current_dir(&outside)
-        .args(["shift", "work", "--global", "--target", "codex-override"])
+    env.rlt()
+        .args(["install", skill_src.to_str().unwrap(), "--reality", "work"])
         .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
-    assert!(stderr.contains("codex-override"), "{stderr}");
-    assert!(stderr.contains("Workspace-only"), "{stderr}");
-    assert!(stderr.contains("Global Scope"), "{stderr}");
-    assert!(stderr.contains("agents"), "{stderr}");
-    assert!(stderr.contains("claude"), "{stderr}");
+        .success();
+    env.rlt()
+        .args(["rule", "add"])
+        .arg(&rule_src)
+        .args(["--reality", "work"])
+        .assert()
+        .success();
+
+    env.rlt()
+        .current_dir(&outside)
+        .args(["shift", "work", "--global", "--target", "codex"])
+        .assert()
+        .success();
 
     let status: Value = serde_json::from_slice(
         &env.rlt()
@@ -1008,10 +1025,16 @@ fn shift_global_rejects_workspace_only_codex_override_target_with_guidance() {
             .stdout,
     )
     .unwrap();
-    assert_eq!(status["active"], false);
-    assert!(status["reality"].is_null());
-    assert_eq!(status["projected_paths"], serde_json::json!([]));
-    assert!(!env.home.join(".agents/skills").exists());
-    assert!(!env.home.join(".claude/skills").exists());
+    assert_eq!(status["active"], true);
+    assert_eq!(status["reality"], "work");
+    assert_eq!(status["targets"], serde_json::json!(["codex"]));
+    assert_eq!(
+        status["projected_paths"],
+        serde_json::json!([".agents/skills/codex-global-skill"])
+    );
+    assert!(is_symlink(
+        &env.home.join(".agents/skills/codex-global-skill")
+    ));
     assert!(!env.home.join("AGENTS.override.md").exists());
+    assert!(!env.home.join(".claude/skills").exists());
 }

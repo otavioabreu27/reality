@@ -136,15 +136,6 @@ impl XdgPaths {
         let raw = toml::to_string_pretty(config).context("failed to serialize config")?;
         write_atomic(&path, raw.as_bytes())
     }
-
-    /// Global agent directory path for a given target (e.g. `~/.agents`, `~/.claude`).
-    pub fn global_agent_dir(&self, target: AgentTarget) -> Option<PathBuf> {
-        match target {
-            AgentTarget::Agents => Some(self.home_dir.join(".agents")),
-            AgentTarget::Claude => Some(self.home_dir.join(".claude")),
-            AgentTarget::CodexOverride => None,
-        }
-    }
 }
 
 /// Global user configuration for `rlt`.
@@ -211,7 +202,7 @@ impl Config {
 }
 
 fn default_targets() -> Vec<AgentTarget> {
-    vec![AgentTarget::Agents, AgentTarget::Claude]
+    AgentTarget::all().to_vec()
 }
 
 fn default_ignored_global_patterns() -> Vec<String> {
@@ -225,6 +216,14 @@ fn default_auto_update() -> bool {
 #[cfg(test)]
 mod tests {
     use super::Config;
+
+    #[test]
+    fn default_targets_include_all_builtin_adapters() {
+        assert_eq!(
+            Config::default().default_targets,
+            crate::targets::AgentTarget::all().to_vec()
+        );
+    }
 
     #[test]
     fn auto_update_defaults_to_true_for_new_and_existing_configs() {

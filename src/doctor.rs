@@ -6,14 +6,12 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::config::XdgPaths;
-use crate::domain::{
-    AgentTarget, BindingsState, RealityManifest, RuleSource, SkillSource, WorkspaceBinding,
-};
+use crate::domain::{BindingsState, RealityManifest, RuleSource, SkillSource, WorkspaceBinding};
 use crate::projection::{
-    compute_desired_entries, find_git_info_exclude, is_git_tracked, reconcile_workspace,
-    GIT_EXCLUDE_END, GIT_EXCLUDE_START,
+    compute_desired_entries, compute_desired_rendered_files, find_git_info_exclude, is_git_tracked,
+    reconcile_workspace, GIT_EXCLUDE_END, GIT_EXCLUDE_START,
 };
-use crate::rules::{CODEX_OVERRIDE_FILE, CODEX_OVERRIDE_HEADER};
+use crate::targets::ProjectionScope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -303,68 +301,94 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
             }
         }
 
-        // Check opt-in `AGENTS.override.md` when `codex-override` is active and reality has rules.
-        if binding.targets.contains(&AgentTarget::CodexOverride) && !reality.rules.is_empty() {
-            let override_abs = ws_path.join(CODEX_OVERRIDE_FILE);
-            let path_str = override_abs.display().to_string();
+        // Check adapter-generated managed files (for example Codex's AGENTS.override.md).
+        let rendered = compute_desired_rendered_files(
+            paths,
+            reality,
+            &binding.targets,
+            ProjectionScope::Workspace,
+            &ws_path,
+        )?;
+        for rendered_file in &rendered {
+            let abs = ws_path.join(&rendered_file.rel_path);
+            let path_str = abs.display().to_string();
+            let rel = &rendered_file.rel_path;
+            let key = rendered_file.diagnostic_key;
 
-            if is_git_tracked(&ws_path, CODEX_OVERRIDE_FILE) {
+            if is_git_tracked(&ws_path, rel) {
                 findings.push(DiagnosticFinding {
                     code: "git_tracked_collision".to_string(),
                     status: CheckStatus::Warning,
                     scope: scope.clone(),
                     message: format!(
-                        "Projected path '{CODEX_OVERRIDE_FILE}' is tracked in Git and will not be overwritten"
+                        "Projected path '{rel}' is tracked in Git and will not be overwritten"
                     ),
                     path: Some(path_str),
                     hint: None,
                 });
-            } else if !override_abs.exists() {
-                if fix {
-                    needs_reconcile = true;
-                    findings.push(DiagnosticFinding {
-                        code: "missing_codex_override".to_string(),
-                        status: CheckStatus::Fixed,
-                        scope: scope.clone(),
-                        message: format!("Re-synthesized missing '{CODEX_OVERRIDE_FILE}'"),
-                        path: Some(path_str),
-                        hint: None,
-                    });
-                } else {
-                    findings.push(DiagnosticFinding {
-                        code: "missing_codex_override".to_string(),
-                        status: CheckStatus::Error,
-                        scope: scope.clone(),
-                        message: format!("Managed '{CODEX_OVERRIDE_FILE}' is missing"),
-                        path: Some(path_str),
-                        hint: Some("Run `rlt doctor --fix` to re-synthesize it.".to_string()),
-                    });
+                continue;
+            }
+
+            match abs.symlink_metadata() {
+                Err(_) => {
+                    if fix {
+                        needs_reconcile = true;
+                        findings.push(DiagnosticFinding {
+                            code: format!("missing_{key}"),
+                            status: CheckStatus::Fixed,
+                            scope: scope.clone(),
+                            message: format!("Re-synthesized missing '{rel}'"),
+                            path: Some(path_str),
+                            hint: None,
+                        });
+                    } else {
+                        findings.push(DiagnosticFinding {
+                            code: format!("missing_{key}"),
+                            status: CheckStatus::Error,
+                            scope: scope.clone(),
+                            message: format!("Managed '{rel}' is missing"),
+                            path: Some(path_str),
+                            hint: Some("Run `rlt doctor --fix` to re-synthesize it.".to_string()),
+                        });
+                    }
                 }
-            } else {
-                let content = fs::read_to_string(&override_abs).unwrap_or_default();
-                if !content.starts_with(CODEX_OVERRIDE_HEADER) {
+                Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
                     findings.push(DiagnosticFinding {
-                        code: "unmanaged_codex_override".to_string(),
+                        code: format!("unmanaged_{key}"),
                         status: CheckStatus::Error,
                         scope: scope.clone(),
-                        message: format!(
-                            "'{CODEX_OVERRIDE_FILE}' exists but is not managed by rlt"
-                        ),
+                        message: format!("'{rel}' exists but is not managed by rlt"),
                         path: Some(path_str),
                         hint: Some(
                             "Move or remove the unmanaged file so `rlt` can synthesize it safely."
                                 .to_string(),
                         ),
                     });
-                } else {
-                    findings.push(DiagnosticFinding {
-                        code: "codex_override_ok".to_string(),
-                        status: CheckStatus::Ok,
-                        scope: scope.clone(),
-                        message: format!("Managed '{CODEX_OVERRIDE_FILE}' is healthy"),
-                        path: Some(path_str),
-                        hint: None,
-                    });
+                }
+                Ok(_) => {
+                    let content = fs::read(&abs).unwrap_or_default();
+                    if content.starts_with(rendered_file.managed_header.as_bytes()) {
+                        findings.push(DiagnosticFinding {
+                            code: format!("{key}_ok"),
+                            status: CheckStatus::Ok,
+                            scope: scope.clone(),
+                            message: format!("Managed '{rel}' is healthy"),
+                            path: Some(path_str),
+                            hint: None,
+                        });
+                    } else {
+                        findings.push(DiagnosticFinding {
+                            code: format!("unmanaged_{key}"),
+                            status: CheckStatus::Error,
+                            scope: scope.clone(),
+                            message: format!("'{rel}' exists but is not managed by rlt"),
+                            path: Some(path_str),
+                            hint: Some(
+                                "Move or remove the unmanaged file so `rlt` can synthesize it safely."
+                                    .to_string(),
+                            ),
+                        });
+                    }
                 }
             }
         }

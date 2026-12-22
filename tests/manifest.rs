@@ -313,11 +313,11 @@ path = "rules/editable-rule.md"
         project.join("skills/edit").canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_to_string(ws.join(".agents/rules/rlt-inline.md")).unwrap(),
+        fs::read_to_string(ws.join(".agents/rules/inline.md")).unwrap(),
         "# Inline Rule\n\nAlways check tests.\n"
     );
     assert_eq!(
-        fs::read_link(ws.join(".agents/rules/rlt-editable-rule.md")).unwrap(),
+        fs::read_link(ws.join(".agents/rules/editable-rule.md")).unwrap(),
         project
             .join("rules/editable-rule.md")
             .canonicalize()
@@ -730,7 +730,7 @@ path = "{}"
         editable_skill.canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_link(ws.join(".agents/rules/rlt-abs-rule.md")).unwrap(),
+        fs::read_link(ws.join(".agents/rules/abs-rule.md")).unwrap(),
         editable_rule.canonicalize().unwrap()
     );
     assert!(ws.join(".agents/skills/abs-local/SKILL.md").is_file());
@@ -1434,7 +1434,7 @@ fn portable_manifest_round_trips_full_reality_with_projections() {
         .join(".agents/skills/edit-skill/SKILL.md")
         .is_file());
     assert_eq!(
-        fs::read_link(ws_source.join(".agents/rules/rlt-editable.md")).unwrap(),
+        fs::read_link(ws_source.join(".agents/rules/editable.md")).unwrap(),
         project.join("rules/editable.md").canonicalize().unwrap()
     );
 
@@ -1514,11 +1514,11 @@ fn portable_manifest_round_trips_full_reality_with_projections() {
         project.join("skills/edit").canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_to_string(ws_recreated.join(".agents/rules/rlt-stored.md")).unwrap(),
+        fs::read_to_string(ws_recreated.join(".agents/rules/stored.md")).unwrap(),
         "# Stored Rule\n\nStored body\n"
     );
     assert_eq!(
-        fs::read_link(ws_recreated.join(".agents/rules/rlt-editable.md")).unwrap(),
+        fs::read_link(ws_recreated.join(".agents/rules/editable.md")).unwrap(),
         project.join("rules/editable.md").canonicalize().unwrap()
     );
     env.assert_git_clean(&ws_recreated);
