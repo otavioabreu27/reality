@@ -11,9 +11,9 @@ use serde::Serialize;
 use crate::config::XdgPaths;
 use crate::doctor::{run_doctor, CheckStatus};
 use crate::domain::{
-    canonicalize_workspace, resolve_target_reality, write_atomic, AgentTarget, BindingsState,
-    DomainError, RealityManifest, RealityTarget, RuleSource, SkillSource, WorkspaceBinding,
-    GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
+    canonicalize_workspace, resolve_target_reality, short_hash, write_atomic, AgentTarget,
+    BindingsState, DomainError, RealityManifest, RealityTarget, RuleSource, SkillSource,
+    WorkspaceBinding, GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
 };
 use crate::git_source::{
     classify_install_target, install_git_skills, resolve_git_skills, select_skills, short_sha,
@@ -23,13 +23,15 @@ use crate::global::{
     adopt_global, clear_global_scope_binding, global_off, global_restore, global_shift,
     init_global, reconcile_global_projection, GlobalRefreshReport,
 };
-use crate::manifest::{create_from_manifest, discover_manifest_path, export_reality};
+use crate::manifest::{
+    clone_reality, create_from_manifest, discover_manifest_path, export_reality,
+};
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
 use crate::provider::{
-    display_provider_metadata, install_provider_skill, print_provider_provenance,
-    provenance_from_source, provider_provenance_json, ProviderInstallSpec,
+    install_provider_skill, print_provider_provenance, provider_provenance_json,
+    ProviderInstallSpec,
 };
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
@@ -66,7 +68,8 @@ pub enum Commands {
         #[arg(short, long)]
         description: Option<String>,
         /// Clone skills and rules from an existing Reality into a new independent copy.
-        /// Provider sources are copied locally; risky provider packages require --allow-untrusted.
+        /// Provider sources are re-resolved and verified against their pinned content_hash;
+        /// risky provider packages require --allow-untrusted.
         #[arg(long, conflicts_with = "from_file")]
         from: Option<String>,
         /// Import skills and rules from a portable Reality Manifest file.
@@ -623,14 +626,8 @@ impl CreatePlan {
                 })
             }
             Self::Clone { name, source } => {
-                let source_manifest = RealityManifest::load(paths, source)?;
-                for skill in &source_manifest.skills {
-                    if let Some(provenance) = skill.source.provider_provenance() {
-                        display_provider_metadata(ui, &provenance);
-                    }
-                }
                 let manifest =
-                    RealityManifest::clone_from(paths, name, source, description, allow_untrusted)?;
+                    clone_reality(paths, name, source, description, allow_untrusted, ui)?;
                 Ok(CreateOutcome {
                     message: format!("Cloned reality '{source}' into '{}'", manifest.name),
                     manifest,
@@ -1900,7 +1897,7 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 } => (git_ref.clone(), Some(commit.clone())),
                 _ => (None, None),
             };
-            let provenance_snapshot = provenance_from_source(&s.source);
+            let provenance_snapshot = s.source.provider_provenance();
             let provider = provenance_snapshot.as_ref().map(|p| p.provider.clone());
             let locator = provenance_snapshot.as_ref().map(|p| p.locator.clone());
             let provenance = provenance_snapshot.as_ref().map(provider_provenance_json);
@@ -2093,13 +2090,9 @@ fn cmd_global_restore<U: Ui>(paths: &XdgPaths, ui: &U, snapshot: Option<&str>) -
 }
 
 fn short_content_hash(hash: &str) -> String {
-    let Some(hex) = hash.strip_prefix("sha256:") else {
-        return hash.to_string();
-    };
-    if hex.len() > 12 {
-        format!("sha256:{}", &hex[..12])
-    } else {
-        hash.to_string()
+    match hash.strip_prefix("sha256:") {
+        Some(hex) => format!("sha256:{}", short_hash(hex)),
+        None => short_hash(hash).to_string(),
     }
 }
 
@@ -2121,15 +2114,10 @@ fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Optio
         SkillSource::Git {
             url, content_hash, ..
         } => ("git".to_string(), Some(url.clone()), content_hash.clone()),
-        SkillSource::Provider {
-            provider,
-            locator,
-            content_hash,
-            ..
-        } => (
+        SkillSource::Provider(provenance) => (
             "provider".to_string(),
-            Some(format!("{provider}:{locator}")),
-            Some(content_hash.clone()),
+            Some(format!("{}:{}", provenance.provider, provenance.locator)),
+            Some(provenance.content_hash.clone()),
         ),
     }
 }

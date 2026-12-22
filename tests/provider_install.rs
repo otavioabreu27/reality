@@ -1,118 +1,20 @@
 mod common;
 
-use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::time::Duration;
 
 use common::fake_skillmd::{
-    base64_encode, sha256_hex, FakeResponse, FakeSkillmdServer, RecordedRequest,
+    assert_only_get_requests, base64_encode, bundle_json, dynamic_server, inline_entry,
+    inline_entry_with_sha, metadata_json, register_skill, request_targets, safe_metadata,
+    set_route, setup_reality, sha256_hex, skill_md_bytes, store_dir_for, FakeResponse,
 };
+use common::pty::run_in_pty;
 use common::{is_symlink, parse_json, parse_toml_file, snapshot_tree, TestEnv};
 use predicates::prelude::*;
 use serde_json::{json, Value};
 
 const MAX_PACKAGE_BYTES: usize = 20 * 1024 * 1024;
-
-type Routes = Arc<Mutex<HashMap<String, FakeResponse>>>;
-
-fn dynamic_server() -> (FakeSkillmdServer, Routes) {
-    let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
-    let handler_routes = Arc::clone(&routes);
-    let server = FakeSkillmdServer::start(move |request| {
-        if request.method != "GET" {
-            return FakeResponse::status_bytes(405, "method not allowed");
-        }
-        handler_routes
-            .lock()
-            .expect("lock routes")
-            .get(&request.target)
-            .cloned()
-            .unwrap_or_else(FakeResponse::not_found)
-    });
-    (server, routes)
-}
-
-fn set_route(routes: &Routes, target: &str, response: FakeResponse) {
-    routes
-        .lock()
-        .expect("lock routes")
-        .insert(target.to_string(), response);
-}
-
-fn metadata_json(
-    slug: &str,
-    verified: bool,
-    license: Option<&str>,
-    flags: &[&str],
-    verdict: Option<&str>,
-    deps: &[&str],
-) -> Value {
-    let mut value = json!({
-        "slug": slug,
-        "verified": verified,
-        "license": license,
-        "source_repo": "https://github.com/acme/skills/tree/main/skills",
-        "commit_sha": "0123456789abcdef0123456789abcdef01234567",
-        "security_flags": flags,
-        "deps": deps,
-    });
-    if let Some(verdict) = verdict {
-        value["ai_audit_verdict"] = json!(verdict);
-    }
-    value
-}
-
-fn safe_metadata(slug: &str) -> Value {
-    metadata_json(slug, true, Some("MIT"), &[], Some("pass"), &[])
-}
-
-fn skill_md_bytes(name: &str, description: &str, body: &str) -> Vec<u8> {
-    format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n").into_bytes()
-}
-
-fn inline_entry(path: &str, bytes: &[u8]) -> Value {
-    json!({
-        "path": path,
-        "content_base64": base64_encode(bytes),
-        "storage": "r2",
-    })
-}
-
-fn inline_entry_with_sha(path: &str, bytes: &[u8]) -> Value {
-    json!({
-        "path": path,
-        "content_base64": base64_encode(bytes),
-        "sha256": sha256_hex(bytes),
-        "size_bytes": bytes.len(),
-        "storage": "r2",
-    })
-}
-
-fn bundle_json(slug: &str, files: Vec<Value>) -> Value {
-    json!({"slug": slug, "files": files})
-}
-
-fn register_skill(routes: &Routes, locator: &str, metadata: Value, bundle: Value) {
-    let base = format!("/api/skills/{locator}");
-    set_route(routes, &base, FakeResponse::json(metadata));
-    set_route(
-        routes,
-        &format!("{base}/bundle?format=json"),
-        FakeResponse::json(bundle),
-    );
-}
-
-fn setup_reality(env: &TestEnv) -> PathBuf {
-    let ws = env.create_git_workspace("app");
-    env.rlt().args(["create", "work"]).assert().success();
-    env.rlt()
-        .current_dir(&ws)
-        .args(["shift", "work"])
-        .assert()
-        .success();
-    ws
-}
 
 fn run_install(env: &TestEnv, base: &str, ws: &Path, args: &[&str]) -> std::process::Output {
     env.rlt()
@@ -121,29 +23,6 @@ fn run_install(env: &TestEnv, base: &str, ws: &Path, args: &[&str]) -> std::proc
         .args(args)
         .output()
         .expect("run rlt install")
-}
-
-fn assert_only_get_requests(requests: &[RecordedRequest]) {
-    assert!(
-        !requests.is_empty(),
-        "expected the fake SkillMD server to receive requests"
-    );
-    for request in requests {
-        assert_eq!(
-            request.method, "GET",
-            "provider must only issue GET requests, saw {} {}",
-            request.method, request.target
-        );
-        assert_eq!(
-            request.header("authorization"),
-            None,
-            "provider must not send authentication headers"
-        );
-    }
-}
-
-fn request_targets(requests: &[RecordedRequest]) -> Vec<String> {
-    requests.iter().map(|r| r.target.clone()).collect()
 }
 
 #[test]
@@ -998,6 +877,108 @@ fn invalid_packages_fail_atomically_before_any_store_or_reality_mutation() {
 }
 
 #[test]
+fn package_assets_allow_colon_paths_and_binary_files() {
+    let env = TestEnv::new();
+    let ws = setup_reality(&env);
+    let (server, routes) = dynamic_server();
+    let skill_md = skill_md_bytes("asset-skill", "Asset provider skill", "# Assets");
+    let font = b"\0wOF2\x00\x01binary-font\x00\xff".to_vec();
+    let archive = b"PK\x03\x04\x00\x00zipdata\x00".to_vec();
+    let pdf = b"%PDF-1.7\x00binary\x00".to_vec();
+    let image = b"\x89PNG\r\n\x1a\n\x00\x00image".to_vec();
+    let colon_data = b"colon-path-data".to_vec();
+    register_skill(
+        &routes,
+        "acme/asset-skill",
+        safe_metadata("acme/asset-skill"),
+        bundle_json(
+            "acme/asset-skill",
+            vec![
+                inline_entry_with_sha("SKILL.md", &skill_md),
+                inline_entry_with_sha("assets/font.woff2", &font),
+                inline_entry_with_sha("assets/archive.zip", &archive),
+                inline_entry_with_sha("assets/doc.pdf", &pdf),
+                inline_entry_with_sha("assets/image.png", &image),
+                inline_entry_with_sha("assets/time:12:00.txt", &colon_data),
+            ],
+        ),
+    );
+
+    let out = run_install(
+        &env,
+        &server.base_url(),
+        &ws,
+        &["install", "skillmd:acme/asset-skill"],
+    );
+    assert!(
+        out.status.success(),
+        "colon paths and binary assets should be accepted: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let manifest = parse_toml_file(&env.reality_manifest_path("work"));
+    let content_hash = manifest["skills"][0]["source"]["content_hash"]
+        .as_str()
+        .unwrap();
+    let store = store_dir_for(&env, "asset-skill", content_hash);
+    assert_eq!(fs::read(store.join("SKILL.md")).unwrap(), skill_md);
+    assert_eq!(fs::read(store.join("assets/font.woff2")).unwrap(), font);
+    assert_eq!(fs::read(store.join("assets/archive.zip")).unwrap(), archive);
+    assert_eq!(fs::read(store.join("assets/doc.pdf")).unwrap(), pdf);
+    assert_eq!(fs::read(store.join("assets/image.png")).unwrap(), image);
+    assert_eq!(
+        fs::read(store.join("assets/time:12:00.txt")).unwrap(),
+        colon_data
+    );
+    assert_only_get_requests(&server.requests());
+}
+
+#[test]
+fn blank_security_flags_are_not_risky_and_do_not_block_install() {
+    let env = TestEnv::new();
+    let ws = setup_reality(&env);
+    let (server, routes) = dynamic_server();
+    let skill_md = skill_md_bytes("blank-flags", "Blank flags skill", "# Blank flags");
+    register_skill(
+        &routes,
+        "acme/blank-flags",
+        metadata_json(
+            "acme/blank-flags",
+            true,
+            Some("MIT"),
+            &["", "   "],
+            Some("pass"),
+            &[],
+        ),
+        bundle_json(
+            "acme/blank-flags",
+            vec![inline_entry("SKILL.md", &skill_md)],
+        ),
+    );
+
+    let out = run_install(
+        &env,
+        &server.base_url(),
+        &ws,
+        &["install", "skillmd:acme/blank-flags", "--json"],
+    );
+    assert!(
+        out.status.success(),
+        "blank security flags must not require consent: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let payload = parse_json(&out.stdout);
+    assert_eq!(payload["risky"], false);
+    assert_eq!(payload["provenance"]["security_flags"], json!([]));
+    let packages = env
+        .rlt()
+        .args(["packages", "--reality", "work", "--json"])
+        .assert()
+        .success();
+    let packages = parse_json(&packages.get_output().stdout);
+    assert_eq!(packages[0]["provenance"]["security_flags"], json!([]));
+}
+
+#[test]
 fn package_total_size_limit_rejects_oversized_packages_atomically() {
     let env = TestEnv::new();
     let ws = setup_reality(&env);
@@ -1334,37 +1315,8 @@ fn duplicate_skill_names_are_rejected_within_one_reality_but_allowed_across_real
     );
 }
 
-struct FakePrompter {
-    answer: bool,
-    calls: Mutex<Vec<String>>,
-}
-
-impl FakePrompter {
-    fn new(answer: bool) -> Self {
-        Self {
-            answer,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn calls(&self) -> Vec<String> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl reality::ui::Prompter for FakePrompter {
-    fn confirm(&self, message: &str, _default: bool) -> std::io::Result<bool> {
-        self.calls.lock().unwrap().push(message.to_string());
-        Ok(self.answer)
-    }
-
-    fn multi_select(&self, _message: &str, _items: &[String]) -> std::io::Result<Vec<usize>> {
-        Ok(Vec::new())
-    }
-}
-
 #[test]
-fn interactive_risky_install_prompts_and_decline_rolls_back_everything() {
+fn interactive_risky_install_prompts_in_pty_and_decline_rolls_back_everything() {
     let env = TestEnv::new();
     let ws = setup_reality(&env);
     let (server, routes) = dynamic_server();
@@ -1386,37 +1338,30 @@ fn interactive_risky_install_prompts_and_decline_rolls_back_everything() {
         ),
     );
 
-    let previous = std::env::var_os("RLT_SKILLMD_API_BASE");
-    std::env::set_var("RLT_SKILLMD_API_BASE", server.base_url());
-
-    let paths = reality::config::XdgPaths::from_roots(
-        env.home.clone(),
-        env.config_home.clone(),
-        env.data_home.clone(),
-    );
-    let spec = reality::provider::parse_provider_scheme("skillmd:acme/prompt-skill")
-        .expect("parse provider scheme")
-        .expect("provider spec");
-    let ui = reality::ui::SilentUi;
-
     let data_before = snapshot_tree(&env.data_home);
     let ws_before = snapshot_tree(&ws);
 
-    let decline = FakePrompter::new(false);
-    let error = reality::provider::install_provider_skill(
-        &paths, "work", &spec, false, true, &decline, &ui,
-    )
-    .expect_err("declining risky install must fail");
+    // Real PTY invocation: declining the prompt must fail and roll back everything.
+    let mut decline_cmd = env.rlt_std();
+    decline_cmd
+        .env("RLT_SKILLMD_API_BASE", server.base_url())
+        .current_dir(&ws)
+        .args(["install", "skillmd:acme/prompt-skill"]);
+    let decline = run_in_pty(decline_cmd, "n\n", Duration::from_secs(15));
     assert!(
-        format!("{error:#}").contains("declined"),
-        "decline error should be clear: {error:#}"
+        !decline.success(),
+        "declining risky install must fail:\n{}",
+        decline.output
     );
-    let calls = decline.calls();
-    assert_eq!(calls.len(), 1, "risky install should prompt exactly once");
     assert!(
-        calls[0].contains("risky") && calls[0].contains("executes_scripts"),
-        "prompt should describe the risk: {}",
-        calls[0]
+        decline.output.contains("risky") && decline.output.contains("executes_scripts"),
+        "prompt should describe the risk:\n{}",
+        decline.output
+    );
+    assert!(
+        decline.output.contains("declined"),
+        "decline error should be clear:\n{}",
+        decline.output
     );
     assert_eq!(
         snapshot_tree(&env.data_home),
@@ -1429,30 +1374,59 @@ fn interactive_risky_install_prompts_and_decline_rolls_back_everything() {
         "interactive decline must leave workspace projection untouched"
     );
 
-    let accept = FakePrompter::new(true);
-    let outcome =
-        reality::provider::install_provider_skill(&paths, "work", &spec, false, true, &accept, &ui)
-            .expect("accepting risky install should succeed");
-    assert_eq!(outcome.entry.name, "prompt-skill");
-    assert_eq!(accept.calls().len(), 1);
+    // Accepting the PTY prompt installs and projects the risky package.
+    let mut accept_cmd = env.rlt_std();
+    accept_cmd
+        .env("RLT_SKILLMD_API_BASE", server.base_url())
+        .current_dir(&ws)
+        .args(["install", "skillmd:acme/prompt-skill"]);
+    let accept = run_in_pty(accept_cmd, "y\n", Duration::from_secs(15));
+    assert!(
+        accept.success(),
+        "accepting risky install should succeed:\n{}",
+        accept.output
+    );
+    assert!(
+        accept.output.contains("risky") && accept.output.contains("executes_scripts"),
+        "accept prompt should describe the risk:\n{}",
+        accept.output
+    );
     let manifest = parse_toml_file(&env.reality_manifest_path("work"));
     assert_eq!(manifest["skills"][0]["name"].as_str(), Some("prompt-skill"));
     assert!(env
         .data_home
         .join("reality/store/skills/prompt-skill")
         .is_dir());
+    assert!(is_symlink(&ws.join(".agents/skills/prompt-skill")));
 
-    // Explicit `--allow-untrusted` skips the prompt entirely.
+    // Explicit `--allow-untrusted` skips the prompt entirely, even on a TTY.
     env.rlt().args(["create", "skip-prompt"]).assert().success();
-    let skip = FakePrompter::new(false);
-    reality::provider::install_provider_skill(&paths, "skip-prompt", &spec, true, true, &skip, &ui)
-        .expect("allow_untrusted should install without prompting");
-    assert!(skip.calls().is_empty());
-
-    match previous {
-        Some(value) => std::env::set_var("RLT_SKILLMD_API_BASE", value),
-        None => std::env::remove_var("RLT_SKILLMD_API_BASE"),
-    }
+    let mut skip_cmd = env.rlt_std();
+    skip_cmd
+        .env("RLT_SKILLMD_API_BASE", server.base_url())
+        .args([
+            "install",
+            "skillmd:acme/prompt-skill",
+            "--reality",
+            "skip-prompt",
+            "--allow-untrusted",
+        ]);
+    let skip = run_in_pty(skip_cmd, "n\n", Duration::from_secs(15));
+    assert!(
+        skip.success(),
+        "allow-untrusted should install without prompting:\n{}",
+        skip.output
+    );
+    assert!(
+        !skip.output.contains("Install anyway?"),
+        "allow-untrusted must not prompt:\n{}",
+        skip.output
+    );
+    let skip_manifest = parse_toml_file(&env.reality_manifest_path("skip-prompt"));
+    assert_eq!(
+        skip_manifest["skills"][0]["name"].as_str(),
+        Some("prompt-skill")
+    );
 }
 
 #[test]

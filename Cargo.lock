@@ -529,6 +529,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "indicatif",
+ "libc",
  "predicates",
  "rustls",
  "serde",

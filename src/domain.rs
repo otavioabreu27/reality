@@ -219,97 +219,6 @@ impl RealityManifest {
         manifest.save(paths)?;
         Ok(manifest)
     }
-
-    pub fn clone_from(
-        paths: &XdgPaths,
-        new_name: &str,
-        source_name: &str,
-        description_override: Option<String>,
-        allow_untrusted: bool,
-    ) -> Result<Self> {
-        validate_reality_name(new_name)?;
-        if paths.reality_manifest_file(new_name).exists() {
-            return Err(DomainError::RealityAlreadyExists(new_name.to_string()).into());
-        }
-        let source = Self::load(paths, source_name)?;
-        for skill in &source.skills {
-            if let Some(provenance) = skill.source.provider_provenance() {
-                if provenance.is_risky() && !allow_untrusted {
-                    bail!(
-                        "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to clone Reality '{}'",
-                        provenance.provider,
-                        provenance.locator,
-                        provenance.risk_summary(),
-                        source_name
-                    );
-                }
-            }
-        }
-        paths.ensure_dirs()?;
-        let source_reality_dir = paths.reality_dir(source_name);
-        let new_reality_dir = paths.reality_dir(new_name);
-
-        let mut skills = Vec::with_capacity(source.skills.len());
-        for skill in source.skills {
-            let mut cloned = skill.clone();
-            if let Some(resolved) = &skill.resolved_path {
-                if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
-                    let dst = new_reality_dir.join(rel);
-                    if resolved.exists() || is_symlink(resolved) {
-                        copy_entry_recursive(resolved, &dst)?;
-                    }
-                    cloned.resolved_path = Some(dst);
-                }
-            } else if matches!(
-                skill.source,
-                SkillSource::LocalStore { .. }
-                    | SkillSource::Git { .. }
-                    | SkillSource::Provider { .. }
-            ) {
-                let src = paths.reality_skills_dir(source_name).join(&skill.name);
-                if src.exists() || is_symlink(&src) {
-                    let dst = paths.reality_skills_dir(new_name).join(&skill.name);
-                    copy_entry_recursive(&src, &dst)?;
-                }
-            }
-            skills.push(cloned);
-        }
-
-        let mut rules = Vec::with_capacity(source.rules.len());
-        for rule in source.rules {
-            let mut cloned = rule.clone();
-            if let Some(resolved) = &rule.resolved_path {
-                if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
-                    let dst = new_reality_dir.join(rel);
-                    if resolved.exists() || is_symlink(resolved) {
-                        copy_entry_recursive(resolved, &dst)?;
-                    }
-                    cloned.resolved_path = Some(dst);
-                }
-            } else if matches!(rule.source, RuleSource::Store { .. }) {
-                let src = paths
-                    .reality_rules_dir(source_name)
-                    .join(format!("{}.md", rule.slug));
-                if src.exists() || is_symlink(&src) {
-                    let dst = paths
-                        .reality_rules_dir(new_name)
-                        .join(format!("{}.md", rule.slug));
-                    copy_entry_recursive(&src, &dst)?;
-                }
-            }
-            rules.push(cloned);
-        }
-
-        let manifest = Self {
-            name: new_name.to_string(),
-            description: description_override.or(source.description),
-            created_at: utc_now_rfc3339(),
-            skills,
-            rules,
-        };
-        manifest.save(paths)?;
-        Ok(manifest)
-    }
 }
 
 /// Provider-neutral provenance/metadata snapshot for a provider-sourced Skill.
@@ -335,10 +244,20 @@ pub struct ProviderProvenance {
 }
 
 impl ProviderProvenance {
-    /// A provider package is risky when it declares any capability/security flag or its
-    /// audit verdict is not exactly `pass` (including missing/unknown verdicts).
+    /// Non-empty, trimmed capability/security flags, ignoring blank placeholders.
+    pub fn effective_security_flags(&self) -> Vec<&str> {
+        self.security_flags
+            .iter()
+            .map(|flag| flag.trim())
+            .filter(|flag| !flag.is_empty())
+            .collect()
+    }
+
+    /// A provider package is risky when it declares any non-empty capability/security flag or
+    /// its audit verdict is not exactly `pass` (including missing/unknown verdicts).
     pub fn is_risky(&self) -> bool {
-        !self.security_flags.is_empty() || self.ai_audit_verdict.as_deref() != Some("pass")
+        !self.effective_security_flags().is_empty()
+            || self.ai_audit_verdict.as_deref() != Some("pass")
     }
 
     /// Human-readable summary of why this provider package is considered risky.
@@ -349,11 +268,9 @@ impl ProviderProvenance {
             Some(verdict) => parts.push(format!("audit verdict '{verdict}'")),
             None => parts.push("missing audit verdict".to_string()),
         }
-        if !self.security_flags.is_empty() {
-            parts.push(format!(
-                "security flags: {}",
-                self.security_flags.join(", ")
-            ));
+        let flags = self.effective_security_flags();
+        if !flags.is_empty() {
+            parts.push(format!("security flags: {}", flags.join(", ")));
         }
         if parts.is_empty() {
             "unknown risk".to_string()
@@ -385,70 +302,23 @@ pub enum SkillSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_hash: Option<String>,
     },
-    Provider {
-        provider: String,
-        locator: String,
-        content_hash: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        license: Option<String>,
-        #[serde(default)]
-        verified: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        ai_audit_verdict: Option<String>,
-        #[serde(default)]
-        security_flags: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source_repo: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        commit_sha: Option<String>,
-        #[serde(default)]
-        dependencies: Vec<String>,
-    },
+    Provider(ProviderProvenance),
 }
 
 impl SkillSource {
-    /// Build a provider source entry from its normalized provenance snapshot.
+    /// Build a provider source entry from its normalized provenance snapshot, pinned to
+    /// `content_hash`.
     pub fn from_provider_provenance(content_hash: &str, provenance: &ProviderProvenance) -> Self {
-        Self::Provider {
-            provider: provenance.provider.clone(),
-            locator: provenance.locator.clone(),
+        Self::Provider(ProviderProvenance {
             content_hash: content_hash.to_string(),
-            license: provenance.license.clone(),
-            verified: provenance.verified,
-            ai_audit_verdict: provenance.ai_audit_verdict.clone(),
-            security_flags: provenance.security_flags.clone(),
-            source_repo: provenance.source_repo.clone(),
-            commit_sha: provenance.commit_sha.clone(),
-            dependencies: provenance.dependencies.clone(),
-        }
+            ..provenance.clone()
+        })
     }
 
     /// Return the normalized provenance snapshot for a provider source.
     pub fn provider_provenance(&self) -> Option<ProviderProvenance> {
         match self {
-            Self::Provider {
-                provider,
-                locator,
-                content_hash,
-                license,
-                verified,
-                ai_audit_verdict,
-                security_flags,
-                source_repo,
-                commit_sha,
-                dependencies,
-            } => Some(ProviderProvenance {
-                provider: provider.clone(),
-                locator: locator.clone(),
-                content_hash: content_hash.clone(),
-                license: license.clone(),
-                verified: *verified,
-                ai_audit_verdict: ai_audit_verdict.clone(),
-                security_flags: security_flags.clone(),
-                source_repo: source_repo.clone(),
-                commit_sha: commit_sha.clone(),
-                dependencies: dependencies.clone(),
-            }),
+            Self::Provider(provenance) => Some(provenance.clone()),
             _ => None,
         }
     }
@@ -682,52 +552,49 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     })
 }
 
-fn is_symlink(path: &Path) -> bool {
-    path.symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
+#[cfg(test)]
+mod tests {
+    use super::ProviderProvenance;
+
+    fn provenance(flags: &[&str], verdict: Option<&str>) -> ProviderProvenance {
+        ProviderProvenance {
+            provider: "skillmd".to_string(),
+            locator: "acme/skill".to_string(),
+            content_hash: format!("sha256:{}", "0".repeat(64)),
+            license: Some("MIT".to_string()),
+            verified: true,
+            ai_audit_verdict: verdict.map(ToString::to_string),
+            security_flags: flags.iter().map(ToString::to_string).collect(),
+            source_repo: None,
+            commit_sha: None,
+            dependencies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn blank_security_flags_do_not_make_provider_provenance_risky() {
+        let safe = provenance(&["", "   "], Some("pass"));
+        assert!(!safe.is_risky());
+        assert_eq!(safe.risk_summary(), "unknown risk");
+        assert_eq!(
+            provenance(&["reads_secrets"], Some("pass")).is_risky(),
+            true
+        );
+        assert_eq!(provenance(&[], Some("caution")).is_risky(), true);
+        assert_eq!(provenance(&[], None).is_risky(), true);
+    }
 }
 
-fn copy_entry_recursive(src: &Path, dst: &Path) -> Result<()> {
-    let meta =
-        fs::symlink_metadata(src).with_context(|| format!("failed to stat {}", src.display()))?;
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+/// Length of the abbreviated hex/hash prefix used in human-readable output.
+pub const SHORT_HASH_LEN: usize = 12;
+
+/// Abbreviate a commit SHA or hash string to at most [`SHORT_HASH_LEN`] characters.
+pub fn short_hash(value: &str) -> &str {
+    if value.len() > SHORT_HASH_LEN {
+        &value[..SHORT_HASH_LEN]
+    } else {
+        value
     }
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(src)
-            .with_context(|| format!("failed to read symlink {}", src.display()))?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, dst).with_context(|| {
-            format!(
-                "failed to create symlink {} -> {}",
-                dst.display(),
-                target.display()
-            )
-        })?;
-        #[cfg(not(unix))]
-        if target.is_dir() {
-            std::os::windows::fs::symlink_dir(&target, dst)?;
-        } else {
-            std::os::windows::fs::symlink_file(&target, dst)?;
-        }
-        return Ok(());
-    }
-    if meta.is_dir() {
-        fs::create_dir_all(dst)
-            .with_context(|| format!("failed to create directory {}", dst.display()))?;
-        for entry in fs::read_dir(src)
-            .with_context(|| format!("failed to read directory {}", src.display()))?
-        {
-            let entry = entry?;
-            copy_entry_recursive(&entry.path(), &dst.join(entry.file_name()))?;
-        }
-        return Ok(());
-    }
-    fs::copy(src, dst)
-        .with_context(|| format!("failed to copy {} to {}", src.display(), dst.display()))?;
-    Ok(())
 }
 
 /// Lightweight zero-dependency UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).

@@ -405,6 +405,8 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "traversal",
         "symlink",
         "binary",
+        "ordinary binary assets",
+        "re-resolves provider sources",
         "up to date",
         "description override",
         "renaming",
@@ -436,6 +438,11 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
             MANIFEST_SHIFT_COMMAND,
             MANIFEST_REPLACE_SHIFT_COMMAND,
         ],
+    );
+    assert!(
+        !html
+            .contains("copies the local store copy and provenance without contacting the provider"),
+        "getting-started must not claim provider cloning copies the local store offline"
     );
     assert_in_order(
         "site/getting-started/index.html",

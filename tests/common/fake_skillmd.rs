@@ -1,9 +1,15 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::TestEnv;
 
 /// One HTTP request observed by the fake SkillMD server.
 #[derive(Debug, Clone)]
@@ -254,4 +260,180 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         output.push(HEX[(byte & 0x0f) as usize] as char);
     }
     output
+}
+
+/// Mutable route table shared with a [`FakeSkillmdServer`].
+pub type Routes = Arc<Mutex<HashMap<String, FakeResponse>>>;
+
+/// Start a fake SkillMD server whose routes can be registered and mutated by tests.
+pub fn dynamic_server() -> (FakeSkillmdServer, Routes) {
+    let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
+    let handler_routes = Arc::clone(&routes);
+    let server = FakeSkillmdServer::start(move |request| {
+        if request.method != "GET" {
+            return FakeResponse::status_bytes(405, "method not allowed");
+        }
+        handler_routes
+            .lock()
+            .expect("lock routes")
+            .get(&request.target)
+            .cloned()
+            .unwrap_or_else(FakeResponse::not_found)
+    });
+    (server, routes)
+}
+
+pub fn set_route(routes: &Routes, target: &str, response: FakeResponse) {
+    routes
+        .lock()
+        .expect("lock routes")
+        .insert(target.to_string(), response);
+}
+
+pub fn metadata_json(
+    slug: &str,
+    verified: bool,
+    license: Option<&str>,
+    flags: &[&str],
+    verdict: Option<&str>,
+    deps: &[&str],
+) -> Value {
+    let mut value = json!({
+        "slug": slug,
+        "verified": verified,
+        "license": license,
+        "source_repo": "https://github.com/acme/skills/tree/main/skills",
+        "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+        "security_flags": flags,
+        "deps": deps,
+    });
+    if let Some(verdict) = verdict {
+        value["ai_audit_verdict"] = json!(verdict);
+    }
+    value
+}
+
+pub fn safe_metadata(slug: &str) -> Value {
+    metadata_json(slug, true, Some("MIT"), &[], Some("pass"), &[])
+}
+
+pub fn skill_md_bytes(name: &str, description: &str, body: &str) -> Vec<u8> {
+    format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n").into_bytes()
+}
+
+pub fn inline_entry(path: &str, bytes: &[u8]) -> Value {
+    json!({
+        "path": path,
+        "content_base64": base64_encode(bytes),
+        "storage": "r2",
+    })
+}
+
+pub fn inline_entry_with_sha(path: &str, bytes: &[u8]) -> Value {
+    json!({
+        "path": path,
+        "content_base64": base64_encode(bytes),
+        "sha256": sha256_hex(bytes),
+        "size_bytes": bytes.len(),
+        "storage": "r2",
+    })
+}
+
+pub fn bundle_json(slug: &str, files: Vec<Value>) -> Value {
+    json!({"slug": slug, "files": files})
+}
+
+pub fn register_skill(routes: &Routes, locator: &str, metadata: Value, bundle: Value) {
+    let base = format!("/api/skills/{locator}");
+    set_route(routes, &base, FakeResponse::json(metadata));
+    set_route(
+        routes,
+        &format!("{base}/bundle?format=json"),
+        FakeResponse::json(bundle),
+    );
+}
+
+pub fn register_single(
+    routes: &Routes,
+    locator: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+    metadata: Value,
+) -> Vec<u8> {
+    let skill_md = skill_md_bytes(name, description, body);
+    register_skill(
+        routes,
+        locator,
+        metadata,
+        bundle_json(locator, vec![inline_entry("SKILL.md", &skill_md)]),
+    );
+    skill_md
+}
+
+pub fn assert_only_get_requests(requests: &[RecordedRequest]) {
+    assert!(
+        !requests.is_empty(),
+        "expected the fake SkillMD server to receive requests"
+    );
+    for request in requests {
+        assert_eq!(
+            request.method, "GET",
+            "provider must only issue GET requests, saw {} {}",
+            request.method, request.target
+        );
+        assert_eq!(
+            request.header("authorization"),
+            None,
+            "provider must not send authentication headers"
+        );
+    }
+}
+
+pub fn request_targets(requests: &[RecordedRequest]) -> Vec<String> {
+    requests
+        .iter()
+        .map(|request| request.target.clone())
+        .collect()
+}
+
+/// Run an `rlt` command pointed at the fake SkillMD base URL.
+pub fn provider_command(env: &TestEnv, base: &str) -> assert_cmd::Command {
+    let mut cmd = env.rlt();
+    cmd.env("RLT_SKILLMD_API_BASE", base);
+    cmd
+}
+
+/// Run an `rlt` command pointed at the fake SkillMD base URL in a specific directory.
+pub fn provider_command_in(
+    env: &TestEnv,
+    base: &str,
+    dir: &std::path::Path,
+) -> assert_cmd::Command {
+    let mut cmd = provider_command(env, base);
+    cmd.current_dir(dir);
+    cmd
+}
+
+/// Create the `work` Reality and shift a fresh Git Workspace to it, returning the Workspace.
+pub fn setup_reality(env: &TestEnv) -> PathBuf {
+    let ws = env.create_git_workspace("app");
+    env.rlt().args(["create", "work"]).assert().success();
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "work"])
+        .assert()
+        .success();
+    ws
+}
+
+/// Resolve the immutable Skill Store directory for a content hash.
+pub fn store_dir_for(env: &TestEnv, skill: &str, content_hash: &str) -> PathBuf {
+    let hex = content_hash
+        .strip_prefix("sha256:")
+        .expect("sha256 content hash");
+    env.data_home
+        .join("reality/store/skills")
+        .join(skill)
+        .join(hex)
 }

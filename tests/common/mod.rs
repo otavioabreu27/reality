@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod fake_skillmd;
+pub mod pty;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -46,7 +47,12 @@ impl TestEnv {
 
     /// Return an `rlt` command configured with hermetic HOME/XDG variables.
     pub fn rlt(&self) -> Command {
-        let mut cmd = Command::cargo_bin("rlt").expect("locate rlt binary");
+        Command::from_std(self.rlt_std())
+    }
+
+    /// Return a standard-library `rlt` command for PTY and other custom-stdio tests.
+    pub fn rlt_std(&self) -> StdCommand {
+        let mut cmd = StdCommand::new(env!("CARGO_BIN_EXE_rlt"));
         cmd.env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env("XDG_DATA_HOME", &self.data_home)
