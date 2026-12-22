@@ -967,7 +967,7 @@ fn adr_0006_records_schema_v2_portable_manifest_decisions_and_rejected_alternati
         "filesystem root",
         "single file",
         "lockfile",
-        "Bundle local content",
+        "Bundle manual content",
         "Separate lockfile",
         "separate sync/apply command",
         "Auto-shift",

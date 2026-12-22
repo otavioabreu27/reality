@@ -19,9 +19,10 @@ use crate::domain::{
 };
 use crate::rules::normalize_slug;
 use crate::source::{
+    apply_resolved_sources_to_manifest, check_plugin_collisions, entries_from_snapshot,
     latest_snapshot_plugin_metadata, load_registry, normalize_descriptor,
-    reconcile_reality_projections_txn, resolve_source_snapshot, snapshot_cache_exists,
-    ResolverContext, SourceLock, SourceSnapshot,
+    propagate_resolved_sources_txn, reconcile_reality_projections_txn, remove_owned_entries,
+    resolve_source_snapshot, snapshot_cache_exists, ResolverContext, SourceLock, SourceSnapshot,
 };
 use crate::store::{
     store_rule_bytes_txn, store_skill_dir_txn, store_subagent_bytes_txn, validate_skill_dir,
@@ -164,9 +165,11 @@ pub fn plugin_display_name(descriptor: &SourceDescriptor, snapshot_name: Option<
         return name.to_string();
     }
     let (url, path, subpath) = match descriptor {
-        SourceDescriptor::Plugin {
-            url, path, subpath, ..
-        } => (url.as_deref(), path.as_deref(), subpath.as_deref()),
+        SourceDescriptor::Plugin(fields) => (
+            fields.url.as_deref(),
+            fields.path.as_deref(),
+            fields.subpath.as_deref(),
+        ),
         _ => (None, None, None),
     };
     if let Some(subpath) = subpath {
@@ -204,14 +207,11 @@ pub(crate) fn build_plugin_snapshot(
     revision: &str,
     txn: &StoreTxn,
 ) -> Result<SourceSnapshot> {
-    let SourceDescriptor::Plugin {
-        subpath,
-        components,
-        ..
-    } = descriptor
-    else {
+    let SourceDescriptor::Plugin(fields) = descriptor else {
         bail!("internal error: expected plugin Source descriptor");
     };
+    let subpath = &fields.subpath;
+    let components = &fields.components;
     let source_label = descriptor.identity();
     let bundle_root = resolve_bundle_root(checkout_root, subpath.as_deref(), &source_label)?;
     let layout = discover_layout(&bundle_root, &source_label)?;
@@ -1175,60 +1175,6 @@ fn entry_source_is_same(
         .is_some_and(|declaration| declaration.descriptor().identity() == target_identity)
 }
 
-fn skill_entry_from_component(
-    component: &crate::source::SnapshotSkill,
-    source_id: &str,
-    revision: &str,
-) -> SkillEntry {
-    SkillEntry {
-        name: component.name.clone(),
-        description: Some(component.description.clone()),
-        source: SkillSource::Source {
-            source: source_id.to_string(),
-            subpath: component.subpath.clone(),
-            revision: revision.to_string(),
-            content_hash: component.content_hash.clone(),
-        },
-        resolved_path: Some(component.store_path.clone()),
-    }
-}
-
-fn rule_entry_from_component(
-    component: &crate::source::SnapshotRule,
-    source_id: &str,
-    revision: &str,
-) -> RuleEntry {
-    RuleEntry {
-        slug: component.slug.clone(),
-        description: component.description.clone(),
-        source: RuleSource::Source {
-            source: source_id.to_string(),
-            subpath: component.subpath.clone(),
-            revision: revision.to_string(),
-            content_hash: component.content_hash.clone(),
-        },
-        resolved_path: Some(component.store_path.clone()),
-    }
-}
-
-fn subagent_entry_from_component(
-    component: &crate::source::SnapshotSubagent,
-    source_id: &str,
-    revision: &str,
-) -> SubagentEntry {
-    SubagentEntry {
-        name: component.name.clone(),
-        description: Some(component.description.clone()),
-        source: SubagentSource::Source {
-            source: source_id.to_string(),
-            subpath: component.subpath.clone(),
-            revision: revision.to_string(),
-            content_hash: component.content_hash.clone(),
-        },
-        resolved_path: Some(component.store_path.clone()),
-    }
-}
-
 fn ensure_plugin_source(manifest: &mut RealityManifest, descriptor: &SourceDescriptor) -> String {
     let identity = descriptor.identity();
     if let Some(existing) = manifest
@@ -1276,90 +1222,38 @@ pub fn add_plugin<U: Ui>(
         .collect();
     let is_owned_source = |source: &str| owned_source_ids.contains(source);
 
-    for component in &snapshot.skills {
-        if let Some(existing) = manifest.skills.iter().find(|skill| {
-            skill.name == component.name
-                && match &skill.source {
-                    SkillSource::Source { source, .. } => !is_owned_source(source),
-                    _ => true,
-                }
-        }) {
-            bail!(
-                "plugin source '{}' component collision: skill '{}' already exists in Reality '{}' (existing source: {})",
-                identity,
-                component.name,
-                reality_name,
-                describe_skill_source_for_error(&existing.source)
-            );
-        }
-    }
-    for component in &snapshot.rules {
-        if let Some(existing) = manifest.rules.iter().find(|rule| {
-            rule.slug == component.slug
-                && match &rule.source {
-                    RuleSource::Source { source, .. } => !is_owned_source(source),
-                    _ => true,
-                }
-        }) {
-            bail!(
-                "plugin source '{}' component collision: rule '{}' already exists in Reality '{}' (existing source: {})",
-                identity,
-                component.slug,
-                reality_name,
-                describe_rule_source_for_error(&existing.source)
-            );
-        }
-    }
-    for component in &snapshot.subagents {
-        if let Some(existing) = manifest.subagents.iter().find(|subagent| {
-            subagent.name == component.name
-                && match &subagent.source {
-                    SubagentSource::Source { source, .. } => !is_owned_source(source),
-                    _ => true,
-                }
-        }) {
-            bail!(
-                "plugin source '{}' component collision: subagent '{}' already exists in Reality '{}' (existing source: {})",
-                identity,
-                component.name,
-                reality_name,
-                describe_subagent_source_for_error(&existing.source)
-            );
-        }
-    }
+    check_plugin_collisions(
+        &manifest.skills,
+        &snapshot,
+        &identity,
+        reality_name,
+        is_owned_source,
+    )?;
+    check_plugin_collisions(
+        &manifest.rules,
+        &snapshot,
+        &identity,
+        reality_name,
+        is_owned_source,
+    )?;
+    check_plugin_collisions(
+        &manifest.subagents,
+        &snapshot,
+        &identity,
+        reality_name,
+        is_owned_source,
+    )?;
 
     // Replace all components previously owned by this Source so re-adding reconciles
     // exactly the resolved snapshot set while preserving manual/editable content.
-    manifest.skills.retain(|skill| match &skill.source {
-        SkillSource::Source { source, .. } => !is_owned_source(source),
-        _ => true,
-    });
-    manifest.rules.retain(|rule| match &rule.source {
-        RuleSource::Source { source, .. } => !is_owned_source(source),
-        _ => true,
-    });
-    manifest
-        .subagents
-        .retain(|subagent| match &subagent.source {
-            SubagentSource::Source { source, .. } => !is_owned_source(source),
-            _ => true,
-        });
+    remove_owned_entries(&mut manifest.skills, &owned_source_ids);
+    remove_owned_entries(&mut manifest.rules, &owned_source_ids);
+    remove_owned_entries(&mut manifest.subagents, &owned_source_ids);
 
-    let skills: Vec<SkillEntry> = snapshot
-        .skills
-        .iter()
-        .map(|component| skill_entry_from_component(component, &source_id, &snapshot.revision))
-        .collect();
-    let rules: Vec<RuleEntry> = snapshot
-        .rules
-        .iter()
-        .map(|component| rule_entry_from_component(component, &source_id, &snapshot.revision))
-        .collect();
-    let subagents: Vec<SubagentEntry> = snapshot
-        .subagents
-        .iter()
-        .map(|component| subagent_entry_from_component(component, &source_id, &snapshot.revision))
-        .collect();
+    let skills: Vec<SkillEntry> = entries_from_snapshot(&snapshot, &source_id, &snapshot.revision);
+    let rules: Vec<RuleEntry> = entries_from_snapshot(&snapshot, &source_id, &snapshot.revision);
+    let subagents: Vec<SubagentEntry> =
+        entries_from_snapshot(&snapshot, &source_id, &snapshot.revision);
     manifest.skills.extend(skills.clone());
     manifest.rules.extend(rules.clone());
     manifest.subagents.extend(subagents.clone());
@@ -1367,13 +1261,22 @@ pub fn add_plugin<U: Ui>(
     manifest.rules.sort_by(|a, b| a.slug.cmp(&b.slug));
     manifest.subagents.sort_by(|a, b| a.name.cmp(&b.name));
 
+    let mut resolved_by_identity = BTreeMap::new();
+    resolved_by_identity.insert(identity.clone(), resolved.clone());
+    apply_resolved_sources_to_manifest(&mut manifest, &resolved_by_identity)?;
+
     let manifest_toml = manifest.to_toml_string()?;
     txn.write_atomic(
         &paths.reality_manifest_file(reality_name),
         manifest_toml.as_bytes(),
     )?;
-    let (refreshed_workspaces, refreshed_global, collisions) =
+    let (other_workspaces, other_global, mut collisions) =
+        propagate_resolved_sources_txn(paths, &resolved_by_identity, Some(reality_name), &txn, ui)?;
+    let (target_workspaces, target_global, target_collisions) =
         reconcile_reality_projections_txn(paths, reality_name, &txn, ui)?;
+    collisions.extend(target_collisions);
+    let refreshed_workspaces = target_workspaces + other_workspaces;
+    let refreshed_global = target_global || other_global;
     txn.commit();
 
     let plugin_name = plugin_display_name(&descriptor, snapshot.plugin_name.as_deref());
@@ -1395,30 +1298,6 @@ pub fn add_plugin<U: Ui>(
         refreshed_global,
         collisions,
     })
-}
-
-fn describe_skill_source_for_error(source: &SkillSource) -> &'static str {
-    match source {
-        SkillSource::Manual { .. } => "manual",
-        SkillSource::Editable { .. } => "editable",
-        SkillSource::Source { .. } => "another source",
-    }
-}
-
-fn describe_rule_source_for_error(source: &RuleSource) -> &'static str {
-    match source {
-        RuleSource::Manual { .. } => "manual",
-        RuleSource::Editable { .. } => "editable",
-        RuleSource::Source { .. } => "another source",
-    }
-}
-
-fn describe_subagent_source_for_error(source: &SubagentSource) -> &'static str {
-    match source {
-        SubagentSource::Manual { .. } => "manual",
-        SubagentSource::Editable { .. } => "editable",
-        SubagentSource::Source { .. } => "another source",
-    }
 }
 
 pub fn resolve_plugin_declaration(
@@ -1477,17 +1356,14 @@ pub fn list_plugins(paths: &XdgPaths, reality_name: &str) -> Result<Vec<PluginSt
     let registry = load_registry(paths).ok();
     let mut plugins = Vec::new();
     for declaration in &manifest.sources {
-        let SourceDeclaration::Plugin {
-            url,
-            path,
-            git_ref,
-            subpath,
-            components,
-            ..
-        } = declaration
-        else {
+        let SourceDeclaration::Plugin { fields, .. } = declaration else {
             continue;
         };
+        let url = &fields.url;
+        let path = &fields.path;
+        let git_ref = &fields.git_ref;
+        let subpath = &fields.subpath;
+        let components = &fields.components;
         let descriptor = declaration.descriptor();
         let identity = descriptor.identity();
         let snapshot_metadata = latest_snapshot_plugin_metadata(paths, &descriptor);
@@ -1625,39 +1501,9 @@ pub fn remove_plugin<U: Ui>(
         .map(|declaration| declaration.id().to_string())
         .collect();
 
-    let mut removed_skills = Vec::new();
-    manifest.skills.retain(|skill| {
-        let remove = match &skill.source {
-            SkillSource::Source { source, .. } => owned_source_ids.contains(source),
-            _ => false,
-        };
-        if remove {
-            removed_skills.push(skill.name.clone());
-        }
-        !remove
-    });
-    let mut removed_rules = Vec::new();
-    manifest.rules.retain(|rule| {
-        let remove = match &rule.source {
-            RuleSource::Source { source, .. } => owned_source_ids.contains(source),
-            _ => false,
-        };
-        if remove {
-            removed_rules.push(rule.slug.clone());
-        }
-        !remove
-    });
-    let mut removed_subagents = Vec::new();
-    manifest.subagents.retain(|subagent| {
-        let remove = match &subagent.source {
-            SubagentSource::Source { source, .. } => owned_source_ids.contains(source),
-            _ => false,
-        };
-        if remove {
-            removed_subagents.push(subagent.name.clone());
-        }
-        !remove
-    });
+    let removed_skills = remove_owned_entries(&mut manifest.skills, &owned_source_ids);
+    let removed_rules = remove_owned_entries(&mut manifest.rules, &owned_source_ids);
+    let removed_subagents = remove_owned_entries(&mut manifest.subagents, &owned_source_ids);
     manifest.sources.retain(|declaration| {
         declaration.id() != declaration_id && declaration.descriptor().identity() != identity
     });

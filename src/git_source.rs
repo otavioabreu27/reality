@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::write_atomic;
+use crate::domain::{write_atomic, ContentHash};
 use crate::provider::{parse_provider_scheme, ProviderInstallSpec};
 use crate::source::UpstreamUnavailableError;
 use crate::store::{compute_dir_hash, store_skill_dir_txn, validate_skill_dir};
@@ -51,6 +51,71 @@ pub struct CommitSnapshot {
     pub url: String,
     pub commit: String,
     pub skills: Vec<DiscoveredSkill>,
+}
+
+/// Classify a `rlt plugin add` source without accepting Git-spec suffix grammar.
+///
+/// Plugin component and ref selection is expressed only through documented flags
+/// (`--component` and `--ref`); `owner/repo@component#ref` is rejected with guidance.
+pub fn classify_plugin_source(raw: &str, base_url: &str) -> Result<InstallTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("plugin source cannot be empty");
+    }
+    if is_explicit_local_path(trimmed)
+        || is_windows_drive_path(trimmed)
+        || trimmed.contains('\\')
+        || Path::new(trimmed).exists()
+    {
+        return Ok(InstallTarget::LocalPath(PathBuf::from(trimmed)));
+    }
+    if is_full_git_url(trimmed) {
+        if plugin_source_has_suffix(trimmed) {
+            bail!(
+                "plugin source suffix syntax is not supported: use `--component <name>` for component selection and `--ref <git-ref>` for a Git ref"
+            );
+        }
+        let spec = parse_git_spec(trimmed, base_url)?;
+        return Ok(InstallTarget::Git(spec));
+    }
+    let provider_candidate = raw.trim_start();
+    if let Some(provider) = parse_provider_scheme(provider_candidate)? {
+        if raw != provider_candidate {
+            bail!(
+                "invalid Skill Provider locator '{}': leading whitespace is not allowed",
+                provider_candidate
+            );
+        }
+        return Ok(InstallTarget::Provider(provider));
+    }
+    if plugin_source_has_suffix(trimmed) {
+        bail!(
+            "plugin source suffix syntax is not supported: use `--component <name>` for component selection and `--ref <git-ref>` for a Git ref"
+        );
+    }
+    if looks_like_github_shorthand(trimmed) {
+        let spec = parse_git_spec(trimmed, base_url)?;
+        return Ok(InstallTarget::Git(spec));
+    }
+    Ok(InstallTarget::LocalPath(PathBuf::from(trimmed)))
+}
+
+fn plugin_source_has_suffix(raw: &str) -> bool {
+    if raw.contains('#') {
+        return true;
+    }
+    let after_userinfo = if let Some(scheme) = raw.find("://") {
+        let after = &raw[scheme + 3..];
+        after.find('/').map(|p| &after[p..]).unwrap_or("")
+    } else if let Some(rest) = raw.strip_prefix("git@") {
+        rest.find(':').map(|p| &rest[p + 1..]).unwrap_or("")
+    } else {
+        raw
+    };
+    after_userinfo
+        .rsplit('/')
+        .next()
+        .is_some_and(|segment| segment.contains('@'))
 }
 
 pub fn classify_install_target(raw: &str, base_url: &str) -> Result<InstallTarget> {
@@ -605,7 +670,7 @@ pub(crate) fn load_commit_snapshot(
         if !skill.store_path.is_dir() {
             return Ok(None);
         }
-        let actual = format!("sha256:{}", compute_dir_hash(&skill.store_path)?);
+        let actual = ContentHash::prefixed_hex(&compute_dir_hash(&skill.store_path)?);
         if actual != skill.content_hash {
             bail!(
                 "cached git snapshot for '{}' at {} failed integrity check for skill '{}': expected {}, got {}",

@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{write_atomic, RealityManifest, SkillEntry, SkillSource};
+use crate::domain::{write_atomic, ContentHash, RealityManifest, SkillEntry, SkillSource};
 use crate::store_txn::StoreTxn;
 
 /// Validated metadata extracted from a Skill package's `SKILL.md` frontmatter.
@@ -217,7 +217,7 @@ pub(crate) fn store_skill_dir_txn(
     txn: Option<&StoreTxn>,
 ) -> Result<StoredSkill> {
     let hex = compute_dir_hash(skill_dir)?;
-    let content_hash = format!("sha256:{hex}");
+    let content_hash = ContentHash::prefixed_hex(&hex);
     let bucket_dir = paths.store_dir().join("skills").join(skill_name);
     let dest_dir = bucket_dir.join(&hex);
 
@@ -312,7 +312,7 @@ fn store_blob_txn(
     txn: Option<&StoreTxn>,
 ) -> Result<StoredBlob> {
     let hex = crate::rules::sha256_hex(bytes);
-    let content_hash = format!("sha256:{hex}");
+    let content_hash = ContentHash::prefixed_hex(&hex);
     let bucket_dir = paths.store_dir().join(kind_dir).join(key);
     let dest_file = bucket_dir.join(format!("{hex}.{extension}"));
     if dest_file.is_file() {

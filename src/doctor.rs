@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    BindingsState, RealityManifest, RuleSource, SkillSource, SourceDeclaration, SubagentSource,
-    WorkspaceBinding,
+    BindingsState, ContentEntry, ContentSource, RealityManifest, RuleEntry, SkillEntry,
+    SourceDeclaration, SubagentEntry, WorkspaceBinding,
 };
 use crate::projection::{
     compute_desired_entries, compute_desired_rendered_files, find_git_info_exclude, is_git_tracked,
@@ -483,6 +483,252 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
     Ok(DoctorReport::from_findings(fix, findings))
 }
 
+trait DoctorContentEntry: ContentEntry {
+    const NOUN: &'static str;
+    const OK_CODE: &'static str;
+
+    fn missing_code(source: &ContentSource) -> &'static str;
+    fn missing_hint(source: &ContentSource) -> &'static str;
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf;
+    fn validate_source(&self, source_path: Option<&PathBuf>) -> Result<()>;
+}
+
+impl DoctorContentEntry for SkillEntry {
+    const NOUN: &'static str = "Skill";
+    const OK_CODE: &'static str = "skill_source_ok";
+
+    fn missing_code(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => "missing_editable_skill",
+            ContentSource::Manual { .. } => "missing_manual_skill",
+            ContentSource::Source { .. } => "missing_source_skill",
+        }
+    }
+
+    fn missing_hint(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => {
+                "Restore the editable skill directory or uninstall it from the reality."
+            }
+            ContentSource::Manual { .. } => {
+                "Reinstall the skill into the reality to restore its stored copy."
+            }
+            ContentSource::Source { .. } => {
+                "Run `rlt shift` or `rlt update` while online to restore the shared snapshot."
+            }
+        }
+    }
+
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        _reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf {
+        let fallback = match source {
+            ContentSource::Editable { path } => path.clone(),
+            ContentSource::Manual { origin, .. } => origin.clone(),
+            ContentSource::Source { .. } => paths.store_dir().join("skills").join(&self.name),
+        };
+        self.resolved_path.clone().unwrap_or(fallback)
+    }
+
+    fn validate_source(&self, _source_path: Option<&PathBuf>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl DoctorContentEntry for RuleEntry {
+    const NOUN: &'static str = "Rule";
+    const OK_CODE: &'static str = "rule_source_ok";
+
+    fn missing_code(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => "missing_editable_rule",
+            ContentSource::Manual { .. } => "missing_manual_rule",
+            ContentSource::Source { .. } => "missing_source_rule",
+        }
+    }
+
+    fn missing_hint(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => {
+                "Restore the editable rule file or remove it from the reality."
+            }
+            ContentSource::Manual { .. } => {
+                "Re-add the rule to the reality to restore its stored copy."
+            }
+            ContentSource::Source { .. } => {
+                "Run `rlt shift` or `rlt update` while online to restore the shared snapshot."
+            }
+        }
+    }
+
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        _reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf {
+        let fallback = match source {
+            ContentSource::Editable { path } => path.clone(),
+            ContentSource::Manual { origin, .. } => origin.clone(),
+            ContentSource::Source { .. } => paths.store_dir().join("rules").join(&self.slug),
+        };
+        self.resolved_path.clone().unwrap_or(fallback)
+    }
+
+    fn validate_source(&self, _source_path: Option<&PathBuf>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl DoctorContentEntry for SubagentEntry {
+    const NOUN: &'static str = "Subagent";
+    const OK_CODE: &'static str = "subagent_source_ok";
+
+    fn missing_code(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => "missing_editable_subagent",
+            ContentSource::Manual { .. } => "missing_manual_subagent",
+            ContentSource::Source { .. } => "missing_source_subagent",
+        }
+    }
+
+    fn missing_hint(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => {
+                "Restore the editable subagent file or remove it from the reality."
+            }
+            ContentSource::Manual { .. } => {
+                "Re-add the subagent to the reality to restore its stored copy."
+            }
+            ContentSource::Source { .. } => {
+                "Run `rlt shift` or `rlt update` while online to restore the shared snapshot."
+            }
+        }
+    }
+
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        _reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf {
+        if let ContentSource::Editable { path } = source {
+            return path.clone();
+        }
+        let fallback = match source {
+            ContentSource::Editable { path } => path.clone(),
+            ContentSource::Manual { origin, .. } => origin.clone(),
+            ContentSource::Source { .. } => paths.store_dir().join("subagents").join(&self.name),
+        };
+        self.resolved_path.clone().unwrap_or(fallback)
+    }
+
+    fn validate_source(&self, source_path: Option<&PathBuf>) -> Result<()> {
+        let source_path = source_path.ok_or_else(|| anyhow::anyhow!("missing source path"))?;
+        match &self.source {
+            ContentSource::Editable { .. } => {
+                crate::subagents::parse_editable_subagent(source_path, &self.name)?;
+            }
+            _ => {
+                let raw = fs::read_to_string(source_path)?;
+                let parsed = crate::subagents::parse_subagent(&raw)?;
+                if parsed.name != self.name {
+                    anyhow::bail!(
+                        "subagent '{}' does not match frontmatter name '{}'",
+                        self.name,
+                        parsed.name
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_content_entries<E: DoctorContentEntry>(
+    entries: &[E],
+    paths: &XdgPaths,
+    reality: &RealityManifest,
+    scope: &str,
+    findings: &mut Vec<DiagnosticFinding>,
+) {
+    for entry in entries {
+        let source = entry.content_source();
+        if let ContentSource::Source { source, .. } = source {
+            if !reality.sources.iter().any(|decl| decl.id() == source) {
+                findings.push(DiagnosticFinding {
+                    code: "unknown_source_reference".to_string(),
+                    status: CheckStatus::Error,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{} '{}' references unknown source '{}'",
+                        E::NOUN,
+                        entry.content_name(),
+                        source
+                    ),
+                    path: None,
+                    hint: Some(
+                        "Re-import or recreate the Reality from a valid manifest.".to_string(),
+                    ),
+                });
+            }
+        }
+        let source_path = entry.source_path(paths, reality, source);
+        if source_path.exists() {
+            match entry.validate_source(Some(&source_path)) {
+                Ok(()) => findings.push(DiagnosticFinding {
+                    code: E::OK_CODE.to_string(),
+                    status: CheckStatus::Ok,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{} '{}' source path is present",
+                        E::NOUN,
+                        entry.content_name()
+                    ),
+                    path: Some(source_path.display().to_string()),
+                    hint: None,
+                }),
+                Err(err) => findings.push(DiagnosticFinding {
+                    code: "invalid_subagent_source".to_string(),
+                    status: CheckStatus::Error,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{} '{}' definition is invalid: {err:#}",
+                        E::NOUN,
+                        entry.content_name()
+                    ),
+                    path: Some(source_path.display().to_string()),
+                    hint: Some(
+                        "Restore a valid canonical Subagent markdown definition with name, description, and body."
+                            .to_string(),
+                    ),
+                }),
+            }
+        } else {
+            findings.push(DiagnosticFinding {
+                code: E::missing_code(source).to_string(),
+                status: CheckStatus::Error,
+                scope: scope.to_string(),
+                message: format!(
+                    "{} '{}' source path does not exist",
+                    E::NOUN,
+                    entry.content_name()
+                ),
+                path: Some(source_path.display().to_string()),
+                hint: Some(E::missing_hint(source).to_string()),
+            });
+        }
+    }
+}
+
 fn check_reality_sources(
     paths: &XdgPaths,
     reality: &RealityManifest,
@@ -495,211 +741,9 @@ fn check_reality_sources(
         check_source_declaration(paths, &scope, declaration, registry.as_ref(), findings);
     }
 
-    for skill in &reality.skills {
-        let (code_missing, source_path, hint) = match &skill.source {
-            SkillSource::Editable { path } => (
-                "missing_editable_skill",
-                skill.resolved_path.clone().unwrap_or_else(|| path.clone()),
-                "Restore the editable skill directory or uninstall it from the reality.",
-            ),
-            SkillSource::Manual { origin, .. } => (
-                "missing_manual_skill",
-                skill
-                    .resolved_path
-                    .clone()
-                    .unwrap_or_else(|| origin.clone()),
-                "Reinstall the skill into the reality to restore its stored copy.",
-            ),
-            SkillSource::Source { source, .. } => {
-                if !reality.sources.iter().any(|decl| decl.id() == source) {
-                    findings.push(DiagnosticFinding {
-                        code: "unknown_source_reference".to_string(),
-                        status: CheckStatus::Error,
-                        scope: scope.clone(),
-                        message: format!(
-                            "Skill '{}' references unknown source '{}'",
-                            skill.name, source
-                        ),
-                        path: None,
-                        hint: Some(
-                            "Re-import or recreate the Reality from a valid manifest.".to_string(),
-                        ),
-                    });
-                }
-                (
-                    "missing_source_skill",
-                    skill
-                        .resolved_path
-                        .clone()
-                        .unwrap_or_else(|| paths.store_dir().join("skills").join(&skill.name)),
-                    "Run `rlt shift` or `rlt update` while online to restore the shared snapshot.",
-                )
-            }
-        };
-
-        if source_path.exists() {
-            findings.push(DiagnosticFinding {
-                code: "skill_source_ok".to_string(),
-                status: CheckStatus::Ok,
-                scope: scope.clone(),
-                message: format!("Skill '{}' source path is present", skill.name),
-                path: Some(source_path.display().to_string()),
-                hint: None,
-            });
-        } else {
-            findings.push(DiagnosticFinding {
-                code: code_missing.to_string(),
-                status: CheckStatus::Error,
-                scope: scope.clone(),
-                message: format!("Skill '{}' source path does not exist", skill.name),
-                path: Some(source_path.display().to_string()),
-                hint: Some(hint.to_string()),
-            });
-        }
-    }
-
-    for rule in &reality.rules {
-        let (code_missing, source_path, hint) = match &rule.source {
-            RuleSource::Editable { path } => (
-                "missing_editable_rule",
-                rule.resolved_path.clone().unwrap_or_else(|| path.clone()),
-                "Restore the editable rule file or remove it from the reality.",
-            ),
-            RuleSource::Manual { origin, .. } => (
-                "missing_manual_rule",
-                rule.resolved_path.clone().unwrap_or_else(|| origin.clone()),
-                "Re-add the rule to the reality to restore its stored copy.",
-            ),
-            RuleSource::Source { source, .. } => {
-                if !reality.sources.iter().any(|decl| decl.id() == source) {
-                    findings.push(DiagnosticFinding {
-                        code: "unknown_source_reference".to_string(),
-                        status: CheckStatus::Error,
-                        scope: scope.clone(),
-                        message: format!(
-                            "Rule '{}' references unknown source '{}'",
-                            rule.slug, source
-                        ),
-                        path: None,
-                        hint: Some(
-                            "Re-import or recreate the Reality from a valid manifest.".to_string(),
-                        ),
-                    });
-                }
-                (
-                    "missing_source_rule",
-                    rule.resolved_path
-                        .clone()
-                        .unwrap_or_else(|| paths.store_dir().join("rules").join(&rule.slug)),
-                    "Run `rlt shift` or `rlt update` while online to restore the shared snapshot.",
-                )
-            }
-        };
-
-        if source_path.exists() {
-            findings.push(DiagnosticFinding {
-                code: "rule_source_ok".to_string(),
-                status: CheckStatus::Ok,
-                scope: scope.clone(),
-                message: format!("Rule '{}' source path is present", rule.slug),
-                path: Some(source_path.display().to_string()),
-                hint: None,
-            });
-        } else {
-            findings.push(DiagnosticFinding {
-                code: code_missing.to_string(),
-                status: CheckStatus::Error,
-                scope: scope.clone(),
-                message: format!("Rule '{}' source path does not exist", rule.slug),
-                path: Some(source_path.display().to_string()),
-                hint: Some(hint.to_string()),
-            });
-        }
-    }
-
-    for subagent in &reality.subagents {
-        let (code_missing, source_path, hint) = match &subagent.source {
-            SubagentSource::Editable { path } => (
-                "missing_editable_subagent",
-                subagent
-                    .resolved_path
-                    .clone()
-                    .unwrap_or_else(|| path.clone()),
-                "Restore the editable subagent file or remove it from the reality.",
-            ),
-            SubagentSource::Manual { origin, .. } => (
-                "missing_manual_subagent",
-                subagent
-                    .resolved_path
-                    .clone()
-                    .unwrap_or_else(|| origin.clone()),
-                "Re-add the subagent to the reality to restore its stored copy.",
-            ),
-            SubagentSource::Source { source, .. } => {
-                if !reality.sources.iter().any(|decl| decl.id() == source) {
-                    findings.push(DiagnosticFinding {
-                        code: "unknown_source_reference".to_string(),
-                        status: CheckStatus::Error,
-                        scope: scope.clone(),
-                        message: format!(
-                            "Subagent '{}' references unknown source '{}'",
-                            subagent.name, source
-                        ),
-                        path: None,
-                        hint: Some(
-                            "Re-import or recreate the Reality from a valid manifest.".to_string(),
-                        ),
-                    });
-                }
-                (
-                    "missing_source_subagent",
-                    subagent.resolved_path.clone().unwrap_or_else(|| {
-                        paths.store_dir().join("subagents").join(&subagent.name)
-                    }),
-                    "Run `rlt shift` or `rlt update` while online to restore the shared snapshot.",
-                )
-            }
-        };
-
-        if source_path.exists() {
-            let parsed = fs::read_to_string(&source_path)
-                .map_err(anyhow::Error::from)
-                .and_then(|raw| crate::subagents::parse_subagent(&raw));
-            match parsed {
-                Ok(_) => findings.push(DiagnosticFinding {
-                    code: "subagent_source_ok".to_string(),
-                    status: CheckStatus::Ok,
-                    scope: scope.clone(),
-                    message: format!("Subagent '{}' source path is present", subagent.name),
-                    path: Some(source_path.display().to_string()),
-                    hint: None,
-                }),
-                Err(err) => findings.push(DiagnosticFinding {
-                    code: "invalid_subagent_source".to_string(),
-                    status: CheckStatus::Error,
-                    scope: scope.clone(),
-                    message: format!(
-                        "Subagent '{}' definition is invalid: {err:#}",
-                        subagent.name
-                    ),
-                    path: Some(source_path.display().to_string()),
-                    hint: Some(
-                        "Restore a valid canonical Subagent markdown definition with name, description, and body."
-                            .to_string(),
-                    ),
-                }),
-            }
-        } else {
-            findings.push(DiagnosticFinding {
-                code: code_missing.to_string(),
-                status: CheckStatus::Error,
-                scope: scope.clone(),
-                message: format!("Subagent '{}' source path does not exist", subagent.name),
-                path: Some(source_path.display().to_string()),
-                hint: Some(hint.to_string()),
-            });
-        }
-    }
+    check_content_entries(&reality.skills, paths, reality, &scope, findings);
+    check_content_entries(&reality.rules, paths, reality, &scope, findings);
+    check_content_entries(&reality.subagents, paths, reality, &scope, findings);
 }
 
 fn check_source_declaration(

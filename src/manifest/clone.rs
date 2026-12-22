@@ -1,15 +1,74 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    utc_now_rfc3339, validate_reality_name, DomainError, RealityManifest, RuleSource, SkillSource,
-    SubagentSource,
+    utc_now_rfc3339, validate_reality_name, ContentEntry, ContentSource, DomainError,
+    RealityManifest, SubagentSource,
 };
 use crate::store_txn::StoreTxn;
 use crate::ui::Ui;
+
+fn copy_resolved_entry<E: ContentEntry>(
+    entry: &mut E,
+    source_reality_dir: &Path,
+    new_reality_dir: &Path,
+    txn: &StoreTxn,
+) -> Result<()> {
+    let Some(resolved) = entry.content_resolved_path().cloned() else {
+        return Ok(());
+    };
+    if let Ok(rel) = resolved.strip_prefix(source_reality_dir) {
+        let dst = new_reality_dir.join(rel);
+        if resolved.exists() || is_symlink(&resolved) {
+            txn.guard_path(&dst)?;
+            copy_entry_recursive(&resolved, &dst)?;
+        }
+        entry.set_content_resolved_path(Some(dst));
+    }
+    Ok(())
+}
+
+fn copy_manual_entry_fallback<E: ContentEntry>(
+    entry: &mut E,
+    source_path: PathBuf,
+    dest_path: PathBuf,
+    txn: &StoreTxn,
+) -> Result<()> {
+    if !matches!(entry.content_source(), ContentSource::Manual { .. }) {
+        return Ok(());
+    }
+    if source_path.exists() || is_symlink(&source_path) {
+        txn.guard_path(&dest_path)?;
+        copy_entry_recursive(&source_path, &dest_path)?;
+        entry.set_content_resolved_path(Some(dest_path));
+    }
+    Ok(())
+}
+
+fn ensure_external_entry_resolved<E: ContentEntry>(entry: &E, source_name: &str) -> Result<()> {
+    if !matches!(entry.content_source(), ContentSource::Source { .. }) {
+        return Ok(());
+    }
+    let Some(path) = entry.content_resolved_path() else {
+        bail!(
+            "cannot clone Reality '{source_name}': external {} '{}' has no resolved store path",
+            entry.content_kind().noun(),
+            entry.content_name()
+        );
+    };
+    if !path.is_file() && !path.is_dir() {
+        bail!(
+            "cannot clone Reality '{source_name}': shared snapshot content for {} '{}' is missing at {}",
+            entry.content_kind().noun(),
+            entry.content_name(),
+            path.display()
+        );
+    }
+    Ok(())
+}
 
 /// Clone `source_name` into an independent Reality `new_name`.
 ///
@@ -36,141 +95,57 @@ pub fn clone_reality<U: Ui>(
     let mut skills = Vec::with_capacity(source.skills.len());
     for skill in &source.skills {
         let mut cloned = skill.clone();
-        if let Some(resolved) = &skill.resolved_path {
-            if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
-                let dst = new_reality_dir.join(rel);
-                if resolved.exists() || is_symlink(resolved) {
-                    txn.guard_path(&dst)?;
-                    copy_entry_recursive(resolved, &dst)?;
-                }
-                cloned.resolved_path = Some(dst);
-            }
-        }
-        if let SkillSource::Source { .. } = &skill.source {
-            let Some(path) = &cloned.resolved_path else {
-                bail!(
-                    "cannot clone Reality '{source_name}': external skill '{}' has no resolved store path",
-                    skill.name
-                );
-            };
-            if !path.is_dir() {
-                bail!(
-                    "cannot clone Reality '{source_name}': shared snapshot content for skill '{}' is missing at {}",
-                    skill.name,
-                    path.display()
-                );
-            }
-        }
+        copy_resolved_entry(&mut cloned, &source_reality_dir, &new_reality_dir, &txn)?;
+        ensure_external_entry_resolved(&cloned, source_name)?;
         skills.push(cloned);
     }
 
     let mut rules = Vec::with_capacity(source.rules.len());
     for rule in &source.rules {
         let mut cloned = rule.clone();
-        if let Some(resolved) = &rule.resolved_path {
-            if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
-                let dst = new_reality_dir.join(rel);
-                if resolved.exists() || is_symlink(resolved) {
-                    txn.guard_path(&dst)?;
-                    copy_entry_recursive(resolved, &dst)?;
-                }
-                cloned.resolved_path = Some(dst);
-            } else if matches!(rule.source, RuleSource::Manual { .. }) {
-                let src = paths
-                    .reality_rules_dir(source_name)
-                    .join(format!("{}.md", rule.slug));
-                if src.exists() || is_symlink(&src) {
-                    let dst = paths
-                        .reality_rules_dir(new_name)
-                        .join(format!("{}.md", rule.slug));
-                    txn.guard_path(&dst)?;
-                    copy_entry_recursive(&src, &dst)?;
-                    cloned.resolved_path = Some(dst);
-                }
-            }
-        } else if matches!(rule.source, RuleSource::Manual { .. }) {
-            let src = paths
+        copy_resolved_entry(&mut cloned, &source_reality_dir, &new_reality_dir, &txn)?;
+        copy_manual_entry_fallback(
+            &mut cloned,
+            paths
                 .reality_rules_dir(source_name)
-                .join(format!("{}.md", rule.slug));
-            if src.exists() || is_symlink(&src) {
-                let dst = paths
-                    .reality_rules_dir(new_name)
-                    .join(format!("{}.md", rule.slug));
-                txn.guard_path(&dst)?;
-                copy_entry_recursive(&src, &dst)?;
-                cloned.resolved_path = Some(dst);
-            }
-        }
-        if let RuleSource::Source { .. } = &rule.source {
-            let Some(path) = &cloned.resolved_path else {
-                bail!(
-                    "cannot clone Reality '{source_name}': external rule '{}' has no resolved store path",
-                    rule.slug
-                );
-            };
-            if !path.is_file() {
-                bail!(
-                    "cannot clone Reality '{source_name}': shared snapshot content for rule '{}' is missing at {}",
-                    rule.slug,
-                    path.display()
-                );
-            }
-        }
+                .join(format!("{}.md", rule.slug)),
+            paths
+                .reality_rules_dir(new_name)
+                .join(format!("{}.md", rule.slug)),
+            &txn,
+        )?;
+        ensure_external_entry_resolved(&cloned, source_name)?;
         rules.push(cloned);
     }
 
     let mut subagents = Vec::with_capacity(source.subagents.len());
     for subagent in &source.subagents {
         let mut cloned = subagent.clone();
-        if let Some(resolved) = &subagent.resolved_path {
-            if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
-                let dst = new_reality_dir.join(rel);
-                if resolved.exists() || is_symlink(resolved) {
-                    txn.guard_path(&dst)?;
-                    copy_entry_recursive(resolved, &dst)?;
-                }
-                cloned.resolved_path = Some(dst);
-            } else if matches!(subagent.source, SubagentSource::Manual { .. }) {
-                let src = paths
+        if let SubagentSource::Editable { path } = &subagent.source {
+            let parsed = crate::subagents::parse_editable_subagent(path, &subagent.name)?;
+            let content = crate::subagents::render_canonical_subagent(
+                &subagent.name,
+                &parsed.description,
+                &parsed.instructions,
+            );
+            let dst = crate::subagents::rendered_subagent_path(paths, new_name, &subagent.name);
+            txn.guard_path(&dst)?;
+            txn.write_atomic(&dst, content.as_bytes())?;
+            cloned.resolved_path = Some(dst);
+        } else {
+            copy_resolved_entry(&mut cloned, &source_reality_dir, &new_reality_dir, &txn)?;
+            copy_manual_entry_fallback(
+                &mut cloned,
+                paths
                     .reality_subagents_dir(source_name)
-                    .join(format!("{}.md", subagent.name));
-                if src.exists() || is_symlink(&src) {
-                    let dst = paths
-                        .reality_subagents_dir(new_name)
-                        .join(format!("{}.md", subagent.name));
-                    txn.guard_path(&dst)?;
-                    copy_entry_recursive(&src, &dst)?;
-                    cloned.resolved_path = Some(dst);
-                }
-            }
-        } else if matches!(subagent.source, SubagentSource::Manual { .. }) {
-            let src = paths
-                .reality_subagents_dir(source_name)
-                .join(format!("{}.md", subagent.name));
-            if src.exists() || is_symlink(&src) {
-                let dst = paths
+                    .join(format!("{}.md", subagent.name)),
+                paths
                     .reality_subagents_dir(new_name)
-                    .join(format!("{}.md", subagent.name));
-                txn.guard_path(&dst)?;
-                copy_entry_recursive(&src, &dst)?;
-                cloned.resolved_path = Some(dst);
-            }
+                    .join(format!("{}.md", subagent.name)),
+                &txn,
+            )?;
         }
-        if let SubagentSource::Source { .. } = &subagent.source {
-            let Some(path) = &cloned.resolved_path else {
-                bail!(
-                    "cannot clone Reality '{source_name}': external subagent '{}' has no resolved store path",
-                    subagent.name
-                );
-            };
-            if !path.is_file() {
-                bail!(
-                    "cannot clone Reality '{source_name}': shared snapshot content for subagent '{}' is missing at {}",
-                    subagent.name,
-                    path.display()
-                );
-            }
-        }
+        ensure_external_entry_resolved(&cloned, source_name)?;
         subagents.push(cloned);
     }
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,10 +9,12 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    write_atomic, AgentTarget, BindingsState, RealityManifest, SkillEntry, WorkspaceBinding,
+    write_atomic, AgentTarget, BindingsState, ContentHash, RealityManifest, SkillEntry,
+    WorkspaceBinding,
 };
 use crate::targets::{
-    ProjectionScope, RenderContext, RenderedFile, SubagentFormat, RENDERED_FILE_MARKER,
+    CanonicalSubagent, ProjectionScope, RenderContext, RenderedFile, RuleLayout, SubagentFormat,
+    RENDERED_FILE_MARKER,
 };
 
 pub const GIT_EXCLUDE_START: &str = "# >>> rlt managed projection";
@@ -117,11 +119,50 @@ pub fn compute_desired_rendered_files(
 ) -> Result<Vec<RenderedFile>> {
     let mut files = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    let needs_rule_bodies = scope == ProjectionScope::Workspace
+        && targets
+            .iter()
+            .any(|target| matches!(target.adapter().rule_layout(), RuleLayout::Rendered));
+    let mut rule_bodies = BTreeMap::new();
+    if needs_rule_bodies {
+        for rule in &reality.rules {
+            rule_bodies.insert(
+                rule.slug.clone(),
+                crate::rules::load_rule_body(paths, &reality.name, rule)?,
+            );
+        }
+    }
+
+    let needs_subagent_documents = targets
+        .iter()
+        .any(|target| target.adapter().subagent_layout().format == SubagentFormat::CodexToml);
+    let mut subagent_documents = BTreeMap::new();
+    if needs_subagent_documents {
+        for subagent in &reality.subagents {
+            let parsed = crate::subagents::canonical_subagent_for_projection(
+                paths,
+                &reality.name,
+                subagent,
+            )?;
+            subagent_documents.insert(
+                subagent.name.clone(),
+                CanonicalSubagent {
+                    name: subagent.name.clone(),
+                    description: parsed.description,
+                    instructions: parsed.instructions,
+                },
+            );
+        }
+    }
+
     let ctx = RenderContext {
         paths,
         reality,
         scope,
         scope_root,
+        rule_bodies: &rule_bodies,
+        subagent_documents: &subagent_documents,
     };
 
     for target in targets {
@@ -158,7 +199,7 @@ pub(crate) fn provider_store_path(
     skill_name: &str,
     content_hash: &str,
 ) -> PathBuf {
-    let hex = content_hash.strip_prefix("sha256:").unwrap_or(content_hash);
+    let hex = ContentHash::new(content_hash).path_component();
     paths.store_dir().join("skills").join(skill_name).join(hex)
 }
 
@@ -176,6 +217,7 @@ pub fn reconcile_workspace(
     targets: &[AgentTarget],
     previous_binding: Option<&WorkspaceBinding>,
 ) -> Result<ReconcileReport> {
+    crate::subagents::sync_editable_subagent_renders(paths, reality)?;
     let desired = compute_desired_entries(paths, reality, targets);
     let rendered = compute_desired_rendered_files(
         paths,

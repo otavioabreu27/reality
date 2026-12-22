@@ -12,9 +12,9 @@ use crate::config::XdgPaths;
 use crate::doctor::{run_doctor, CheckStatus};
 use crate::domain::{
     canonicalize_workspace, resolve_target_reality, short_hash, write_atomic, AgentTarget,
-    BindingsState, DomainError, ProviderProvenance, RealityManifest, RealityTarget, RuleSource,
-    SkillEntry, SkillSource, SourceDeclaration, SourceDescriptor, SubagentSource, WorkspaceBinding,
-    GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
+    BindingsState, ContentEntry, ContentHash, DomainError, ProviderProvenance, RealityManifest,
+    RealityTarget, RuleSource, SkillEntry, SkillSource, SourceDeclaration, SourceDescriptor,
+    SubagentSource, WorkspaceBinding, GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
 };
 use crate::git_source::{
     classify_install_target, select_skills, short_sha, CommitSnapshot, DiscoveredSkill,
@@ -35,9 +35,10 @@ use crate::provider::{print_provider_provenance, provider_provenance_json, Provi
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
 use crate::source::{
-    guard_shift_workspace, manifest_source_statuses, normalize_descriptor,
-    reconcile_reality_projections_txn, refresh_referenced_sources, resolve_source_snapshot,
-    source_descriptor_for_id, ResolverContext, SourceLock, SourceStatusJson, UpdateStatus,
+    apply_resolved_sources_to_manifest, guard_shift_workspace, manifest_source_statuses,
+    normalize_descriptor, propagate_resolved_sources_txn, reconcile_reality_projections_txn,
+    refresh_referenced_sources, resolve_source_snapshot, source_descriptor_for_id, RefreshTarget,
+    ResolverContext, SourceLock, SourceStatusJson, UpdateStatus,
 };
 use crate::store::{install_local_skill, uninstall_skill};
 use crate::store_txn::StoreTxn;
@@ -45,6 +46,7 @@ use crate::subagents::{
     add_subagent, list_subagents, remove_subagent, subagent_status_list, subagent_target_paths,
     SubagentStatus,
 };
+use crate::targets::{ProjectionScope, CODEX_OVERRIDE_FILE};
 use crate::ui::{TerminalPrompter, Ui};
 
 #[derive(Debug, Parser)]
@@ -278,10 +280,12 @@ pub enum SubagentCommands {
     Add {
         /// Path to the Subagent markdown file with `name` and `description` frontmatter.
         path: PathBuf,
-        /// Override the canonical Subagent name (safe slug: letters, digits, '-', '_').
+        /// Override the canonical Subagent name for stored manual entries (safe slug:
+        /// letters, digits, '-', '_'). Editable Subagents must match frontmatter `name`.
         #[arg(long)]
         name: Option<String>,
-        /// Link the source file directly so edits take effect immediately.
+        /// Link the local authoring source and regenerate canonical target content on
+        /// projection refresh instead of copying it once.
         #[arg(short, long)]
         editable: bool,
         /// Target Reality (defaults to the Current Reality of the current Workspace).
@@ -321,8 +325,7 @@ pub enum PluginCommands {
     /// standard skills/, agents/, and rules/ directories) into a Reality.
     #[command(visible_alias = "install")]
     Add {
-        /// Local plugin bundle path, Git URL, or `owner/repo` shorthand
-        /// (supports `@component1,component2` and `#ref` suffixes for Git sources).
+        /// Local plugin bundle path, Git URL, or `owner/repo` shorthand.
         source: String,
         /// Optional subpath inside the repository/bundle that contains the plugin root
         /// (for example `pstack` in a multi-plugin repository).
@@ -333,7 +336,7 @@ pub enum PluginCommands {
         git_ref: Option<String>,
         /// Restrict installation to specific component names (repeatable or comma-separated;
         /// Skills/Subagents by name, Rules by slug). Defaults to all components in the bundle.
-        #[arg(long = "component", alias = "components", value_name = "NAME")]
+        #[arg(long = "component", value_name = "NAME")]
         components: Vec<String>,
         /// Target Reality (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
@@ -370,8 +373,7 @@ pub enum PluginCommands {
     /// Refresh the Plugin Sources referenced by a Reality to their shared latest revision.
     #[command(visible_alias = "refresh")]
     Update {
-        /// Optional plugin name/source id to validate before refreshing (defaults to all
-        /// external Sources referenced by the Reality).
+        /// Optional plugin name/source id to refresh (defaults to all Plugin Sources in the Reality).
         name: Option<String>,
         /// Target Reality (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
@@ -1177,7 +1179,7 @@ fn perform_workspace_shift<U: Ui>(
     let txn = StoreTxn::new();
     // Refresh external Sources and reconcile all referencing Realities inside the same
     // transaction as this shift projection so any error rolls everything back.
-    let refresh = refresh_referenced_sources(paths, name, None, &txn, ui)?;
+    let refresh = refresh_referenced_sources(paths, name, RefreshTarget::All, &txn, ui)?;
 
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
@@ -1290,7 +1292,7 @@ fn cmd_shift_global<U: Ui>(
 ) -> Result<()> {
     let started = Instant::now();
     let txn = StoreTxn::new();
-    let refresh = refresh_referenced_sources(paths, name, None, &txn, ui)?;
+    let refresh = refresh_referenced_sources(paths, name, RefreshTarget::All, &txn, ui)?;
     let mut report = ui.with_spinner(
         &format!("Projecting '{name}' into the Global Scope"),
         || global_shift(paths, name, &target_overrides, &txn),
@@ -1951,40 +1953,25 @@ fn parse_plugin_add_descriptor(
     raw: &str,
     subpath: Option<String>,
     git_ref: Option<String>,
-    mut components: Vec<String>,
+    components: Vec<String>,
     base_url: &str,
 ) -> Result<SourceDescriptor> {
-    let install_target = classify_install_target(raw, base_url)?;
+    let install_target = crate::git_source::classify_plugin_source(raw, base_url)?;
     match install_target {
-        InstallTarget::LocalPath(path) => Ok(SourceDescriptor::Plugin {
-            url: None,
-            path: Some(path.to_string_lossy().into_owned()),
+        InstallTarget::LocalPath(path) => Ok(SourceDescriptor::plugin(
+            None,
+            Some(path.to_string_lossy().into_owned()),
             git_ref,
             subpath,
-            components: expand_plugin_components(components)?,
-        }),
-        InstallTarget::Git(spec) => {
-            let resolved_ref = match (git_ref, spec.git_ref) {
-                (Some(flag), Some(spec)) if flag.trim() != spec.trim() => {
-                    anyhow::bail!(
-                        "conflicting Git refs for plugin source: --ref '{}' vs '{}'",
-                        flag,
-                        spec
-                    );
-                }
-                (Some(flag), _) => Some(flag),
-                (None, Some(spec)) => Some(spec),
-                (None, None) => None,
-            };
-            components.extend(spec.skills);
-            Ok(SourceDescriptor::Plugin {
-                url: Some(spec.url),
-                path: None,
-                git_ref: resolved_ref,
-                subpath,
-                components: expand_plugin_components(components)?,
-            })
-        }
+            expand_plugin_components(components)?,
+        )),
+        InstallTarget::Git(spec) => Ok(SourceDescriptor::plugin(
+            Some(spec.url),
+            None,
+            git_ref,
+            subpath,
+            expand_plugin_components(components)?,
+        )),
         InstallTarget::Provider(_) => {
             anyhow::bail!(
                 "Skill Provider locators are not supported by `rlt plugin add`; use `rlt install` for Skill Provider packages"
@@ -2003,18 +1990,12 @@ struct DescriptorPluginFields {
 
 fn descriptor_plugin_fields(descriptor: &SourceDescriptor) -> DescriptorPluginFields {
     match descriptor {
-        SourceDescriptor::Plugin {
-            url,
-            path,
-            git_ref,
-            subpath,
-            components,
-        } => DescriptorPluginFields {
-            url: url.clone(),
-            path: path.clone(),
-            git_ref: git_ref.clone(),
-            subpath: subpath.clone(),
-            components: components.clone(),
+        SourceDescriptor::Plugin(fields) => DescriptorPluginFields {
+            url: fields.url.clone(),
+            path: fields.path.clone(),
+            git_ref: fields.git_ref.clone(),
+            subpath: fields.subpath.clone(),
+            components: fields.components.clone(),
         },
         _ => DescriptorPluginFields {
             url: None,
@@ -2267,14 +2248,29 @@ fn cmd_plugin_update<U: Ui>(
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
-    if let Some(name) = name {
-        let manifest = RealityManifest::load(paths, &reality_name)?;
-        if resolve_plugin_declaration(paths, &manifest, name)?.is_none() {
-            anyhow::bail!("plugin source '{name}' not found in Reality '{reality_name}'");
-        }
-    }
+    let manifest = RealityManifest::load(paths, &reality_name)?;
+    let selected_identities: std::collections::BTreeSet<String> = match name {
+        Some(name) => match resolve_plugin_declaration(paths, &manifest, name)? {
+            Some((declaration, _)) => {
+                std::iter::once(declaration.descriptor().identity()).collect()
+            }
+            None => anyhow::bail!("plugin source '{name}' not found in Reality '{reality_name}'"),
+        },
+        None => manifest
+            .sources
+            .iter()
+            .filter(|declaration| matches!(declaration, SourceDeclaration::Plugin { .. }))
+            .map(|declaration| declaration.descriptor().identity())
+            .collect(),
+    };
     let txn = StoreTxn::new();
-    let report = refresh_referenced_sources(paths, &reality_name, None, &txn, ui)?;
+    let report = refresh_referenced_sources(
+        paths,
+        &reality_name,
+        RefreshTarget::Sources(&selected_identities),
+        &txn,
+        ui,
+    )?;
     txn.commit();
     if ui.is_json() {
         ui.emit_json(&serde_json::to_string_pretty(&report)?);
@@ -2373,7 +2369,7 @@ fn cmd_install_local<U: Ui>(
     let refreshed_global = refresh.global.refreshed;
 
     if ui.is_json() {
-        let (source_kind, source_path, content_hash) = describe_skill_source(&entry.source);
+        let (source_kind, source_path, content_hash) = entry.source.describe();
         let payload = serde_json::json!({
             "reality": reality_name,
             "name": entry.name,
@@ -2452,12 +2448,7 @@ fn cmd_install_git<U: Ui>(
 
     ui.step(&format!("Resolving Git source {}", spec.url));
     let discovery_descriptor = normalize_descriptor(
-        &SourceDescriptor::Git {
-            url: spec.url.clone(),
-            git_ref: spec.git_ref.clone(),
-            subpath: None,
-            components: Vec::new(),
-        },
+        &SourceDescriptor::git(spec.url.clone(), spec.git_ref.clone(), None, Vec::new()),
         &base_url,
     )?;
     let discovery = resolve_source_snapshot(paths, &discovery_descriptor, &mut ctx, &txn, ui)?;
@@ -2501,23 +2492,22 @@ fn cmd_install_git<U: Ui>(
         names
     };
     let final_descriptor = normalize_descriptor(
-        &SourceDescriptor::Git {
-            url: spec.url.clone(),
-            git_ref: spec.git_ref.clone(),
-            subpath: None,
-            components,
-        },
+        &SourceDescriptor::git(spec.url.clone(), spec.git_ref.clone(), None, components),
         &base_url,
     )?;
-    let snapshot = if final_descriptor.identity() == discovery.descriptor.identity() {
-        discovery.snapshot.clone()
+    let final_resolved = if final_descriptor.identity() == discovery.descriptor.identity() {
+        discovery.clone()
     } else {
         let resolved = resolve_source_snapshot(paths, &final_descriptor, &mut ctx, &txn, ui)?;
         if let Some(warning) = &resolved.warning {
             ui.warn(warning);
         }
-        resolved.snapshot
+        resolved
     };
+    let snapshot = final_resolved.snapshot.clone();
+    let mut resolved_by_identity = std::collections::BTreeMap::new();
+    resolved_by_identity.insert(discovery.descriptor.identity(), discovery.clone());
+    resolved_by_identity.insert(final_descriptor.identity(), final_resolved);
     let reused_cache = discovery.reused_snapshot;
 
     let mut manifest = RealityManifest::load(paths, &reality_name)?;
@@ -2563,20 +2553,31 @@ fn cmd_install_git<U: Ui>(
         entries.push(entry);
     }
     manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
+    apply_resolved_sources_to_manifest(&mut manifest, &resolved_by_identity)?;
     let manifest_toml = manifest.to_toml_string()?;
     txn.write_atomic(
         &paths.reality_manifest_file(&reality_name),
         manifest_toml.as_bytes(),
     )?;
-    let (refreshed_workspaces, refreshed_global, collisions_out) =
+    let (other_workspaces, other_global, mut collisions_out) = propagate_resolved_sources_txn(
+        paths,
+        &resolved_by_identity,
+        Some(&reality_name),
+        &txn,
+        ui,
+    )?;
+    let (target_workspaces, target_global, target_collisions) =
         reconcile_reality_projections_txn(paths, &reality_name, &txn, ui)?;
+    collisions_out.extend(target_collisions);
+    let refreshed_workspaces = target_workspaces + other_workspaces;
+    let refreshed_global = target_global || other_global;
     txn.commit();
 
     if ui.is_json() {
         let descriptor_url = final_descriptor_url(&final_descriptor);
         if entries.len() == 1 {
             let entry = &entries[0];
-            let (_, _, content_hash) = describe_skill_source(&entry.source);
+            let (_, _, content_hash) = entry.source.describe();
             let payload = serde_json::json!({
                 "reality": reality_name,
                 "name": entry.name,
@@ -2600,7 +2601,7 @@ fn cmd_install_git<U: Ui>(
             let items: Vec<_> = entries
                 .iter()
                 .map(|entry| {
-                    let (_, _, content_hash) = describe_skill_source(&entry.source);
+                    let (_, _, content_hash) = entry.source.describe();
                     serde_json::json!({
                         "name": entry.name,
                         "description": entry.description,
@@ -2659,9 +2660,9 @@ fn cmd_install_git<U: Ui>(
 
 fn final_descriptor_url(descriptor: &SourceDescriptor) -> Option<String> {
     match descriptor {
-        SourceDescriptor::Git { url, .. } => Some(url.clone()),
-        SourceDescriptor::Provider { .. } => None,
-        SourceDescriptor::Plugin { url, path, .. } => url.clone().or_else(|| path.clone()),
+        SourceDescriptor::Git(fields) => Some(fields.url.clone()),
+        SourceDescriptor::Provider(_) => None,
+        SourceDescriptor::Plugin(fields) => fields.url.clone().or_else(|| fields.path.clone()),
     }
 }
 
@@ -2693,10 +2694,7 @@ fn cmd_install_provider<U: Ui>(
     let base_url = config.effective_git_base_url();
     let mut ctx = ResolverContext::new();
     let descriptor = normalize_descriptor(
-        &SourceDescriptor::Provider {
-            provider: spec.provider.clone(),
-            locator: spec.locator.to_string(),
-        },
+        &SourceDescriptor::provider(spec.provider.clone(), spec.locator.to_string()),
         &base_url,
     )?;
     let resolved = resolve_source_snapshot(paths, &descriptor, &mut ctx, &txn, ui)?;
@@ -2735,13 +2733,26 @@ fn cmd_install_provider<U: Ui>(
     };
     manifest.skills.push(entry.clone());
     manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut resolved_by_identity = std::collections::BTreeMap::new();
+    resolved_by_identity.insert(descriptor.identity(), resolved.clone());
+    apply_resolved_sources_to_manifest(&mut manifest, &resolved_by_identity)?;
     let manifest_toml = manifest.to_toml_string()?;
     txn.write_atomic(
         &paths.reality_manifest_file(&reality_name),
         manifest_toml.as_bytes(),
     )?;
-    let (refreshed_workspaces, refreshed_global, collisions_out) =
+    let (other_workspaces, other_global, mut collisions_out) = propagate_resolved_sources_txn(
+        paths,
+        &resolved_by_identity,
+        Some(&reality_name),
+        &txn,
+        ui,
+    )?;
+    let (target_workspaces, target_global, target_collisions) =
         reconcile_reality_projections_txn(paths, &reality_name, &txn, ui)?;
+    collisions_out.extend(target_collisions);
+    let refreshed_workspaces = target_workspaces + other_workspaces;
+    let refreshed_global = target_global || other_global;
     txn.commit();
 
     let provenance = component
@@ -2814,7 +2825,15 @@ fn cmd_update<U: Ui>(
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
     let txn = StoreTxn::new();
-    let report = refresh_referenced_sources(paths, &reality_name, skill_filter, &txn, ui)?;
+    let report = refresh_referenced_sources(
+        paths,
+        &reality_name,
+        skill_filter
+            .map(RefreshTarget::Entry)
+            .unwrap_or(RefreshTarget::All),
+        &txn,
+        ui,
+    )?;
     txn.commit();
 
     if ui.is_json() {
@@ -2882,11 +2901,97 @@ fn cmd_update<U: Ui>(
     Ok(())
 }
 
-fn skill_target_paths(name: &str) -> Vec<String> {
+struct PackagesView {
+    targets: Vec<AgentTarget>,
+    scope: ProjectionScope,
+}
+
+fn resolve_packages_view(
+    paths: &XdgPaths,
+    cwd: &Path,
+    target: &RealityTarget,
+    reality_name: &str,
+) -> Result<PackagesView> {
+    let state = BindingsState::load(paths)?;
+    let config = paths.load_config()?;
+    let fallback = || PackagesView {
+        targets: config.default_targets.clone(),
+        scope: match target {
+            RealityTarget::Global => ProjectionScope::Global,
+            _ => ProjectionScope::Workspace,
+        },
+    };
+    match target {
+        RealityTarget::Workspace => {
+            let workspace = canonicalize_workspace(cwd)?;
+            if let Some((_, binding)) = state.find_for_dir(&workspace) {
+                if binding.reality == reality_name {
+                    return Ok(PackagesView {
+                        targets: binding.targets.clone(),
+                        scope: ProjectionScope::Workspace,
+                    });
+                }
+            }
+            Ok(fallback())
+        }
+        RealityTarget::Global => {
+            if let Some(binding) = &state.global {
+                if binding.reality == reality_name {
+                    return Ok(PackagesView {
+                        targets: binding.targets.clone(),
+                        scope: ProjectionScope::Global,
+                    });
+                }
+            }
+            Ok(fallback())
+        }
+        RealityTarget::Explicit(_) => {
+            if let Ok(workspace) = canonicalize_workspace(cwd) {
+                if let Some((_, binding)) = state.find_for_dir(&workspace) {
+                    if binding.reality == reality_name {
+                        return Ok(PackagesView {
+                            targets: binding.targets.clone(),
+                            scope: ProjectionScope::Workspace,
+                        });
+                    }
+                }
+            }
+            let mut bound_targets = std::collections::BTreeSet::new();
+            let mut has_workspace_binding = false;
+            for binding in state.workspaces.values() {
+                if binding.reality == reality_name {
+                    has_workspace_binding = true;
+                    bound_targets.extend(binding.targets.iter().copied());
+                }
+            }
+            if has_workspace_binding {
+                let targets = AgentTarget::all()
+                    .iter()
+                    .copied()
+                    .filter(|target| bound_targets.contains(target))
+                    .collect();
+                return Ok(PackagesView {
+                    targets,
+                    scope: ProjectionScope::Workspace,
+                });
+            }
+            if let Some(binding) = &state.global {
+                if binding.reality == reality_name {
+                    return Ok(PackagesView {
+                        targets: binding.targets.clone(),
+                        scope: ProjectionScope::Global,
+                    });
+                }
+            }
+            Ok(fallback())
+        }
+    }
+}
+
+fn dedup_paths(candidates: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut paths = Vec::new();
-    for target in AgentTarget::all() {
-        let rel = target.adapter().skill_rel_path(name);
+    for rel in candidates {
         if seen.insert(rel.clone()) {
             paths.push(rel);
         }
@@ -2894,17 +2999,155 @@ fn skill_target_paths(name: &str) -> Vec<String> {
     paths
 }
 
-fn rule_target_paths(slug: &str) -> Vec<String> {
-    let mut seen = std::collections::BTreeSet::new();
+fn skill_target_paths(name: &str, targets: &[AgentTarget]) -> Vec<String> {
+    dedup_paths(
+        targets
+            .iter()
+            .map(|target| target.adapter().skill_rel_path(name)),
+    )
+}
+
+fn rule_target_paths(slug: &str, targets: &[AgentTarget], scope: ProjectionScope) -> Vec<String> {
     let mut paths = Vec::new();
-    for target in AgentTarget::all() {
+    let mut seen = std::collections::BTreeSet::new();
+    for target in targets {
         if let Some(rel) = target.adapter().rule_rel_path(slug) {
             if seen.insert(rel.clone()) {
                 paths.push(rel);
             }
+        } else if scope == ProjectionScope::Workspace
+            && target.as_str() == "codex"
+            && seen.insert(CODEX_OVERRIDE_FILE.to_string())
+        {
+            paths.push(CODEX_OVERRIDE_FILE.to_string());
         }
     }
     paths
+}
+
+fn base_package<E: ContentEntry>(
+    entry: &E,
+    content_type: &str,
+    target_paths: Vec<String>,
+    provenance: Option<serde_json::Value>,
+) -> PackageJson {
+    let (source_kind, source_path, content_hash) = entry.content_source().describe();
+    PackageJson {
+        content_type: content_type.to_string(),
+        name: entry.content_name().to_string(),
+        description: entry.content_description().map(ToString::to_string),
+        lifecycle: entry.content_source().lifecycle().as_str().to_string(),
+        source_kind,
+        source_path,
+        content_hash,
+        source_id: None,
+        source_revision: None,
+        source_latest_revision: None,
+        source_status: None,
+        source_warning: None,
+        git_ref: None,
+        subpath: None,
+        plugin_name: None,
+        commit: None,
+        provider: None,
+        locator: None,
+        provenance,
+        target_paths,
+        provenance_snapshot: None,
+    }
+}
+
+fn fill_package_source(
+    paths: &XdgPaths,
+    manifest: &RealityManifest,
+    registry: Option<&crate::source::SourceRegistry>,
+    package: &mut PackageJson,
+    source: &str,
+    revision: &str,
+    entry_hash: &str,
+) {
+    package.source_id = Some(source.to_string());
+    package.source_revision = Some(revision.to_string());
+    let Some(descriptor) = source_descriptor_for_id(manifest, source) else {
+        return;
+    };
+    if let Some(entry) = registry.and_then(|registry| registry.find(&descriptor)) {
+        package.source_latest_revision = Some(entry.latest.revision.clone());
+        package.source_status = Some(entry.latest.status.as_str().to_string());
+        package.source_warning = entry.latest.warning.clone();
+    }
+    match &descriptor {
+        SourceDescriptor::Git(fields) => {
+            package.git_ref = fields.git_ref.clone();
+            package.subpath = fields.subpath.clone();
+            package.commit = Some(revision.to_string());
+            package.source_kind = "git".to_string();
+            package.source_path = final_descriptor_url(&descriptor);
+            package.provenance = Some(serde_json::json!({
+                "kind": "git",
+                "source_id": descriptor.identity(),
+                "url": final_descriptor_url(&descriptor),
+                "git_ref": fields.git_ref,
+                "subpath": fields.subpath,
+                "revision": revision,
+                "content_hash": entry_hash,
+            }));
+        }
+        SourceDescriptor::Provider(fields) => {
+            package.provider = Some(fields.provider.clone());
+            package.locator = Some(fields.locator.clone());
+            package.source_kind = "provider".to_string();
+            package.source_path = Some(format!("{}:{}", fields.provider, fields.locator));
+            if package.content_type == "skill" {
+                if let Ok(Some(snapshot)) = crate::source::load_latest_snapshot(paths, &descriptor)
+                {
+                    if let Some(component) = snapshot
+                        .skills
+                        .iter()
+                        .find(|component| component.name == package.name)
+                    {
+                        if let Some(provenance) = &component.provenance {
+                            package.provenance = Some(provider_provenance_json(provenance));
+                            package.provenance_snapshot = Some(provenance.clone());
+                        }
+                    }
+                }
+            }
+        }
+        SourceDescriptor::Plugin(fields) => {
+            package.source_kind = "plugin".to_string();
+            package.source_path = fields.url.clone().or_else(|| fields.path.clone());
+            package.git_ref = fields.git_ref.clone();
+            package.subpath = fields.subpath.clone();
+            package.plugin_name =
+                crate::source::latest_snapshot_plugin_metadata(paths, &descriptor)
+                    .and_then(|(name, _)| name);
+            package.commit = Some(revision.to_string());
+            let provenance = if package.content_type == "subagent" {
+                serde_json::json!({
+                    "kind": "plugin",
+                    "source_id": descriptor.identity(),
+                    "url": fields.url,
+                    "path": fields.path,
+                    "git_ref": fields.git_ref,
+                    "subpath": fields.subpath,
+                    "revision": revision,
+                })
+            } else {
+                serde_json::json!({
+                    "kind": "plugin",
+                    "source_id": descriptor.identity(),
+                    "url": fields.url,
+                    "path": fields.path,
+                    "git_ref": fields.git_ref,
+                    "subpath": fields.subpath,
+                    "revision": revision,
+                    "content_hash": entry_hash,
+                })
+            };
+            package.provenance = Some(provenance);
+        }
+    }
 }
 
 fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Result<()> {
@@ -2912,34 +3155,17 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
     let manifest = RealityManifest::load(paths, &reality_name)?;
     let registry = crate::source::load_registry(paths).ok();
+    let view = resolve_packages_view(paths, &cwd, &target, &reality_name)?;
 
     let mut packages: Vec<PackageJson> = Vec::new();
 
     for skill in &manifest.skills {
-        let (source_kind, source_path, content_hash) = describe_skill_source(&skill.source);
-        let mut package = PackageJson {
-            content_type: "skill".to_string(),
-            name: skill.name.clone(),
-            description: skill.description.clone(),
-            lifecycle: skill.source.lifecycle().as_str().to_string(),
-            source_kind,
-            source_path,
-            content_hash: content_hash.clone(),
-            source_id: None,
-            source_revision: None,
-            source_latest_revision: None,
-            source_status: None,
-            source_warning: None,
-            git_ref: None,
-            subpath: None,
-            plugin_name: None,
-            commit: None,
-            provider: None,
-            locator: None,
-            provenance: None,
-            target_paths: skill_target_paths(&skill.name),
-            provenance_snapshot: None,
-        };
+        let mut package = base_package(
+            skill,
+            "skill",
+            skill_target_paths(&skill.name, &view.targets),
+            None,
+        );
         if let SkillSource::Source {
             source,
             revision,
@@ -2947,113 +3173,26 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             ..
         } = &skill.source
         {
-            package.source_id = Some(source.clone());
-            package.source_revision = Some(revision.clone());
-            if let Some(descriptor) = source_descriptor_for_id(&manifest, source) {
-                if let Some(entry) = registry
-                    .as_ref()
-                    .and_then(|registry| registry.find(&descriptor))
-                {
-                    package.source_latest_revision = Some(entry.latest.revision.clone());
-                    package.source_status = Some(entry.latest.status.as_str().to_string());
-                    package.source_warning = entry.latest.warning.clone();
-                }
-                match &descriptor {
-                    SourceDescriptor::Git {
-                        git_ref, subpath, ..
-                    } => {
-                        package.git_ref = git_ref.clone();
-                        package.subpath = subpath.clone();
-                        package.commit = Some(revision.clone());
-                        package.source_kind = "git".to_string();
-                        package.source_path = final_descriptor_url(&descriptor);
-                        package.provenance = Some(serde_json::json!({
-                            "kind": "git",
-                            "source_id": descriptor.identity(),
-                            "url": final_descriptor_url(&descriptor),
-                            "git_ref": git_ref,
-                            "subpath": subpath,
-                            "revision": revision,
-                            "content_hash": entry_hash,
-                        }));
-                    }
-                    SourceDescriptor::Provider { provider, locator } => {
-                        package.provider = Some(provider.clone());
-                        package.locator = Some(locator.clone());
-                        package.source_kind = "provider".to_string();
-                        package.source_path = Some(format!("{provider}:{locator}"));
-                        if let Ok(Some(snapshot)) =
-                            crate::source::load_latest_snapshot(paths, &descriptor)
-                        {
-                            if let Some(component) = snapshot
-                                .skills
-                                .iter()
-                                .find(|component| component.name == skill.name)
-                            {
-                                if let Some(provenance) = &component.provenance {
-                                    package.provenance = Some(provider_provenance_json(provenance));
-                                    package.provenance_snapshot = Some(provenance.clone());
-                                }
-                            }
-                        }
-                    }
-                    SourceDescriptor::Plugin {
-                        url,
-                        path,
-                        git_ref,
-                        subpath,
-                        ..
-                    } => {
-                        package.source_kind = "plugin".to_string();
-                        package.source_path = url.clone().or_else(|| path.clone());
-                        package.git_ref = git_ref.clone();
-                        package.subpath = subpath.clone();
-                        package.plugin_name =
-                            crate::source::latest_snapshot_plugin_metadata(paths, &descriptor)
-                                .and_then(|(name, _)| name);
-                        package.commit = Some(revision.clone());
-                        package.provenance = Some(serde_json::json!({
-                            "kind": "plugin",
-                            "source_id": descriptor.identity(),
-                            "url": url,
-                            "path": path,
-                            "git_ref": git_ref,
-                            "subpath": subpath,
-                            "revision": revision,
-                            "content_hash": entry_hash,
-                        }));
-                    }
-                }
-            }
+            fill_package_source(
+                paths,
+                &manifest,
+                registry.as_ref(),
+                &mut package,
+                source,
+                revision,
+                entry_hash,
+            );
         }
         packages.push(package);
     }
 
     for rule in &manifest.rules {
-        let (source_kind, source_path, content_hash) = describe_rule_source(&rule.source);
-        let mut package = PackageJson {
-            content_type: "rule".to_string(),
-            name: rule.slug.clone(),
-            description: rule.description.clone(),
-            lifecycle: rule.source.lifecycle().as_str().to_string(),
-            source_kind,
-            source_path,
-            content_hash: content_hash.clone(),
-            source_id: None,
-            source_revision: None,
-            source_latest_revision: None,
-            source_status: None,
-            source_warning: None,
-            git_ref: None,
-            subpath: None,
-            plugin_name: None,
-            commit: None,
-            provider: None,
-            locator: None,
-            provenance: None,
-            target_paths: rule_target_paths(&rule.slug),
-            provenance_snapshot: None,
-        };
+        let mut package = base_package(
+            rule,
+            "rule",
+            rule_target_paths(&rule.slug, &view.targets, view.scope),
+            None,
+        );
         if let RuleSource::Source {
             source,
             revision,
@@ -3061,166 +3200,42 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             ..
         } = &rule.source
         {
-            package.source_id = Some(source.clone());
-            package.source_revision = Some(revision.clone());
-            if let Some(descriptor) = source_descriptor_for_id(&manifest, source) {
-                if let Some(entry) = registry
-                    .as_ref()
-                    .and_then(|registry| registry.find(&descriptor))
-                {
-                    package.source_latest_revision = Some(entry.latest.revision.clone());
-                    package.source_status = Some(entry.latest.status.as_str().to_string());
-                    package.source_warning = entry.latest.warning.clone();
-                }
-                match &descriptor {
-                    SourceDescriptor::Git {
-                        git_ref, subpath, ..
-                    } => {
-                        package.git_ref = git_ref.clone();
-                        package.subpath = subpath.clone();
-                        package.commit = Some(revision.clone());
-                        package.source_kind = "git".to_string();
-                        package.source_path = final_descriptor_url(&descriptor);
-                        package.provenance = Some(serde_json::json!({
-                            "kind": "git",
-                            "source_id": descriptor.identity(),
-                            "url": final_descriptor_url(&descriptor),
-                            "git_ref": git_ref,
-                            "subpath": subpath,
-                            "revision": revision,
-                            "content_hash": entry_hash,
-                        }));
-                    }
-                    SourceDescriptor::Provider { provider, locator } => {
-                        package.provider = Some(provider.clone());
-                        package.locator = Some(locator.clone());
-                        package.source_kind = "provider".to_string();
-                        package.source_path = Some(format!("{provider}:{locator}"));
-                    }
-                    SourceDescriptor::Plugin {
-                        url,
-                        path,
-                        git_ref,
-                        subpath,
-                        ..
-                    } => {
-                        package.source_kind = "plugin".to_string();
-                        package.source_path = url.clone().or_else(|| path.clone());
-                        package.git_ref = git_ref.clone();
-                        package.subpath = subpath.clone();
-                        package.plugin_name =
-                            crate::source::latest_snapshot_plugin_metadata(paths, &descriptor)
-                                .and_then(|(name, _)| name);
-                        package.commit = Some(revision.clone());
-                        package.provenance = Some(serde_json::json!({
-                            "kind": "plugin",
-                            "source_id": descriptor.identity(),
-                            "url": url,
-                            "path": path,
-                            "git_ref": git_ref,
-                            "subpath": subpath,
-                            "revision": revision,
-                            "content_hash": entry_hash,
-                        }));
-                    }
-                }
-            }
+            fill_package_source(
+                paths,
+                &manifest,
+                registry.as_ref(),
+                &mut package,
+                source,
+                revision,
+                entry_hash,
+            );
         }
         packages.push(package);
     }
 
     for subagent in &manifest.subagents {
-        let (source_kind, source_path, content_hash) =
-            crate::subagents::describe_subagent_source(&subagent.source);
-        let mut package = PackageJson {
-            content_type: "subagent".to_string(),
-            name: subagent.name.clone(),
-            description: subagent.description.clone(),
-            lifecycle: subagent.source.lifecycle().as_str().to_string(),
-            source_kind,
-            source_path,
-            content_hash,
-            source_id: None,
-            source_revision: None,
-            source_latest_revision: None,
-            source_status: None,
-            source_warning: None,
-            git_ref: None,
-            subpath: None,
-            plugin_name: None,
-            commit: None,
-            provider: None,
-            locator: None,
-            provenance: Some(subagent_provenance_json(&subagent.source)),
-            target_paths: subagent_target_paths(&subagent.name, AgentTarget::all()),
-            provenance_snapshot: None,
-        };
+        let mut package = base_package(
+            subagent,
+            "subagent",
+            subagent_target_paths(&subagent.name, &view.targets),
+            Some(subagent_provenance_json(&subagent.source)),
+        );
         if let SubagentSource::Source {
-            source, revision, ..
+            source,
+            revision,
+            content_hash: entry_hash,
+            ..
         } = &subagent.source
         {
-            package.source_id = Some(source.clone());
-            package.source_revision = Some(revision.clone());
-            if let Some(descriptor) = source_descriptor_for_id(&manifest, source) {
-                if let Some(entry) = registry
-                    .as_ref()
-                    .and_then(|registry| registry.find(&descriptor))
-                {
-                    package.source_latest_revision = Some(entry.latest.revision.clone());
-                    package.source_status = Some(entry.latest.status.as_str().to_string());
-                    package.source_warning = entry.latest.warning.clone();
-                }
-                match &descriptor {
-                    SourceDescriptor::Git {
-                        git_ref, subpath, ..
-                    } => {
-                        package.git_ref = git_ref.clone();
-                        package.subpath = subpath.clone();
-                        package.commit = Some(revision.clone());
-                        package.source_kind = "git".to_string();
-                        package.source_path = final_descriptor_url(&descriptor);
-                        package.provenance = Some(serde_json::json!({
-                            "kind": "git",
-                            "source_id": descriptor.identity(),
-                            "url": final_descriptor_url(&descriptor),
-                            "git_ref": git_ref,
-                            "subpath": subpath,
-                            "revision": revision,
-                        }));
-                    }
-                    SourceDescriptor::Provider { provider, locator } => {
-                        package.provider = Some(provider.clone());
-                        package.locator = Some(locator.clone());
-                        package.source_kind = "provider".to_string();
-                        package.source_path = Some(format!("{provider}:{locator}"));
-                    }
-                    SourceDescriptor::Plugin {
-                        url,
-                        path,
-                        git_ref,
-                        subpath,
-                        ..
-                    } => {
-                        package.source_kind = "plugin".to_string();
-                        package.source_path = url.clone().or_else(|| path.clone());
-                        package.git_ref = git_ref.clone();
-                        package.subpath = subpath.clone();
-                        package.plugin_name =
-                            crate::source::latest_snapshot_plugin_metadata(paths, &descriptor)
-                                .and_then(|(name, _)| name);
-                        package.commit = Some(revision.clone());
-                        package.provenance = Some(serde_json::json!({
-                            "kind": "plugin",
-                            "source_id": descriptor.identity(),
-                            "url": url,
-                            "path": path,
-                            "git_ref": git_ref,
-                            "subpath": subpath,
-                            "revision": revision,
-                        }));
-                    }
-                }
-            }
+            fill_package_source(
+                paths,
+                &manifest,
+                registry.as_ref(),
+                &mut package,
+                source,
+                revision,
+                entry_hash,
+            );
         }
         packages.push(package);
     }
@@ -3296,33 +3311,6 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
         }
     }
     Ok(())
-}
-
-fn describe_rule_source(source: &RuleSource) -> (String, Option<String>, Option<String>) {
-    match source {
-        RuleSource::Manual {
-            origin,
-            content_hash,
-        } => (
-            "manual".to_string(),
-            Some(origin.display().to_string()),
-            content_hash.clone(),
-        ),
-        RuleSource::Editable { path } => (
-            "editable".to_string(),
-            Some(path.display().to_string()),
-            None,
-        ),
-        RuleSource::Source {
-            source,
-            content_hash,
-            ..
-        } => (
-            "source".to_string(),
-            Some(source.clone()),
-            Some(content_hash.clone()),
-        ),
-    }
 }
 
 fn subagent_provenance_json(source: &SubagentSource) -> serde_json::Value {
@@ -3489,43 +3477,9 @@ fn cmd_global_restore<U: Ui>(paths: &XdgPaths, ui: &U, snapshot: Option<&str>) -
 }
 
 fn short_content_hash(hash: &str) -> String {
-    match hash.strip_prefix("sha256:") {
-        Some(hex) => format!("sha256:{}", short_hash(hex)),
-        None => short_hash(hash).to_string(),
-    }
+    ContentHash::new(hash).short()
 }
 
 fn short_update_revision(value: &str) -> String {
-    if value.starts_with("sha256:") {
-        short_content_hash(value)
-    } else {
-        short_sha(value).to_string()
-    }
-}
-
-fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Option<String>) {
-    match source {
-        SkillSource::Manual {
-            origin,
-            content_hash,
-        } => (
-            "manual".to_string(),
-            Some(origin.display().to_string()),
-            content_hash.clone(),
-        ),
-        SkillSource::Editable { path } => (
-            "editable".to_string(),
-            Some(path.display().to_string()),
-            None,
-        ),
-        SkillSource::Source {
-            source,
-            content_hash,
-            ..
-        } => (
-            "source".to_string(),
-            Some(source.clone()),
-            Some(content_hash.clone()),
-        ),
-    }
+    ContentHash::new(value).short()
 }

@@ -35,7 +35,7 @@ pub const GLOBAL_SNAPSHOT_FILE: &str = "global-snapshot.toml";
 pub const DEFAULT_INIT_REALITY: &str = "default";
 
 /// Explicit warning emitted whenever `rlt shift <reality> --global` projects a Reality globally.
-pub const GLOBAL_LEAKAGE_WARNING: &str = "Global Scope is active: AI coding agents union global Skills and Rules with every Workspace's Current Reality. Use `rlt off --global` to return to strict per-Workspace isolation.";
+pub const GLOBAL_LEAKAGE_WARNING: &str = "Global Scope is active: AI coding agents union global Skills, Rules, and Subagents with every Workspace's Current Reality. Use `rlt off --global` to return to strict per-Workspace isolation.";
 
 /// A discovered unmanaged Skill entry inside a global Agent Target directory.
 #[derive(Debug, Clone)]
@@ -602,6 +602,7 @@ fn project_global_reality(
     targets: &[AgentTarget],
     state: &mut BindingsState,
 ) -> Result<(Vec<String>, Vec<String>)> {
+    crate::subagents::sync_editable_subagent_renders(paths, reality)?;
     let desired = compute_desired_entries(paths, reality, targets);
     let rendered = compute_desired_rendered_files(
         paths,

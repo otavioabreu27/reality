@@ -709,3 +709,118 @@ fn target_subset_persists_across_rule_mutations_for_workspace_and_global() {
     env.rlt().args(["off", "--global"]).assert().success();
     assert!(!env.home.join(".agents/rules/persist-rule.md").exists());
 }
+
+#[test]
+fn packages_target_paths_follow_bound_targets_and_include_codex_override() {
+    let env = TestEnv::new();
+    let ws = env.create_git_workspace("packages-targets");
+    let (skill, rule) = create_reality_with_skill_and_rule(&env, "packaged");
+
+    // Claude-only Workspace binding: packages target paths contain only Claude.
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "packaged", "--target", "claude"])
+        .assert()
+        .success();
+    let packages = common::parse_json(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["packages", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let skill_pkg = packages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pkg| pkg["name"] == skill.as_str())
+        .unwrap();
+    assert_eq!(
+        skill_pkg["target_paths"],
+        serde_json::json!([format!(".claude/skills/{skill}")])
+    );
+    let rule_pkg = packages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pkg| pkg["name"] == rule.as_str())
+        .unwrap();
+    assert_eq!(
+        rule_pkg["target_paths"],
+        serde_json::json!([format!(".claude/rules/{rule}.md")])
+    );
+
+    // Codex Workspace binding: Rules report the synthesized AGENTS.override.md path,
+    // matching status projected paths.
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "packaged", "--target", "codex"])
+        .assert()
+        .success();
+    let status = workspace_status(&env, &ws);
+    assert_eq!(
+        status["projected_paths"],
+        serde_json::json!([format!(".agents/skills/{skill}"), "AGENTS.override.md"])
+    );
+    let packages = common::parse_json(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["packages", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let skill_pkg = packages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pkg| pkg["name"] == skill.as_str())
+        .unwrap();
+    assert_eq!(
+        skill_pkg["target_paths"],
+        serde_json::json!([format!(".agents/skills/{skill}")])
+    );
+    let rule_pkg = packages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pkg| pkg["name"] == rule.as_str())
+        .unwrap();
+    assert_eq!(
+        rule_pkg["target_paths"],
+        serde_json::json!(["AGENTS.override.md"])
+    );
+
+    // Global Scope Codex does not synthesize AGENTS.override.md, so packages agrees
+    // with the Global Scope status projection.
+    let outside = env.create_plain_workspace("packages-targets-outside");
+    env.rlt()
+        .current_dir(&outside)
+        .args(["shift", "packaged", "--global", "--target", "codex"])
+        .assert()
+        .success();
+    let global = global_status(&env);
+    assert_eq!(
+        global["projected_paths"],
+        serde_json::json!([format!(".agents/skills/{skill}")])
+    );
+    let global_packages = common::parse_json(
+        &env.rlt()
+            .current_dir(&outside)
+            .args(["packages", "--global", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let global_rule = global_packages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pkg| pkg["name"] == rule.as_str())
+        .unwrap();
+    assert!(global_rule.get("target_paths").is_none());
+}

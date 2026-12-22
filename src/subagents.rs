@@ -6,7 +6,9 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
 use crate::config::XdgPaths;
-use crate::domain::{AgentTarget, RealityManifest, SubagentEntry, SubagentSource};
+use crate::domain::{
+    write_atomic, AgentTarget, ContentHash, RealityManifest, SubagentEntry, SubagentSource,
+};
 use crate::global::reconcile_global_projection;
 use crate::projection::reconcile_all_bound_workspaces;
 use crate::rules::sha256_content_hash;
@@ -222,22 +224,35 @@ pub fn render_canonical_subagent(name: &str, description: &str, instructions: &s
     })
 }
 
-/// Resolve the source filesystem path for a `SubagentEntry`.
+/// Canonical rendered copy path inside a Reality for an editable Subagent.
+pub fn rendered_subagent_path(paths: &XdgPaths, reality_name: &str, name: &str) -> PathBuf {
+    paths
+        .reality_subagents_dir(reality_name)
+        .join(format!("{name}.md"))
+}
+
+/// Resolve the projection source filesystem path for a `SubagentEntry`.
+///
+/// Editable Subagents project a canonical rendered copy stored inside the Reality so
+/// vendor-specific fields in the authoring source never leak into target projections.
 pub fn resolve_subagent_path(
     paths: &XdgPaths,
     reality_name: &str,
     subagent: &SubagentEntry,
 ) -> PathBuf {
+    if matches!(subagent.source, SubagentSource::Editable { .. }) {
+        return rendered_subagent_path(paths, reality_name, &subagent.name);
+    }
     if let Some(resolved) = &subagent.resolved_path {
         return resolved.clone();
     }
     match &subagent.source {
-        SubagentSource::Editable { path } => path.clone(),
-        SubagentSource::Manual { .. } => paths
-            .reality_subagents_dir(reality_name)
-            .join(format!("{}.md", subagent.name)),
+        SubagentSource::Manual { .. } => {
+            rendered_subagent_path(paths, reality_name, &subagent.name)
+        }
+        SubagentSource::Editable { .. } => unreachable!(),
         SubagentSource::Source { content_hash, .. } => {
-            let hex = content_hash.strip_prefix("sha256:").unwrap_or(content_hash);
+            let hex = ContentHash::new(content_hash).path_component();
             paths
                 .store_dir()
                 .join("subagents")
@@ -247,34 +262,92 @@ pub fn resolve_subagent_path(
     }
 }
 
-/// Describe a Subagent source with its provenance metadata.
-pub fn describe_subagent_source(
-    source: &SubagentSource,
-) -> (String, Option<String>, Option<String>) {
-    match source {
-        SubagentSource::Manual {
-            origin,
-            content_hash,
-        } => (
-            "manual".to_string(),
-            Some(origin.display().to_string()),
-            content_hash.clone(),
-        ),
-        SubagentSource::Editable { path } => (
-            "editable".to_string(),
-            Some(path.display().to_string()),
-            None,
-        ),
-        SubagentSource::Source {
-            revision,
-            content_hash,
-            ..
-        } => (
-            "source".to_string(),
-            Some(revision.clone()),
-            Some(content_hash.clone()),
-        ),
+/// Parse an editable Subagent source and require it to match the manifest entry name.
+pub fn parse_editable_subagent(path: &Path, expected_name: &str) -> Result<ParsedSubagent> {
+    let raw = fs::read_to_string(path).with_context(|| {
+        format!(
+            "failed to read editable subagent '{}' from {}",
+            expected_name,
+            path.display()
+        )
+    })?;
+    let parsed = parse_subagent(&raw).with_context(|| {
+        format!(
+            "invalid editable subagent '{}' at {}",
+            expected_name,
+            path.display()
+        )
+    })?;
+    if parsed.name != expected_name {
+        bail!(
+            "subagent '{}' does not match frontmatter name '{}' at {}",
+            expected_name,
+            parsed.name,
+            path.display()
+        );
     }
+    Ok(parsed)
+}
+
+/// Resolve the canonical Subagent content used by rendered target adapters.
+pub(crate) fn canonical_subagent_for_projection(
+    paths: &XdgPaths,
+    reality_name: &str,
+    subagent: &SubagentEntry,
+) -> Result<ParsedSubagent> {
+    if let SubagentSource::Editable { path } = &subagent.source {
+        return parse_editable_subagent(path, &subagent.name);
+    }
+    let source_path = resolve_subagent_path(paths, reality_name, subagent);
+    let raw = fs::read_to_string(&source_path).with_context(|| {
+        format!(
+            "failed to read subagent '{}' from {}",
+            subagent.name,
+            source_path.display()
+        )
+    })?;
+    let parsed = parse_subagent(&raw).with_context(|| {
+        format!(
+            "failed to render subagent '{}' from {}",
+            subagent.name,
+            source_path.display()
+        )
+    })?;
+    if parsed.name != subagent.name {
+        bail!(
+            "subagent '{}' does not match frontmatter name '{}' from {}",
+            subagent.name,
+            parsed.name,
+            source_path.display()
+        );
+    }
+    Ok(parsed)
+}
+
+/// Refresh canonical rendered copies for all editable Subagents in a Reality.
+pub(crate) fn sync_editable_subagent_renders(
+    paths: &XdgPaths,
+    reality: &RealityManifest,
+) -> Result<()> {
+    // Parse and render every editable Subagent before writing any cached copy so validation
+    // failures never leave partially refreshed renders behind.
+    let mut pending = Vec::new();
+    for subagent in &reality.subagents {
+        let SubagentSource::Editable { path } = &subagent.source else {
+            continue;
+        };
+        let parsed = parse_editable_subagent(path, &subagent.name)?;
+        let canonical =
+            render_canonical_subagent(&subagent.name, &parsed.description, &parsed.instructions);
+        let rendered = rendered_subagent_path(paths, &reality.name, &subagent.name);
+        pending.push((rendered, canonical));
+    }
+    for (rendered, canonical) in pending {
+        if fs::read_to_string(&rendered).ok().as_deref() != Some(canonical.as_str()) {
+            write_atomic(&rendered, canonical.as_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 /// Native target paths for a Subagent across the requested Agent Targets (deduped, ordered).
@@ -302,8 +375,7 @@ pub fn subagent_status_list(
         .subagents
         .iter()
         .map(|subagent| {
-            let (source_kind, source_path, content_hash) =
-                describe_subagent_source(&subagent.source);
+            let (source_kind, source_path, content_hash) = subagent.source.describe_with_revision();
             SubagentStatus {
                 name: subagent.name.clone(),
                 description: subagent.description.clone(),
@@ -360,6 +432,13 @@ pub fn add_subagent(
         Some(value) => {
             let candidate = value.trim();
             validate_subagent_name(candidate)?;
+            if editable && candidate != parsed.name {
+                bail!(
+                    "editable subagent name override '{}' does not match frontmatter name '{}'",
+                    candidate,
+                    parsed.name
+                );
+            }
             candidate.to_string()
         }
         None => parsed.name.clone(),
@@ -377,33 +456,19 @@ pub fn add_subagent(
         .join(format!("{name}.md"));
     let txn = StoreTxn::new();
 
-    let (source, resolved_path) = if editable {
-        if stored_path.exists() {
-            txn.guard_path(&stored_path)?;
-            fs::remove_file(&stored_path).with_context(|| {
-                format!(
-                    "failed to remove stale stored subagent {}",
-                    stored_path.display()
-                )
-            })?;
+    txn.write_atomic(&stored_path, canonical_content.as_bytes())?;
+    let resolved = stored_path.canonicalize().unwrap_or(stored_path);
+    let source = if editable {
+        SubagentSource::Editable {
+            path: canonical_source,
         }
-        (
-            SubagentSource::Editable {
-                path: canonical_source.clone(),
-            },
-            canonical_source.clone(),
-        )
     } else {
-        txn.write_atomic(&stored_path, canonical_content.as_bytes())?;
-        let resolved = stored_path.canonicalize().unwrap_or(stored_path);
-        (
-            SubagentSource::Manual {
-                origin: canonical_source,
-                content_hash: Some(sha256_content_hash(canonical_content.as_bytes())),
-            },
-            resolved,
-        )
+        SubagentSource::Manual {
+            origin: canonical_source,
+            content_hash: Some(sha256_content_hash(canonical_content.as_bytes())),
+        }
     };
+    let resolved_path = resolved;
 
     let entry = SubagentEntry {
         name: name.clone(),
@@ -461,10 +526,11 @@ pub fn remove_subagent(
     manifest.prune_unused_sources();
 
     let txn = StoreTxn::new();
-    if matches!(entry.source, SubagentSource::Manual { .. }) {
-        let stored_path = paths
-            .reality_subagents_dir(reality_name)
-            .join(format!("{}.md", entry.name));
+    if matches!(
+        entry.source,
+        SubagentSource::Manual { .. } | SubagentSource::Editable { .. }
+    ) {
+        let stored_path = rendered_subagent_path(paths, reality_name, &entry.name);
         if stored_path.exists() {
             txn.guard_path(&stored_path)?;
             fs::remove_file(&stored_path).with_context(|| {

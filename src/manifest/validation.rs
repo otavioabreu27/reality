@@ -8,7 +8,7 @@ use crate::manifest::paths::{
     canonical_local_source, resolve_manifest_local_path, LocalSourceKind,
 };
 use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill, PortableSubagent};
-use crate::provider::{validate_content_hash, validate_provider_id, validate_provider_locator};
+use crate::provider::validate_content_hash;
 use crate::source::normalize_descriptor;
 use crate::store::{validate_skill_dir, validate_skill_name};
 use crate::subagents::{parse_subagent, render_canonical_subagent, validate_subagent_name};
@@ -60,7 +60,7 @@ pub(crate) struct ValidatedSubagent {
 
 pub(crate) enum ValidatedSubagentSource {
     Manual { content: String },
-    Editable { source: PathBuf },
+    Editable { source: PathBuf, content: String },
     Source { source_id: String },
 }
 
@@ -89,17 +89,16 @@ pub(crate) fn validate_portable_manifest(
             bail!("invalid manifest {display}: duplicate source id '{id}'");
         }
         let mut descriptor = declaration.descriptor();
-        if let SourceDescriptor::Plugin {
-            path: Some(path), ..
-        } = &mut descriptor
-        {
-            if Path::new(path.as_str()).is_relative() {
-                let resolved = manifest_dir.join(path.as_str());
-                *path = resolved.to_str().map(ToString::to_string).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "invalid manifest {display}: plugin source '{id}' path is not valid UTF-8"
-                    )
-                })?;
+        if let SourceDescriptor::Plugin(fields) = &mut descriptor {
+            if let Some(path) = &mut fields.path {
+                if Path::new(path.as_str()).is_relative() {
+                    let resolved = manifest_dir.join(path.as_str());
+                    *path = resolved.to_str().map(ToString::to_string).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "invalid manifest {display}: plugin source '{id}' path is not valid UTF-8"
+                        )
+                    })?;
+                }
             }
         }
         validate_source_descriptor(&descriptor)
@@ -182,91 +181,7 @@ pub(crate) fn validate_portable_manifest(
 }
 
 fn validate_source_descriptor(descriptor: &SourceDescriptor) -> Result<()> {
-    match descriptor {
-        SourceDescriptor::Git {
-            url,
-            git_ref,
-            subpath,
-            components,
-        } => {
-            if url.trim().is_empty() {
-                bail!("git source url cannot be empty");
-            }
-            if let Some(git_ref) = git_ref {
-                if git_ref.trim().is_empty() {
-                    bail!("git source ref cannot be empty");
-                }
-            }
-            if let Some(subpath) = subpath {
-                if subpath.trim().is_empty() {
-                    bail!("git source subpath cannot be empty");
-                }
-            }
-            for component in components {
-                if component.trim().is_empty() {
-                    bail!("git source component filter cannot contain an empty name");
-                }
-                validate_skill_name(component.trim()).with_context(|| {
-                    format!("invalid git source component filter name '{component}'")
-                })?;
-            }
-            // Run the shared normalizer for path-safety checks on subpath/components.
-            normalize_descriptor(descriptor, "https://github.com")?;
-        }
-        SourceDescriptor::Provider { provider, locator } => {
-            if provider.trim().is_empty() {
-                bail!("provider source provider cannot be empty");
-            }
-            validate_provider_id(provider.trim())
-                .with_context(|| format!("invalid provider source '{}'", provider))?;
-            if locator.trim().is_empty() {
-                bail!("provider source locator cannot be empty");
-            }
-            validate_provider_locator(locator.trim())
-                .with_context(|| format!("invalid provider source locator '{}'", locator))?;
-        }
-        SourceDescriptor::Plugin {
-            url,
-            path,
-            git_ref,
-            subpath,
-            components,
-        } => {
-            match (url, path) {
-                (Some(url), None) => {
-                    if url.trim().is_empty() {
-                        bail!("plugin source url cannot be empty");
-                    }
-                }
-                (None, Some(path)) => {
-                    if path.trim().is_empty() {
-                        bail!("plugin source path cannot be empty");
-                    }
-                }
-                (Some(_), Some(_)) => bail!("plugin source cannot specify both url and path"),
-                (None, None) => bail!("plugin source requires a url or path"),
-            }
-            if let Some(git_ref) = git_ref {
-                if git_ref.trim().is_empty() {
-                    bail!("plugin source ref cannot be empty");
-                }
-            }
-            if let Some(subpath) = subpath {
-                if subpath.trim().is_empty() {
-                    bail!("plugin source subpath cannot be empty");
-                }
-            }
-            for component in components {
-                if component.trim().is_empty() {
-                    bail!("plugin source component filter cannot contain an empty name");
-                }
-                validate_skill_name(component.trim()).with_context(|| {
-                    format!("invalid plugin source component filter name '{component}'")
-                })?;
-            }
-            normalize_descriptor(descriptor, "https://github.com")?;
-        }
-    }
+    normalize_descriptor(descriptor, "https://github.com")?;
     Ok(())
 }
 
@@ -553,6 +468,12 @@ fn validate_subagent(
                     canonical.display()
                 )
             })?;
+            if parsed.name != name {
+                bail!(
+                    "invalid manifest {display}: subagent '{name}' does not match frontmatter name '{}'",
+                    parsed.name
+                );
+            }
             if let Some(description) = manifest_description.as_deref() {
                 if description.trim().is_empty() {
                     bail!(
@@ -566,10 +487,15 @@ fn validate_subagent(
                     );
                 }
             }
+            let content =
+                render_canonical_subagent(&name, &parsed.description, &parsed.instructions);
             Ok(ValidatedSubagent {
                 name,
                 description: Some(parsed.description),
-                source: ValidatedSubagentSource::Editable { source: canonical },
+                source: ValidatedSubagentSource::Editable {
+                    source: canonical,
+                    content,
+                },
             })
         }
         PortableSubagent::Source { source, .. } => {

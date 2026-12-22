@@ -4,9 +4,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
-use crate::domain::{
-    RealityManifest, RuleSource, SkillSource, SourceDeclaration, SourceDescriptor, SubagentSource,
-};
+use crate::domain::{RealityManifest, RuleSource, SkillSource, SourceDeclaration, SubagentSource};
 use crate::manifest::paths::{
     absolute_normalized, canonical_local_source, relative_path, LocalSourceKind,
 };
@@ -32,21 +30,19 @@ pub fn export_reality(
     for declaration in &reality.sources {
         validate_export_source(declaration)?;
         let exported = match declaration {
-            SourceDeclaration::Plugin {
-                id,
-                path: Some(path),
-                ..
-            } => {
+            SourceDeclaration::Plugin { id, fields } if fields.path.is_some() => {
+                let path = fields.path.as_deref().unwrap_or_default();
                 let absolute = absolute_normalized(Path::new(path)).with_context(|| {
                     format!("cannot export plugin source '{id}': failed to resolve path '{path}'")
                 })?;
                 let relative = relative_path(&base, &absolute)
                     .with_context(|| format!("cannot export plugin source '{id}'"))?;
-                let mut cloned = declaration.clone();
-                if let SourceDeclaration::Plugin { path, .. } = &mut cloned {
-                    *path = Some(relative);
+                let mut fields = fields.clone();
+                fields.path = Some(relative);
+                SourceDeclaration::Plugin {
+                    id: id.clone(),
+                    fields,
                 }
-                cloned
             }
             _ => declaration.clone(),
         };
@@ -74,9 +70,13 @@ pub fn export_reality(
             }
             SkillSource::Editable { path } => {
                 let label = format!("editable skill '{}' source path", skill.name);
-                let source = canonical_local_source(path, LocalSourceKind::Directory, &label)?;
-                let relative = relative_path(&base, &source)
-                    .with_context(|| format!("cannot export skill '{}'", skill.name))?;
+                let relative = export_editable_path(
+                    &base,
+                    path,
+                    LocalSourceKind::Directory,
+                    &label,
+                    &skill.name,
+                )?;
                 PortableSkill::Editable {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
@@ -123,9 +123,8 @@ pub fn export_reality(
             }
             RuleSource::Editable { path } => {
                 let label = format!("editable rule '{}' source path", rule.slug);
-                let source = canonical_local_source(path, LocalSourceKind::File, &label)?;
-                let relative = relative_path(&base, &source)
-                    .with_context(|| format!("cannot export rule '{}'", rule.slug))?;
+                let relative =
+                    export_editable_path(&base, path, LocalSourceKind::File, &label, &rule.slug)?;
                 PortableRule::Editable {
                     slug: rule.slug.clone(),
                     description: rule.description.clone(),
@@ -206,8 +205,20 @@ pub fn export_reality(
                         source.display()
                     )
                 })?;
-                let relative = relative_path(&base, &source)
-                    .with_context(|| format!("cannot export subagent '{}'", subagent.name))?;
+                if parsed.name != subagent.name {
+                    bail!(
+                        "cannot export editable subagent '{}': frontmatter name '{}' does not match entry",
+                        subagent.name,
+                        parsed.name
+                    );
+                }
+                let relative = export_editable_path(
+                    &base,
+                    path,
+                    LocalSourceKind::File,
+                    &label,
+                    &subagent.name,
+                )?;
                 PortableSubagent::Editable {
                     name: subagent.name.clone(),
                     description: Some(parsed.description),
@@ -237,6 +248,17 @@ pub fn export_reality(
     })
 }
 
+fn export_editable_path(
+    base: &Path,
+    path: &Path,
+    kind: LocalSourceKind,
+    label: &str,
+    noun: &str,
+) -> Result<String> {
+    let source = canonical_local_source(path, kind, label)?;
+    relative_path(base, &source).with_context(|| format!("cannot export {noun} '{label}'"))
+}
+
 fn ensure_declared_source(reality: &RealityManifest, source_id: &str, label: &str) -> Result<()> {
     if source_id.trim().is_empty() {
         bail!("cannot export {label}: source reference cannot be empty");
@@ -252,65 +274,7 @@ fn validate_export_source(declaration: &SourceDeclaration) -> Result<()> {
     if id.trim().is_empty() {
         bail!("cannot export source: id cannot be empty");
     }
-    match declaration {
-        SourceDeclaration::Git { url, git_ref, .. } => {
-            if url.trim().is_empty() {
-                bail!("cannot export source '{id}': git url is empty");
-            }
-            if let Some(git_ref) = git_ref {
-                if git_ref.trim().is_empty() {
-                    bail!("cannot export source '{id}': git_ref cannot be empty");
-                }
-            }
-        }
-        SourceDeclaration::Provider {
-            provider, locator, ..
-        } => {
-            if provider.trim().is_empty() {
-                bail!("cannot export source '{id}': provider id cannot be empty");
-            }
-            crate::provider::validate_provider_id(provider).with_context(|| {
-                format!("cannot export source '{id}': invalid provider id '{provider}'")
-            })?;
-            if locator.trim().is_empty() {
-                bail!("cannot export source '{id}': provider locator cannot be empty");
-            }
-            crate::provider::validate_provider_locator(locator).with_context(|| {
-                format!("cannot export source '{id}': invalid provider locator")
-            })?;
-        }
-        SourceDeclaration::Plugin {
-            url, path, git_ref, ..
-        } => {
-            match (url, path) {
-                (Some(url), None) => {
-                    if url.trim().is_empty() {
-                        bail!("cannot export source '{id}': plugin url is empty");
-                    }
-                }
-                (None, Some(path)) => {
-                    if path.trim().is_empty() {
-                        bail!("cannot export source '{id}': plugin path is empty");
-                    }
-                }
-                (Some(_), Some(_)) => {
-                    bail!("cannot export source '{id}': plugin source has both url and path")
-                }
-                (None, None) => {
-                    bail!("cannot export source '{id}': plugin source requires a url or path")
-                }
-            }
-            if git_ref
-                .as_deref()
-                .is_some_and(|value| value.trim().is_empty())
-            {
-                bail!("cannot export source '{id}': plugin git_ref cannot be empty");
-            }
-        }
-    }
-    let _ = SourceDescriptor::Provider {
-        provider: String::new(),
-        locator: String::new(),
-    };
+    crate::source::normalize_descriptor(&declaration.descriptor(), "https://github.com")
+        .with_context(|| format!("cannot export source '{id}'"))?;
     Ok(())
 }
