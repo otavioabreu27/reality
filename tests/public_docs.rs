@@ -2,12 +2,14 @@ mod common;
 
 use common::{
     assert_forbidden_terms_absent, assert_in_order, assert_no_legacy_vocabulary, read_at_root,
-    root, CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND,
-    GLOBAL_SCOPE_SHIFT_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND, LEGACY_MANIFEST_IMPORT_PHRASES,
-    MANIFEST_ALIAS_FLAG, MANIFEST_CREATE_DISCOVERY_COMMAND, MANIFEST_CREATE_FROM_FILE_COMMAND,
-    MANIFEST_EXPORT_COMMAND, MANIFEST_EXPORT_WORK_COMMAND, MANIFEST_REPLACE_COMMAND,
-    MANIFEST_REPLACE_SHIFT_COMMAND, MANIFEST_SHIFT_COMMAND, PLANNED_PAGES_URL, PLANNED_REPO_URL,
-    QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
+    root, ADR_0007_PATH, ALLOW_UNTRUSTED_FLAG, CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND,
+    GLOBAL_SCOPE_RESTORE_COMMAND, GLOBAL_SCOPE_SHIFT_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND,
+    LEGACY_MANIFEST_IMPORT_PHRASES, MANIFEST_ALIAS_FLAG, MANIFEST_CREATE_DISCOVERY_COMMAND,
+    MANIFEST_CREATE_FROM_FILE_COMMAND, MANIFEST_EXPORT_COMMAND, MANIFEST_EXPORT_WORK_COMMAND,
+    MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND, MANIFEST_SHIFT_COMMAND,
+    PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS,
+    SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND, SKILLMD_API_BASE, SKILLMD_API_BASE_ENV,
+    SKILLMD_INSTALL_COMMAND, SKILLMD_PROVIDER_ID, SKILL_PROVIDER_TERM,
 };
 
 #[test]
@@ -132,6 +134,31 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "content",
         "commit",
         "git_ref",
+        "content_hash",
+        "kind = \"provider\"",
+        "provider = \"skillmd\"",
+        "locator = \"owner/name\"",
+        "content_hash = \"sha256:",
+        SKILL_PROVIDER_TERM,
+        SKILLMD_PROVIDER_ID,
+        SKILLMD_INSTALL_COMMAND,
+        SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND,
+        ALLOW_UNTRUSTED_FLAG,
+        "verified",
+        "license",
+        "audit",
+        "security",
+        "dependencies",
+        "closed",
+        "telemetry",
+        "read-only",
+        "unversioned",
+        SKILLMD_API_BASE,
+        SKILLMD_API_BASE_ENV,
+        "confirmation",
+        "interactive",
+        "ADR-0007",
+        "0001–0007",
         "Git repository root",
         "filesystem root",
         "created_at",
@@ -171,6 +198,16 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
             MANIFEST_CREATE_FROM_FILE_COMMAND,
             MANIFEST_REPLACE_COMMAND,
             MANIFEST_SHIFT_COMMAND,
+        ],
+    );
+    assert_in_order(
+        "README.md",
+        &readme,
+        &[
+            "kind = \"provider\"",
+            "provider = \"skillmd\"",
+            "locator = \"owner/name\"",
+            "content_hash = \"sha256:",
         ],
     );
     assert!(
@@ -230,6 +267,13 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "Global Scope",
         "Reality Manifest",
         "0006",
+        "0007",
+        "0001–0007",
+        "Skill Provider",
+        "SkillMD",
+        "skillmd:",
+        SKILLMD_API_BASE_ENV,
+        "tests/common/fake_skillmd.rs",
         "getting-started",
     ] {
         assert!(
@@ -238,8 +282,12 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         );
     }
     assert!(
+        !contributing.contains("0001–0006"),
+        "CONTRIBUTING.md should advertise the ADR range through 0007"
+    );
+    assert!(
         !contributing.contains("0001–0005"),
-        "CONTRIBUTING.md should advertise the ADR range through 0006"
+        "CONTRIBUTING.md should advertise the ADR range through 0007"
     );
 }
 
@@ -312,6 +360,58 @@ fn changelog_records_v0_1_0_capabilities_and_identity() {
     );
 }
 
+#[test]
+fn changelog_records_unreleased_skill_provider_integration() {
+    let changelog = read_at_root("CHANGELOG.md");
+    assert_no_legacy_vocabulary("CHANGELOG.md", &changelog);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
+    assert_forbidden_terms_absent("CHANGELOG.md", &changelog, &forbidden);
+
+    let unreleased = changelog
+        .find("## [Unreleased]")
+        .expect("CHANGELOG.md should have an Unreleased section");
+    let v0_1 = changelog
+        .find("## [0.1.0] - 2026-12-21")
+        .expect("CHANGELOG.md should keep its 0.1.0 release section");
+    assert!(
+        unreleased < v0_1,
+        "CHANGELOG.md should list Unreleased before 0.1.0"
+    );
+    let section = &changelog[unreleased..v0_1];
+    for required in [
+        SKILL_PROVIDER_TERM,
+        SKILLMD_PROVIDER_ID,
+        SKILLMD_INSTALL_COMMAND,
+        ALLOW_UNTRUSTED_FLAG,
+        "kind = \"provider\"",
+        "content_hash",
+        "SkillMD",
+        "200 files",
+        "20 MB",
+        "SHA-256",
+        "verified",
+        "license",
+        "audit",
+        "security",
+        "dependencies",
+        "closed",
+        "telemetry",
+        "GET",
+        "unversioned",
+        SKILLMD_API_BASE_ENV,
+        "update",
+        "rollback",
+        "fake SkillMD",
+        "ADR-0007",
+    ] {
+        assert!(
+            section.contains(required),
+            "CHANGELOG.md Unreleased section should mention '{required}'"
+        );
+    }
+}
+
 fn definition_section<'a>(glossary: &'a str, term: &str) -> &'a str {
     let header = format!("**{term}**:");
     let start = glossary
@@ -345,7 +445,7 @@ fn glossary_defines_current_reality_and_global_scope_without_implementation_deta
     );
 
     assert!(
-        glossary.matches("_Avoid_:").count() >= 14,
+        glossary.matches("_Avoid_:").count() >= 15,
         "GLOSSARY.md should keep an _Avoid_ list for every canonical term"
     );
     for implementation_detail in [
@@ -360,6 +460,45 @@ fn glossary_defines_current_reality_and_global_scope_without_implementation_deta
             "GLOSSARY.md must stay free of implementation detail '{implementation_detail}'"
         );
     }
+}
+
+#[test]
+fn glossary_defines_skill_provider_with_avoid_notes_and_no_implementation_details() {
+    let glossary = read_at_root("GLOSSARY.md");
+    let skill_provider = definition_section(&glossary, "Skill Provider");
+    for required in [
+        "external service or protocol",
+        "Skill",
+        "explicit request",
+        "pinned provenance",
+        "SkillMD",
+        "_Avoid_:",
+        "Registry",
+        "marketplace",
+        "Skill Store",
+    ] {
+        assert!(
+            skill_provider.contains(required),
+            "Skill Provider glossary definition should contain '{required}'"
+        );
+    }
+    for implementation_detail in [
+        "rlt ",
+        "skillmd:",
+        "content_hash",
+        "--allow-untrusted",
+        "kind =",
+        "api.skillmd.com",
+    ] {
+        assert!(
+            !skill_provider.contains(implementation_detail),
+            "Skill Provider glossary definition must stay free of implementation detail '{implementation_detail}'"
+        );
+    }
+    assert!(
+        definition_section(&glossary, "Skill Store").contains("_Avoid_: Registry, marketplace"),
+        "Skill Store should keep avoiding Registry and marketplace so it stays distinct from Skill Provider"
+    );
 }
 
 #[test]
@@ -444,6 +583,11 @@ fn adr_0006_records_portable_reality_manifest_decisions_and_rejected_alternative
         "git_ref",
         "commit",
         "content_hash",
+        "provider",
+        "locator",
+        "kind = \"provider\"",
+        "Skill Provider",
+        "ADR-0007",
         "inline",
         "content",
         "created_at",
@@ -477,6 +621,72 @@ fn adr_0006_records_portable_reality_manifest_decisions_and_rejected_alternative
         assert!(
             adr6.contains(required),
             "ADR-0006 should contain '{required}'"
+        );
+    }
+}
+
+#[test]
+fn adr_0007_records_skill_provider_strategy_and_skillmd_adapter_decisions() {
+    let adr7 = read_at_root(ADR_0007_PATH);
+    assert_no_legacy_vocabulary("ADR-0007", &adr7);
+    assert_forbidden_terms_absent("ADR-0007", &adr7, &REMOVED_GLOBAL_COMMANDS);
+    for required in [
+        "Skill Provider",
+        "SkillMD",
+        "provider-neutral",
+        "strategy",
+        "adapter",
+        "kind = \"provider\"",
+        "provider",
+        "locator",
+        "content_hash",
+        "name",
+        "description",
+        "unknown fields",
+        SKILLMD_API_BASE,
+        "/api/skills/<owner>/<name>",
+        "/bundle?format=json",
+        "unversioned",
+        SKILLMD_API_BASE_ENV,
+        "GET",
+        "POST",
+        "telemetry",
+        "authentication",
+        "200 files",
+        "20 MB",
+        "traversal",
+        "symlink",
+        "binary",
+        "SKILL.md",
+        "SHA-256",
+        "provenance",
+        "verified",
+        "license",
+        "ai_audit_verdict",
+        "security_flags",
+        "dependencies",
+        "closed",
+        "ADR-0002",
+        "ADR-0006",
+        ALLOW_UNTRUSTED_FLAG,
+        "interactive",
+        "never prompts",
+        "update",
+        "rollback",
+        "up to date",
+        "description override",
+        "refusing to rename",
+        "garbage collection",
+        "offline",
+        "## Considered Options",
+        "## Consequences",
+        "Hard-code SkillMD",
+        "dedicated SkillMD kind",
+        "Auto-install",
+    ] {
+        assert!(
+            adr7.contains(required),
+            "ADR-0007 should contain '{required}'"
         );
     }
 }
