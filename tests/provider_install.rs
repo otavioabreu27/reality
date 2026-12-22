@@ -1133,6 +1133,7 @@ fn http_404_and_malformed_responses_fail_clearly_without_mutation() {
             status: 200,
             content_type: "application/json".to_string(),
             body: b"{not json".to_vec(),
+            headers: Vec::new(),
         },
     );
     let out = run_install(

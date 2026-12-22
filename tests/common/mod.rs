@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod archive;
+pub mod fake_release;
 pub mod fake_skillmd;
 pub mod pty;
 

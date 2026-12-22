@@ -92,6 +92,16 @@ impl XdgPaths {
         self.data_dir.join("bindings.toml")
     }
 
+    /// Auto-update check state file (`$XDG_DATA_HOME/reality/update-check.json`).
+    pub fn update_state_file(&self) -> PathBuf {
+        self.data_dir.join(crate::update::UPDATE_STATE_FILE_NAME)
+    }
+
+    /// Best-effort auto-update concurrency lock (`$XDG_DATA_HOME/reality/update.lock`).
+    pub fn update_lock_file(&self) -> PathBuf {
+        self.data_dir.join(crate::update::UPDATE_LOCK_FILE_NAME)
+    }
+
     /// Ensure core data directories exist on disk.
     pub fn ensure_dirs(&self) -> Result<()> {
         for dir in [
@@ -149,6 +159,11 @@ pub struct Config {
     /// Overridden by the `RLT_GIT_BASE_URL` environment variable when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_base_url: Option<String>,
+
+    /// Allow interactive invocations to check for and install newer stable releases.
+    /// Defaults to `true` so existing configuration files stay backward-compatible.
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
 }
 
 impl Default for Config {
@@ -157,6 +172,7 @@ impl Default for Config {
             default_targets: default_targets(),
             ignored_global_patterns: default_ignored_global_patterns(),
             git_base_url: None,
+            auto_update: default_auto_update(),
         }
     }
 }
@@ -197,4 +213,24 @@ fn default_targets() -> Vec<AgentTarget> {
 
 fn default_ignored_global_patterns() -> Vec<String> {
     vec!["synced".to_string()]
+}
+
+fn default_auto_update() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn auto_update_defaults_to_true_for_new_and_existing_configs() {
+        assert!(Config::default().auto_update);
+        let legacy: Config = toml::from_str("default_targets = [\"claude\"]\n")
+            .expect("parse config without auto_update");
+        assert!(legacy.auto_update);
+        let disabled: Config =
+            toml::from_str("auto_update = false\n").expect("parse config with auto_update false");
+        assert!(!disabled.auto_update);
+    }
 }
