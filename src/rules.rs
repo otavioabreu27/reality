@@ -75,9 +75,17 @@ pub fn resolve_rule_path(paths: &XdgPaths, reality_name: &str, rule: &RuleEntry)
     }
     match &rule.source {
         RuleSource::Editable { path } => path.clone(),
-        RuleSource::Store { .. } => paths
+        RuleSource::Manual { .. } => paths
             .reality_rules_dir(reality_name)
             .join(format!("{}.md", rule.slug)),
+        RuleSource::Source { content_hash, .. } => {
+            let hex = content_hash.strip_prefix("sha256:").unwrap_or(content_hash);
+            paths
+                .store_dir()
+                .join("rules")
+                .join(&rule.slug)
+                .join(format!("{hex}.md"))
+        }
     }
 }
 
@@ -140,7 +148,7 @@ pub fn add_rule(
         write_atomic(&stored_path, &raw_bytes)?;
         let resolved = stored_path.canonicalize().unwrap_or(stored_path);
         (
-            RuleSource::Store {
+            RuleSource::Manual {
                 origin: canonical_source,
                 content_hash: Some(sha256_content_hash(&raw_bytes)),
             },
@@ -199,10 +207,11 @@ pub fn remove_rule(
         .position(|r| r.slug == slug)
         .with_context(|| format!("rule '{slug}' not found in Reality '{reality_name}'"))?;
     let entry = manifest.rules.remove(idx);
+    manifest.prune_unused_sources();
 
     manifest.save(paths)?;
 
-    if matches!(entry.source, RuleSource::Store { .. }) {
+    if matches!(entry.source, RuleSource::Manual { .. }) {
         let stored_path = paths
             .reality_rules_dir(reality_name)
             .join(format!("{slug}.md"));

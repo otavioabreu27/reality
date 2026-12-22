@@ -5,31 +5,23 @@ use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    utc_now_rfc3339, validate_reality_name, DomainError, RealityManifest, RuleSource, SkillEntry,
-    SkillSource, SubagentSource,
-};
-use crate::provider::{
-    display_provider_metadata, ensure_provider_consent, resolve_provider_package,
-    store_provider_package, validate_provider_id, validate_provider_locator,
-    ProviderConsentContext,
+    utc_now_rfc3339, validate_reality_name, DomainError, RealityManifest, RuleSource, SkillSource,
+    SubagentSource,
 };
 use crate::store_txn::StoreTxn;
 use crate::ui::Ui;
 
 /// Clone `source_name` into an independent Reality `new_name`.
 ///
-/// Provider-sourced Skills are re-resolved through their Skill Provider adapter using the
-/// source Reality's pinned `content_hash`, fully validated, consent-checked, and stored
-/// immutably so a clone never points at missing or stale provider content. Non-provider
-/// sources keep their existing copy/share behavior. All resolution and copying happen under
-/// a store transaction so any failure rolls back staged store artifacts and target files.
+/// External Source references and their shared immutable snapshots are preserved without
+/// re-pinning or network access. Manual/editable content keeps its editable/shared source;
+/// Reality-local stored artifacts are copied so mutations never affect the source Reality.
 pub fn clone_reality<U: Ui>(
     paths: &XdgPaths,
     new_name: &str,
     source_name: &str,
     description_override: Option<String>,
-    allow_untrusted: bool,
-    ui: &U,
+    _ui: &U,
 ) -> Result<RealityManifest> {
     validate_reality_name(new_name)?;
     if paths.reality_manifest_file(new_name).exists() {
@@ -37,75 +29,12 @@ pub fn clone_reality<U: Ui>(
     }
     let source = RealityManifest::load(paths, source_name)?;
     let txn = StoreTxn::new();
-
-    // Resolve every provider source before mutating the target Reality tree.
-    let mut provider_entries: Vec<Option<SkillEntry>> = vec![None; source.skills.len()];
-    for (index, skill) in source.skills.iter().enumerate() {
-        let SkillSource::Provider(provenance) = &skill.source else {
-            continue;
-        };
-        validate_provider_id(&provenance.provider).with_context(|| {
-            format!(
-                "invalid Skill Provider '{}' for skill '{}' in Reality '{}'",
-                provenance.provider, skill.name, source_name
-            )
-        })?;
-        let locator = validate_provider_locator(&provenance.locator).with_context(|| {
-            format!(
-                "invalid Skill Provider locator '{}' for skill '{}' in Reality '{}'",
-                provenance.locator, skill.name, source_name
-            )
-        })?;
-        ui.step(&format!(
-            "Resolving Skill Provider package '{}:{}'",
-            provenance.provider, locator
-        ));
-        let package = ui.with_spinner(
-            &format!(
-                "Fetching Skill Provider package '{}:{}'",
-                provenance.provider, locator
-            ),
-            || {
-                resolve_provider_package(
-                    &provenance.provider,
-                    &locator,
-                    Some(&provenance.content_hash),
-                )
-            },
-        )?;
-        display_provider_metadata(ui, &package.provenance);
-        if package.name != skill.name {
-            bail!(
-                "skill '{}' in Reality '{}' does not match SKILL.md name '{}' from Skill Provider '{}:{}'",
-                skill.name,
-                source_name,
-                package.name,
-                provenance.provider,
-                locator
-            );
-        }
-        ensure_provider_consent(
-            &package.provenance,
-            allow_untrusted,
-            ProviderConsentContext::Clone {
-                source_reality: source_name,
-            },
-        )?;
-        let stored = store_provider_package(paths, &package, &txn)?;
-        provider_entries[index] =
-            Some(stored.into_entry(skill.name.clone(), skill.description.clone()));
-    }
-
     paths.ensure_dirs()?;
     let source_reality_dir = paths.reality_dir(source_name);
     let new_reality_dir = paths.reality_dir(new_name);
 
     let mut skills = Vec::with_capacity(source.skills.len());
-    for (index, skill) in source.skills.iter().enumerate() {
-        if let Some(entry) = provider_entries[index].take() {
-            skills.push(entry);
-            continue;
-        }
+    for skill in &source.skills {
         let mut cloned = skill.clone();
         if let Some(resolved) = &skill.resolved_path {
             if let Ok(rel) = resolved.strip_prefix(&source_reality_dir) {
@@ -116,15 +45,20 @@ pub fn clone_reality<U: Ui>(
                 }
                 cloned.resolved_path = Some(dst);
             }
-        } else if matches!(
-            skill.source,
-            SkillSource::LocalStore { .. } | SkillSource::Git { .. }
-        ) {
-            let src = paths.reality_skills_dir(source_name).join(&skill.name);
-            if src.exists() || is_symlink(&src) {
-                let dst = paths.reality_skills_dir(new_name).join(&skill.name);
-                txn.guard_path(&dst)?;
-                copy_entry_recursive(&src, &dst)?;
+        }
+        if let SkillSource::Source { .. } = &skill.source {
+            let Some(path) = &cloned.resolved_path else {
+                bail!(
+                    "cannot clone Reality '{source_name}': external skill '{}' has no resolved store path",
+                    skill.name
+                );
+            };
+            if !path.is_dir() {
+                bail!(
+                    "cannot clone Reality '{source_name}': shared snapshot content for skill '{}' is missing at {}",
+                    skill.name,
+                    path.display()
+                );
             }
         }
         skills.push(cloned);
@@ -141,8 +75,20 @@ pub fn clone_reality<U: Ui>(
                     copy_entry_recursive(resolved, &dst)?;
                 }
                 cloned.resolved_path = Some(dst);
+            } else if matches!(rule.source, RuleSource::Manual { .. }) {
+                let src = paths
+                    .reality_rules_dir(source_name)
+                    .join(format!("{}.md", rule.slug));
+                if src.exists() || is_symlink(&src) {
+                    let dst = paths
+                        .reality_rules_dir(new_name)
+                        .join(format!("{}.md", rule.slug));
+                    txn.guard_path(&dst)?;
+                    copy_entry_recursive(&src, &dst)?;
+                    cloned.resolved_path = Some(dst);
+                }
             }
-        } else if matches!(rule.source, RuleSource::Store { .. }) {
+        } else if matches!(rule.source, RuleSource::Manual { .. }) {
             let src = paths
                 .reality_rules_dir(source_name)
                 .join(format!("{}.md", rule.slug));
@@ -152,6 +98,22 @@ pub fn clone_reality<U: Ui>(
                     .join(format!("{}.md", rule.slug));
                 txn.guard_path(&dst)?;
                 copy_entry_recursive(&src, &dst)?;
+                cloned.resolved_path = Some(dst);
+            }
+        }
+        if let RuleSource::Source { .. } = &rule.source {
+            let Some(path) = &cloned.resolved_path else {
+                bail!(
+                    "cannot clone Reality '{source_name}': external rule '{}' has no resolved store path",
+                    rule.slug
+                );
+            };
+            if !path.is_file() {
+                bail!(
+                    "cannot clone Reality '{source_name}': shared snapshot content for rule '{}' is missing at {}",
+                    rule.slug,
+                    path.display()
+                );
             }
         }
         rules.push(cloned);
@@ -168,8 +130,20 @@ pub fn clone_reality<U: Ui>(
                     copy_entry_recursive(resolved, &dst)?;
                 }
                 cloned.resolved_path = Some(dst);
+            } else if matches!(subagent.source, SubagentSource::Manual { .. }) {
+                let src = paths
+                    .reality_subagents_dir(source_name)
+                    .join(format!("{}.md", subagent.name));
+                if src.exists() || is_symlink(&src) {
+                    let dst = paths
+                        .reality_subagents_dir(new_name)
+                        .join(format!("{}.md", subagent.name));
+                    txn.guard_path(&dst)?;
+                    copy_entry_recursive(&src, &dst)?;
+                    cloned.resolved_path = Some(dst);
+                }
             }
-        } else if matches!(subagent.source, SubagentSource::Store { .. }) {
+        } else if matches!(subagent.source, SubagentSource::Manual { .. }) {
             let src = paths
                 .reality_subagents_dir(source_name)
                 .join(format!("{}.md", subagent.name));
@@ -182,6 +156,21 @@ pub fn clone_reality<U: Ui>(
                 cloned.resolved_path = Some(dst);
             }
         }
+        if let SubagentSource::Source { .. } = &subagent.source {
+            let Some(path) = &cloned.resolved_path else {
+                bail!(
+                    "cannot clone Reality '{source_name}': external subagent '{}' has no resolved store path",
+                    subagent.name
+                );
+            };
+            if !path.is_file() {
+                bail!(
+                    "cannot clone Reality '{source_name}': shared snapshot content for subagent '{}' is missing at {}",
+                    subagent.name,
+                    path.display()
+                );
+            }
+        }
         subagents.push(cloned);
     }
 
@@ -189,11 +178,13 @@ pub fn clone_reality<U: Ui>(
         name: new_name.to_string(),
         description: description_override.or_else(|| source.description.clone()),
         created_at: utc_now_rfc3339(),
+        sources: source.sources.clone(),
         skills,
         rules,
         subagents,
     };
     let manifest_toml = manifest.to_toml_string()?;
+    txn.guard_path(&paths.reality_dir(new_name))?;
     txn.write_atomic(
         &paths.reality_manifest_file(new_name),
         manifest_toml.as_bytes(),

@@ -95,19 +95,23 @@ fn update_provider_changed_content_updates_store_manifest_projections_packages_a
     assert_eq!(item["content_hash"], hash_v2);
 
     let manifest_v2 = parse_toml_file(&env.reality_manifest_path("work"));
+    assert_eq!(manifest_v2["sources"][0]["kind"].as_str(), Some("provider"));
+    assert_eq!(
+        manifest_v2["sources"][0]["provider"].as_str(),
+        Some("skillmd")
+    );
+    assert_eq!(
+        manifest_v2["sources"][0]["locator"].as_str(),
+        Some("acme/live")
+    );
     let entry = &manifest_v2["skills"][0];
-    assert_eq!(entry["source"]["kind"].as_str(), Some("provider"));
-    assert_eq!(entry["source"]["provider"].as_str(), Some("skillmd"));
-    assert_eq!(entry["source"]["locator"].as_str(), Some("acme/live"));
+    assert_eq!(entry["source"]["kind"].as_str(), Some("source"));
+    assert_eq!(entry["source"]["source"], manifest_v1["sources"][0]["id"]);
     assert_eq!(
         entry["source"]["content_hash"].as_str(),
         Some(hash_v2.as_str())
     );
-    assert_eq!(entry["source"]["license"].as_str(), Some("Apache-2.0"));
-    assert_eq!(
-        entry["source"]["commit_sha"].as_str(),
-        Some("fedcba9876543210fedcba9876543210fedcba98")
-    );
+    assert_eq!(entry["source"]["revision"].as_str(), Some(hash_v2.as_str()));
     assert_eq!(entry["description"].as_str(), Some("Live v2"));
     let new_store_v2 = store_dir_for(&env, "live-skill", &hash_v2);
     assert_eq!(
@@ -147,6 +151,21 @@ fn update_provider_changed_content_updates_store_manifest_projections_packages_a
         .success()
         .stdout(predicate::str::contains(hash_v2.as_str()))
         .stdout(predicate::str::contains("license: Apache-2.0"));
+    let packages_json = common::parse_json(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["packages", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(packages_json[0]["provenance"]["license"], "Apache-2.0");
+    assert_eq!(
+        packages_json[0]["provenance"]["commit_sha"],
+        "fedcba9876543210fedcba9876543210fedcba98"
+    );
+    assert_eq!(packages_json[0]["source_revision"], hash_v2);
     env.rlt()
         .current_dir(&ws)
         .args(["doctor"])
@@ -280,6 +299,7 @@ fn update_provider_unchanged_content_is_up_to_date_noop_and_refreshes_metadata_o
 
     // Metadata-only changes refresh the persisted provenance snapshot without storing or
     // re-projecting changed content.
+    let content_store_before = snapshot_tree(&env.data_home.join("reality/store/skills"));
     let mut metadata_v2 = safe_metadata("acme/stable");
     metadata_v2["license"] = json!("BSD-3-Clause");
     metadata_v2["commit_sha"] = json!("1111111111111111111111111111111111111111");
@@ -302,19 +322,27 @@ fn update_provider_unchanged_content_is_up_to_date_noop_and_refreshes_metadata_o
     assert_eq!(report["items"][0]["content_hash"], hash_v1);
     assert_eq!(report["refreshed_workspaces"], 0);
     assert_eq!(report["refreshed_global"], false);
-    let manifest_after = parse_toml_file(&manifest_path);
-    let source = &manifest_after["skills"][0]["source"];
-    assert_eq!(source["content_hash"].as_str(), Some(hash_v1.as_str()));
-    assert_eq!(source["license"].as_str(), Some("BSD-3-Clause"));
-    assert_eq!(
-        source["commit_sha"].as_str(),
-        Some("1111111111111111111111111111111111111111")
+    assert_eq!(fs::read(&manifest_path).unwrap(), manifest_before);
+    let packages_json = common::parse_json(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["packages", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
     );
-    assert_eq!(source["verified"].as_bool(), Some(false));
+    assert_eq!(packages_json[0]["content_hash"], hash_v1);
+    assert_eq!(packages_json[0]["provenance"]["license"], "BSD-3-Clause");
     assert_eq!(
-        snapshot_tree(&env.data_home.join("reality/store")),
-        store_before,
-        "metadata-only update must not add store entries"
+        packages_json[0]["provenance"]["commit_sha"],
+        "1111111111111111111111111111111111111111"
+    );
+    assert_eq!(packages_json[0]["provenance"]["verified"], false);
+    assert_eq!(
+        snapshot_tree(&env.data_home.join("reality/store/skills")),
+        content_store_before,
+        "content store entries are unchanged for metadata-only refresh"
     );
     assert_eq!(snapshot_tree(&ws), ws_before);
     assert_eq!(
@@ -324,7 +352,7 @@ fn update_provider_unchanged_content_is_up_to_date_noop_and_refreshes_metadata_o
 }
 
 #[test]
-fn update_provider_risky_package_requires_allow_untrusted_and_never_prompts() {
+fn update_provider_risky_package_is_accepted_with_warnings_and_provenance() {
     let env = TestEnv::new();
     let ws = setup_reality(&env);
     let (server, routes) = dynamic_server();
@@ -347,10 +375,6 @@ fn update_provider_risky_package_requires_allow_untrusted_and_never_prompts() {
         String::from_utf8_lossy(&install.stderr)
     );
     let manifest_path = env.reality_manifest_path("work");
-    let store_before = snapshot_tree(&env.data_home.join("reality/store"));
-    let realities_before = snapshot_tree(&env.data_home.join("reality/realities"));
-    let bindings_before = fs::read(env.data_home.join("reality/bindings.toml")).unwrap_or_default();
-    let ws_before = snapshot_tree(&ws);
 
     let risky_metadata = metadata_json(
         "acme/risky-update",
@@ -369,89 +393,41 @@ fn update_provider_risky_package_requires_allow_untrusted_and_never_prompts() {
         risky_metadata,
     );
 
-    // Updates are non-interactive and fail before mutation without --allow-untrusted.
-    let failed = run_update(&env, &base, &ws, &["update"]);
-    assert!(!failed.status.success(), "risky update should fail");
-    let stderr = String::from_utf8_lossy(&failed.stderr);
-    for needle in [
-        "--allow-untrusted",
-        "risky",
-        "executes_scripts",
-        "network_calls",
-        "caution",
-    ] {
-        assert!(
-            stderr.contains(needle),
-            "risky update stderr missing '{needle}':\n{stderr}"
-        );
-    }
-    let stdout = String::from_utf8_lossy(&failed.stdout);
-    for expected in [
-        "provider: skillmd",
-        "locator: acme/risky-update",
-        "verified: false",
-        "license: Apache-2.0",
-        "ai_audit_verdict: caution",
-        "executes_scripts",
-        "network_calls",
-    ] {
-        assert!(
-            stdout.contains(expected),
-            "risky update metadata summary missing '{expected}':\n{stdout}"
-        );
-    }
-    assert_eq!(
-        snapshot_tree(&env.data_home.join("reality/store")),
-        store_before
-    );
-    assert_eq!(
-        snapshot_tree(&env.data_home.join("reality/realities")),
-        realities_before
-    );
-    assert_eq!(
-        fs::read(env.data_home.join("reality/bindings.toml")).unwrap_or_default(),
-        bindings_before
-    );
-    assert_eq!(snapshot_tree(&ws), ws_before);
-
-    // Explicit --allow-untrusted commits the risky update.
-    let ok = run_update(&env, &base, &ws, &["update", "--allow-untrusted", "--json"]);
+    // Updates trust the user's source selection but still display metadata and risk warnings.
+    let out = run_update(&env, &base, &ws, &["update", "--json"]);
     assert!(
-        ok.status.success(),
-        "risky update with --allow-untrusted failed: {}",
-        String::from_utf8_lossy(&ok.stderr)
+        out.status.success(),
+        "risky update should succeed without a consent gate: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    let report: Value = serde_json::from_slice(&ok.stdout).expect("parse update json");
+    let report: Value = serde_json::from_slice(&out.stdout).expect("parse update json");
     assert_eq!(report["updated_count"], 1);
     assert_eq!(report["items"][0]["status"], "updated");
     let manifest = parse_toml_file(&manifest_path);
-    let source = &manifest["skills"][0]["source"];
-    assert_eq!(source["license"].as_str(), Some("Apache-2.0"));
-    assert_eq!(source["ai_audit_verdict"].as_str(), Some("caution"));
-    assert_eq!(source["verified"].as_bool(), Some(false));
-    let flags: Vec<&str> = source["security_flags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| value.as_str().unwrap())
-        .collect();
-    assert_eq!(flags, vec!["executes_scripts", "network_calls"]);
+    assert_eq!(
+        manifest["skills"][0]["source"]["kind"].as_str(),
+        Some("source")
+    );
     assert_eq!(
         fs::read(ws.join(".agents/skills/risky-update/SKILL.md")).unwrap(),
         v2
     );
-    env.rlt()
+    let packages_out = env
+        .rlt()
         .current_dir(&ws)
         .args(["packages", "--json"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "\"ai_audit_verdict\": \"caution\"",
-        ))
-        .stdout(predicate::str::contains("executes_scripts"));
-    assert_only_get_requests(&server.requests());
+        .success();
+    let packages = common::parse_json(&packages_out.get_output().stdout);
+    assert_eq!(packages[0]["provenance"]["license"], "Apache-2.0");
+    assert_eq!(packages[0]["provenance"]["ai_audit_verdict"], "caution");
+    assert_eq!(packages[0]["provenance"]["verified"], false);
+    assert_eq!(
+        packages[0]["provenance"]["security_flags"],
+        json!(["executes_scripts", "network_calls"])
+    );
 
-    // A later newly resolved safe package no longer requires the flag.
+    // Human output still displays metadata/risk warnings.
     let safe_v3 = register_single(
         &routes,
         "acme/risky-update",
@@ -460,18 +436,28 @@ fn update_provider_risky_package_requires_allow_untrusted_and_never_prompts() {
         "# Safe v3",
         safe_metadata("acme/risky-update"),
     );
-    let ok = run_update(&env, &base, &ws, &["update", "--json"]);
-    assert!(
-        ok.status.success(),
-        "safe update after risky install should not require flag: {}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
-    let report: Value = serde_json::from_slice(&ok.stdout).expect("parse update json");
-    assert_eq!(report["updated_count"], 1);
+    let human = run_update(&env, &base, &ws, &["update"]);
+    assert!(human.status.success());
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    for needle in [
+        "provider: skillmd",
+        "locator: acme/risky-update",
+        "license: MIT",
+    ] {
+        assert!(
+            stdout.contains(needle),
+            "human update output missing '{needle}':\n{stdout}"
+        );
+    }
+    let report: Value =
+        serde_json::from_slice(&run_update(&env, &base, &ws, &["update", "--json"]).stdout)
+            .expect("parse update json");
+    assert_eq!(report["updated_count"], 0);
     assert_eq!(
         fs::read(ws.join(".agents/skills/risky-update/SKILL.md")).unwrap(),
         safe_v3
     );
+    assert_only_get_requests(&server.requests());
 }
 
 struct RollbackSnapshot {
@@ -561,14 +547,28 @@ fn update_provider_failures_roll_back_store_manifest_bindings_and_projections() 
         state.assert_unchanged(&env, &ws, label);
     };
 
-    // Metadata fetch 404.
+    // Metadata fetch 404 falls back to the cached latest snapshot with a clear warning.
     routes
         .lock()
         .expect("lock routes")
         .remove("/api/skills/acme/rollback");
-    assert_failure(&["update", "--json"], &["404", "metadata"], "metadata-404");
+    let offline_meta = run_update(&env, &base, &ws, &["update", "--json"]);
+    assert!(
+        offline_meta.status.success(),
+        "offline metadata fallback should succeed: {}",
+        String::from_utf8_lossy(&offline_meta.stderr)
+    );
+    let offline_report: Value =
+        serde_json::from_slice(&offline_meta.stdout).expect("parse offline update json");
+    assert_eq!(
+        offline_report["warnings"].as_array().map(|a| a.len()),
+        Some(1)
+    );
+    assert_eq!(offline_report["sources"][0]["status"], "offline-fallback");
+    assert_eq!(offline_report["updated_count"], 0);
+    state.assert_unchanged(&env, &ws, "metadata-404-offline-cache");
 
-    // Bundle HTTP 500.
+    // Bundle HTTP 500 also uses the cached latest snapshot with a warning.
     register_skill(
         &routes,
         "acme/rollback",
@@ -580,7 +580,23 @@ fn update_provider_failures_roll_back_store_manifest_bindings_and_projections() 
         "/api/skills/acme/rollback/bundle?format=json",
         FakeResponse::status_bytes(500, "server error"),
     );
-    assert_failure(&["update", "--json"], &["HTTP 500", "bundle"], "bundle-500");
+    let offline_bundle = run_update(&env, &base, &ws, &["update", "--json"]);
+    assert!(
+        offline_bundle.status.success(),
+        "offline bundle fallback should succeed: {}",
+        String::from_utf8_lossy(&offline_bundle.stderr)
+    );
+    let offline_report: Value =
+        serde_json::from_slice(&offline_bundle.stdout).expect("parse offline update json");
+    let warnings = offline_report["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].as_str().unwrap().contains("HTTP 500")
+            && warnings[0].as_str().unwrap().contains("cached snapshot"),
+        "{offline_report}"
+    );
+    assert_eq!(offline_report["sources"][0]["status"], "offline-fallback");
+    state.assert_unchanged(&env, &ws, "bundle-500-offline-cache");
 
     // Package validation failure (missing required SKILL.md description).
     let bad_md = b"---\nname: rollback-skill\n---\n\n# Missing description\n".to_vec();
@@ -633,28 +649,6 @@ fn update_provider_failures_roll_back_store_manifest_bindings_and_projections() 
         "integrity",
     );
 
-    // Risky resolved package without consent.
-    register_single(
-        &routes,
-        "acme/rollback",
-        "rollback-skill",
-        "Rollback risky v2",
-        "# Rollback risky v2",
-        metadata_json(
-            "acme/rollback",
-            true,
-            Some("MIT"),
-            &["reads_secrets"],
-            Some("pass"),
-            &[],
-        ),
-    );
-    assert_failure(
-        &["update", "--json"],
-        &["risky", "--allow-untrusted", "reads_secrets"],
-        "consent",
-    );
-
     // Resolved package name mismatch refuses silent rename.
     register_single(
         &routes,
@@ -666,7 +660,7 @@ fn update_provider_failures_roll_back_store_manifest_bindings_and_projections() 
     );
     assert_failure(
         &["update", "--json"],
-        &["does not match", "refusing to rename", "renamed-skill"],
+        &["rollback-skill", "renamed-skill", "no longer exists"],
         "name-mismatch",
     );
 
@@ -763,8 +757,16 @@ fn update_provider_displays_metadata_summary_and_dependency_warning() {
         stderr.contains("acme/dependency-skill") && stderr.contains("does not install"),
         "dependency warning missing from update stderr:\n{stderr}"
     );
-    let manifest = parse_toml_file(&env.reality_manifest_path("work"));
-    let dependencies: Vec<&str> = manifest["skills"][0]["source"]["dependencies"]
+    let packages = common::parse_json(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["packages", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let dependencies: Vec<&str> = packages[0]["provenance"]["dependencies"]
         .as_array()
         .unwrap()
         .iter()
@@ -783,9 +785,13 @@ fn provider_manifest_with_descriptions(
     entries: &[(&str, &str, Option<&str>)],
 ) -> String {
     let mut body = format!("name = \"{name}\"\n");
-    for (skill_name, locator, description) in entries {
+    for (index, (skill_name, locator, description)) in entries.iter().enumerate() {
+        let source_id = format!("provider-src-{index}");
         body.push_str(&format!(
-            "\n[[skills]]\nname = \"{skill_name}\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"{locator}\"\n"
+            "\n[[sources]]\nid = \"{source_id}\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"{locator}\"\n"
+        ));
+        body.push_str(&format!(
+            "\n[[skills]]\nname = \"{skill_name}\"\nkind = \"source\"\nsource = \"{source_id}\"\n"
         ));
         if let Some(description) = description {
             body.push_str(&format!("description = \"{description}\"\n"));
@@ -878,8 +884,7 @@ fn update_provider_filters_all_skill_multiple_realities_and_preserves_descriptio
         .args(["shift", "other"])
         .assert()
         .success();
-    let other_manifest_before = fs::read(env.reality_manifest_path("other")).unwrap();
-    let other_ws_before = snapshot_tree(&other_ws);
+    let other_manifest_v1 = fs::read(env.reality_manifest_path("other")).unwrap();
     assert_eq!(
         fs::read(other_ws.join(".agents/skills/alpha/SKILL.md")).unwrap(),
         alpha_v1
@@ -945,14 +950,23 @@ fn update_provider_filters_all_skill_multiple_realities_and_preserves_descriptio
         fs::read(env.home.join(".agents/skills/beta/SKILL.md")).unwrap(),
         beta_v2
     );
+    // Shared Source semantics: the other Reality references the same provider Source
+    // and is reconciled to the same shared latest content and projection.
+    let other_manifest_v2 = fs::read(env.reality_manifest_path("other")).unwrap();
+    assert_ne!(other_manifest_v2, other_manifest_v1);
+    let other_runtime = parse_toml_file(&env.reality_manifest_path("other"));
     assert_eq!(
-        fs::read(env.reality_manifest_path("other")).unwrap(),
-        other_manifest_before,
-        "other Realities must remain untouched"
+        other_runtime["skills"][0]["source"]["content_hash"].as_str(),
+        manifest["skills"][0]["source"]["content_hash"].as_str()
     );
-    assert_eq!(snapshot_tree(&other_ws), other_ws_before);
+    assert_eq!(
+        fs::read(other_ws.join(".agents/skills/alpha/SKILL.md")).unwrap(),
+        alpha_v2
+    );
 
-    // Explicit single-skill target updates only that skill.
+    // Explicit single-skill target updates only that Source in the target Reality while
+    // still reconciling every Reality that references the same shared Source.
+    let _ = other_manifest_v2;
     let alpha_v3 = register_single(
         &routes,
         "acme/alpha",
@@ -998,6 +1012,16 @@ fn update_provider_filters_all_skill_multiple_realities_and_preserves_descriptio
         manifest["skills"][1]["description"].as_str(),
         Some("Beta v2")
     );
+    let other_after_filtered = fs::read(env.reality_manifest_path("other")).unwrap();
+    assert_eq!(
+        parse_toml_file(&env.reality_manifest_path("other"))["skills"][0]["source"]["content_hash"]
+            .as_str(),
+        manifest["skills"][0]["source"]["content_hash"].as_str()
+    );
+    assert_eq!(
+        fs::read(other_ws.join(".agents/skills/alpha/SKILL.md")).unwrap(),
+        alpha_v3
+    );
 
     // Subsequent all-skill update reports alpha up-to-date and updates beta.
     let out = run_update(&env, &base, &ws, &["update", "--json"]);
@@ -1019,7 +1043,8 @@ fn update_provider_filters_all_skill_multiple_realities_and_preserves_descriptio
     );
     assert_eq!(
         fs::read(env.reality_manifest_path("other")).unwrap(),
-        other_manifest_before
+        other_after_filtered,
+        "reconciling beta's separate Source must not change the other Reality"
     );
 
     // Local/editable skills remain non-updatable when explicitly targeted.
@@ -1044,7 +1069,7 @@ fn update_provider_filters_all_skill_multiple_realities_and_preserves_descriptio
     assert!(!failed.status.success());
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(
-        stderr.contains("not a Git-backed or Skill Provider skill"),
+        stderr.contains("manual/editable") && stderr.contains("external Source"),
         "stderr:\n{stderr}"
     );
     assert_only_get_requests(&server.requests());
@@ -1169,13 +1194,14 @@ fn update_rejects_unknown_provider_and_invalid_locator_without_requests_or_mutat
     assert_eq!(server.requests().len(), requests_before);
     state.assert_unchanged(&env, &ws, "invalid-locator");
 
-    // Restore valid manifest and confirm update help documents --allow-untrusted and update scope.
+    // Restore valid manifest and confirm update help documents shared-refresh semantics and scope.
     fs::write(&manifest_path, valid_manifest).unwrap();
     let help = env.rlt().args(["update", "--help"]).assert().success();
     let help_text = String::from_utf8_lossy(&help.get_output().stdout).to_string();
     for needle in [
-        "--allow-untrusted",
-        "Skill Provider",
+        "external Sources",
+        "shared latest",
+        "every Reality",
         "--reality",
         "--global",
         "Global Scope",
@@ -1233,15 +1259,20 @@ fn update_all_skill_resolves_providers_before_mutating_when_a_later_provider_fai
         "# First v2",
         safe_metadata("acme/first"),
     );
-    routes
-        .lock()
-        .expect("lock routes")
-        .remove("/api/skills/acme/second");
+    register_skill(
+        &routes,
+        "acme/second",
+        safe_metadata("acme/second"),
+        bundle_json(
+            "acme/second",
+            vec![inline_entry("README.md", b"missing SKILL.md")],
+        ),
+    );
     let failed = run_update(&env, &base, &ws, &["update", "--json"]);
     assert!(!failed.status.success());
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(
-        stderr.contains("second") && stderr.contains("404"),
+        stderr.contains("second") && stderr.contains("SKILL.md"),
         "stderr:\n{stderr}"
     );
     state.assert_unchanged(&env, &ws, "multi-provider-atomic-failure");

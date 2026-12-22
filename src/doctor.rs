@@ -7,12 +7,14 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    BindingsState, RealityManifest, RuleSource, SkillSource, SubagentSource, WorkspaceBinding,
+    BindingsState, RealityManifest, RuleSource, SkillSource, SourceDeclaration, SubagentSource,
+    WorkspaceBinding,
 };
 use crate::projection::{
     compute_desired_entries, compute_desired_rendered_files, find_git_info_exclude, is_git_tracked,
     reconcile_workspace, GIT_EXCLUDE_END, GIT_EXCLUDE_START,
 };
+use crate::source::{load_latest_snapshot, load_registry};
 use crate::targets::ProjectionScope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -487,6 +489,11 @@ fn check_reality_sources(
     findings: &mut Vec<DiagnosticFinding>,
 ) {
     let scope = format!("reality:{}", reality.name);
+    let registry = load_registry(paths).ok();
+
+    for declaration in &reality.sources {
+        check_source_declaration(paths, &scope, declaration, registry.as_ref(), findings);
+    }
 
     for skill in &reality.skills {
         let (code_missing, source_path, hint) = match &skill.source {
@@ -495,25 +502,39 @@ fn check_reality_sources(
                 skill.resolved_path.clone().unwrap_or_else(|| path.clone()),
                 "Restore the editable skill directory or uninstall it from the reality.",
             ),
-            SkillSource::LocalStore { .. } | SkillSource::Git { .. } => (
-                "missing_store_skill",
+            SkillSource::Manual { origin, .. } => (
+                "missing_manual_skill",
                 skill
                     .resolved_path
                     .clone()
-                    .unwrap_or_else(|| paths.reality_skills_dir(&reality.name).join(&skill.name)),
-                "Reinstall the skill into the reality to restore its store entry.",
+                    .unwrap_or_else(|| origin.clone()),
+                "Reinstall the skill into the reality to restore its stored copy.",
             ),
-            SkillSource::Provider(provenance) => (
-                "missing_store_skill",
-                skill.resolved_path.clone().unwrap_or_else(|| {
-                    crate::projection::provider_store_path(
-                        paths,
-                        &skill.name,
-                        &provenance.content_hash,
-                    )
-                }),
-                "Reinstall the provider Skill into the reality to restore its store entry.",
-            ),
+            SkillSource::Source { source, .. } => {
+                if !reality.sources.iter().any(|decl| decl.id() == source) {
+                    findings.push(DiagnosticFinding {
+                        code: "unknown_source_reference".to_string(),
+                        status: CheckStatus::Error,
+                        scope: scope.clone(),
+                        message: format!(
+                            "Skill '{}' references unknown source '{}'",
+                            skill.name, source
+                        ),
+                        path: None,
+                        hint: Some(
+                            "Re-import or recreate the Reality from a valid manifest.".to_string(),
+                        ),
+                    });
+                }
+                (
+                    "missing_source_skill",
+                    skill
+                        .resolved_path
+                        .clone()
+                        .unwrap_or_else(|| paths.store_dir().join("skills").join(&skill.name)),
+                    "Run `rlt shift` or `rlt update` while online to restore the shared snapshot.",
+                )
+            }
         };
 
         if source_path.exists() {
@@ -544,15 +565,35 @@ fn check_reality_sources(
                 rule.resolved_path.clone().unwrap_or_else(|| path.clone()),
                 "Restore the editable rule file or remove it from the reality.",
             ),
-            RuleSource::Store { .. } => (
-                "missing_store_rule",
-                rule.resolved_path.clone().unwrap_or_else(|| {
-                    paths
-                        .reality_rules_dir(&reality.name)
-                        .join(format!("{}.md", rule.slug))
-                }),
-                "Re-add the rule to the reality to restore its store entry.",
+            RuleSource::Manual { origin, .. } => (
+                "missing_manual_rule",
+                rule.resolved_path.clone().unwrap_or_else(|| origin.clone()),
+                "Re-add the rule to the reality to restore its stored copy.",
             ),
+            RuleSource::Source { source, .. } => {
+                if !reality.sources.iter().any(|decl| decl.id() == source) {
+                    findings.push(DiagnosticFinding {
+                        code: "unknown_source_reference".to_string(),
+                        status: CheckStatus::Error,
+                        scope: scope.clone(),
+                        message: format!(
+                            "Rule '{}' references unknown source '{}'",
+                            rule.slug, source
+                        ),
+                        path: None,
+                        hint: Some(
+                            "Re-import or recreate the Reality from a valid manifest.".to_string(),
+                        ),
+                    });
+                }
+                (
+                    "missing_source_rule",
+                    rule.resolved_path
+                        .clone()
+                        .unwrap_or_else(|| paths.store_dir().join("rules").join(&rule.slug)),
+                    "Run `rlt shift` or `rlt update` while online to restore the shared snapshot.",
+                )
+            }
         };
 
         if source_path.exists() {
@@ -586,15 +627,38 @@ fn check_reality_sources(
                     .unwrap_or_else(|| path.clone()),
                 "Restore the editable subagent file or remove it from the reality.",
             ),
-            SubagentSource::Store { .. } => (
-                "missing_store_subagent",
-                subagent.resolved_path.clone().unwrap_or_else(|| {
-                    paths
-                        .reality_subagents_dir(&reality.name)
-                        .join(format!("{}.md", subagent.name))
-                }),
-                "Re-add the subagent to the reality to restore its store entry.",
+            SubagentSource::Manual { origin, .. } => (
+                "missing_manual_subagent",
+                subagent
+                    .resolved_path
+                    .clone()
+                    .unwrap_or_else(|| origin.clone()),
+                "Re-add the subagent to the reality to restore its stored copy.",
             ),
+            SubagentSource::Source { source, .. } => {
+                if !reality.sources.iter().any(|decl| decl.id() == source) {
+                    findings.push(DiagnosticFinding {
+                        code: "unknown_source_reference".to_string(),
+                        status: CheckStatus::Error,
+                        scope: scope.clone(),
+                        message: format!(
+                            "Subagent '{}' references unknown source '{}'",
+                            subagent.name, source
+                        ),
+                        path: None,
+                        hint: Some(
+                            "Re-import or recreate the Reality from a valid manifest.".to_string(),
+                        ),
+                    });
+                }
+                (
+                    "missing_source_subagent",
+                    subagent.resolved_path.clone().unwrap_or_else(|| {
+                        paths.store_dir().join("subagents").join(&subagent.name)
+                    }),
+                    "Run `rlt shift` or `rlt update` while online to restore the shared snapshot.",
+                )
+            }
         };
 
         if source_path.exists() {
@@ -635,5 +699,100 @@ fn check_reality_sources(
                 hint: Some(hint.to_string()),
             });
         }
+    }
+}
+
+fn check_source_declaration(
+    paths: &XdgPaths,
+    scope: &str,
+    declaration: &SourceDeclaration,
+    registry: Option<&crate::source::SourceRegistry>,
+    findings: &mut Vec<DiagnosticFinding>,
+) {
+    let descriptor = declaration.descriptor();
+    let identity = descriptor.identity();
+    let entry = registry.and_then(|reg| reg.find(&descriptor));
+    let Some(entry) = entry else {
+        findings.push(DiagnosticFinding {
+            code: "missing_source_snapshot".to_string(),
+            status: CheckStatus::Error,
+            scope: scope.to_string(),
+            message: format!(
+                "Source '{}' has no cached snapshot; run `rlt shift` or `rlt update` while online",
+                identity
+            ),
+            path: None,
+            hint: Some(
+                "Fetch the Source while upstream is reachable to populate the shared cache."
+                    .to_string(),
+            ),
+        });
+        return;
+    };
+
+    match load_latest_snapshot(paths, &descriptor) {
+        Ok(Some(snapshot)) => {
+            let message = format!(
+                "Source '{}' snapshot is cached at revision {} ({})",
+                identity,
+                crate::domain::short_hash(&snapshot.revision),
+                snapshot.snapshot_hash
+            );
+            if entry.latest.status == crate::source::RefreshStatus::OfflineFallback {
+                findings.push(DiagnosticFinding {
+                    code: "source_offline_cache".to_string(),
+                    status: CheckStatus::Warning,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{}; last refresh used cached snapshot: {}",
+                        message,
+                        entry
+                            .latest
+                            .warning
+                            .as_deref()
+                            .unwrap_or("upstream unavailable")
+                    ),
+                    path: None,
+                    hint: Some(
+                        "Run `rlt shift` or `rlt update` when upstream is reachable to refresh."
+                            .to_string(),
+                    ),
+                });
+            } else {
+                findings.push(DiagnosticFinding {
+                    code: "source_snapshot_ok".to_string(),
+                    status: CheckStatus::Ok,
+                    scope: scope.to_string(),
+                    message,
+                    path: None,
+                    hint: None,
+                });
+            }
+        }
+        Ok(None) => findings.push(DiagnosticFinding {
+            code: "missing_source_snapshot".to_string(),
+            status: CheckStatus::Error,
+            scope: scope.to_string(),
+            message: format!(
+                "Source '{}' has no cached snapshot; run `rlt shift` or `rlt update` while online",
+                identity
+            ),
+            path: None,
+            hint: Some("Fetch the Source while upstream is reachable.".to_string()),
+        }),
+        Err(err) => findings.push(DiagnosticFinding {
+            code: "invalid_source_snapshot".to_string(),
+            status: CheckStatus::Error,
+            scope: scope.to_string(),
+            message: format!(
+                "Source '{}' cached snapshot failed integrity validation: {err:#}",
+                identity
+            ),
+            path: None,
+            hint: Some(
+                "Run `rlt shift` or `rlt update` while online to fetch a fresh snapshot."
+                    .to_string(),
+            ),
+        }),
     }
 }

@@ -4,60 +4,49 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
-use crate::domain::{RealityManifest, RuleSource, SkillSource, SubagentSource};
+use crate::domain::{
+    RealityManifest, RuleSource, SkillSource, SourceDeclaration, SourceDescriptor, SubagentSource,
+};
 use crate::manifest::paths::{
     absolute_normalized, canonical_local_source, relative_path, LocalSourceKind,
 };
-use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill, PortableSubagent};
+use crate::manifest::schema::{
+    PortableManifest, PortableRule, PortableSkill, PortableSubagent, MANIFEST_SCHEMA_VERSION,
+};
 use crate::rules::resolve_rule_path;
 use crate::subagents::{parse_subagent, render_canonical_subagent, resolve_subagent_path};
 
 /// Build a portable Reality Manifest from internal runtime state.
 ///
-/// Local/editable paths are emitted relative to `base_dir` (the output file's parent
-/// directory, or the current working directory for stdout). Stored rules are inlined as
-/// Markdown content. Missing local sources or unreadable stored rules fail clearly.
+/// Manual/editable paths are emitted relative to `base_dir` (the output file's parent
+/// directory, or the current working directory for stdout). External Sources are
+/// exported as declarations without resolved revisions or content hashes (latest-always).
 pub fn export_reality(
     paths: &XdgPaths,
     reality: &RealityManifest,
     base_dir: &Path,
 ) -> Result<PortableManifest> {
     let base = absolute_normalized(base_dir)?;
+
+    let mut sources = Vec::with_capacity(reality.sources.len());
+    for declaration in &reality.sources {
+        validate_export_source(declaration)?;
+        sources.push(declaration.clone());
+    }
+    sources.sort_by(|a, b| a.id().cmp(b.id()));
+
     let mut skills = Vec::with_capacity(reality.skills.len());
     for skill in &reality.skills {
         let portable = match &skill.source {
-            SkillSource::Git {
-                url,
-                subpath,
-                git_ref,
-                commit,
-                content_hash,
-            } => {
-                if url.trim().is_empty() {
-                    bail!("cannot export skill '{}': git url is empty", skill.name);
-                }
-                if commit.trim().is_empty() {
-                    bail!("cannot export skill '{}': git commit is empty", skill.name);
-                }
-                PortableSkill::Git {
-                    name: skill.name.clone(),
-                    description: skill.description.clone(),
-                    url: url.clone(),
-                    subpath: subpath.clone(),
-                    git_ref: git_ref.clone(),
-                    commit: Some(commit.clone()),
-                    content_hash: content_hash.clone(),
-                }
-            }
-            SkillSource::LocalStore {
+            SkillSource::Manual {
                 origin,
                 content_hash,
             } => {
-                let label = format!("local-store skill '{}' source path", skill.name);
+                let label = format!("manual skill '{}' source path", skill.name);
                 let origin = canonical_local_source(origin, LocalSourceKind::Directory, &label)?;
                 let relative = relative_path(&base, &origin)
                     .with_context(|| format!("cannot export skill '{}'", skill.name))?;
-                PortableSkill::LocalStore {
+                PortableSkill::Manual {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
                     origin: relative,
@@ -75,53 +64,12 @@ pub fn export_reality(
                     path: relative,
                 }
             }
-            SkillSource::Provider(provenance) => {
-                if provenance.provider.trim().is_empty() {
-                    bail!(
-                        "cannot export skill '{}': provider id cannot be empty",
-                        skill.name
-                    );
-                }
-                crate::provider::validate_provider_id(&provenance.provider).with_context(|| {
-                    format!(
-                        "cannot export skill '{}': invalid provider id '{}'",
-                        skill.name, provenance.provider
-                    )
-                })?;
-                if provenance.locator.trim().is_empty() {
-                    bail!(
-                        "cannot export skill '{}': provider locator cannot be empty",
-                        skill.name
-                    );
-                }
-                crate::provider::validate_provider_locator(&provenance.locator).with_context(
-                    || {
-                        format!(
-                            "cannot export skill '{}': invalid provider locator for '{}'",
-                            skill.name, provenance.provider
-                        )
-                    },
-                )?;
-                if provenance.content_hash.trim().is_empty() {
-                    bail!(
-                        "cannot export skill '{}': provider content_hash cannot be empty",
-                        skill.name
-                    );
-                }
-                crate::provider::validate_content_hash(&provenance.content_hash).with_context(
-                    || {
-                        format!(
-                            "cannot export skill '{}': invalid provider content_hash",
-                            skill.name
-                        )
-                    },
-                )?;
-                PortableSkill::Provider {
+            SkillSource::Source { source, .. } => {
+                ensure_declared_source(reality, source, &format!("skill '{}'", skill.name))?;
+                PortableSkill::Source {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
-                    provider: provenance.provider.clone(),
-                    locator: provenance.locator.clone(),
-                    content_hash: Some(provenance.content_hash.clone()),
+                    source: source.clone(),
                 }
             }
         };
@@ -131,7 +79,7 @@ pub fn export_reality(
     let mut rules = Vec::with_capacity(reality.rules.len());
     for rule in &reality.rules {
         let portable = match &rule.source {
-            RuleSource::Store { content_hash, .. } => {
+            RuleSource::Manual { content_hash, .. } => {
                 let rule_path = resolve_rule_path(paths, &reality.name, rule);
                 if !rule_path.is_file() {
                     bail!(
@@ -147,7 +95,7 @@ pub fn export_reality(
                         rule_path.display()
                     )
                 })?;
-                PortableRule::Store {
+                PortableRule::Manual {
                     slug: rule.slug.clone(),
                     description: rule.description.clone(),
                     content,
@@ -165,6 +113,14 @@ pub fn export_reality(
                     path: relative,
                 }
             }
+            RuleSource::Source { source, .. } => {
+                ensure_declared_source(reality, source, &format!("rule '{}'", rule.slug))?;
+                PortableRule::Source {
+                    slug: rule.slug.clone(),
+                    description: rule.description.clone(),
+                    source: source.clone(),
+                }
+            }
         };
         rules.push(portable);
     }
@@ -172,7 +128,7 @@ pub fn export_reality(
     let mut subagents = Vec::with_capacity(reality.subagents.len());
     for subagent in &reality.subagents {
         let portable = match &subagent.source {
-            SubagentSource::Store { content_hash, .. } => {
+            SubagentSource::Manual { content_hash, .. } => {
                 let source = resolve_subagent_path(paths, &reality.name, subagent);
                 if !source.is_file() {
                     bail!(
@@ -207,7 +163,7 @@ pub fn export_reality(
                     &parsed.description,
                     &parsed.instructions,
                 );
-                PortableSubagent::Store {
+                PortableSubagent::Manual {
                     name: subagent.name.clone(),
                     description: Some(parsed.description),
                     content,
@@ -239,15 +195,75 @@ pub fn export_reality(
                     path: relative,
                 }
             }
+            SubagentSource::Source { source, .. } => {
+                ensure_declared_source(reality, source, &format!("subagent '{}'", subagent.name))?;
+                PortableSubagent::Source {
+                    name: subagent.name.clone(),
+                    description: subagent.description.clone(),
+                    source: source.clone(),
+                }
+            }
         };
         subagents.push(portable);
     }
 
     Ok(PortableManifest {
+        schema_version: MANIFEST_SCHEMA_VERSION,
         name: reality.name.clone(),
         description: reality.description.clone(),
+        sources,
         skills,
         rules,
         subagents,
     })
+}
+
+fn ensure_declared_source(reality: &RealityManifest, source_id: &str, label: &str) -> Result<()> {
+    if source_id.trim().is_empty() {
+        bail!("cannot export {label}: source reference cannot be empty");
+    }
+    if !reality.sources.iter().any(|decl| decl.id() == source_id) {
+        bail!("cannot export {label}: references unknown source '{source_id}'");
+    }
+    Ok(())
+}
+
+fn validate_export_source(declaration: &SourceDeclaration) -> Result<()> {
+    let id = declaration.id();
+    if id.trim().is_empty() {
+        bail!("cannot export source: id cannot be empty");
+    }
+    match declaration {
+        SourceDeclaration::Git { url, git_ref, .. } => {
+            if url.trim().is_empty() {
+                bail!("cannot export source '{id}': git url is empty");
+            }
+            if let Some(git_ref) = git_ref {
+                if git_ref.trim().is_empty() {
+                    bail!("cannot export source '{id}': git_ref cannot be empty");
+                }
+            }
+        }
+        SourceDeclaration::Provider {
+            provider, locator, ..
+        } => {
+            if provider.trim().is_empty() {
+                bail!("cannot export source '{id}': provider id cannot be empty");
+            }
+            crate::provider::validate_provider_id(provider).with_context(|| {
+                format!("cannot export source '{id}': invalid provider id '{provider}'")
+            })?;
+            if locator.trim().is_empty() {
+                bail!("cannot export source '{id}': provider locator cannot be empty");
+            }
+            crate::provider::validate_provider_locator(locator).with_context(|| {
+                format!("cannot export source '{id}': invalid provider locator")
+            })?;
+        }
+    }
+    let _ = SourceDescriptor::Provider {
+        provider: String::new(),
+        locator: String::new(),
+    };
+    Ok(())
 }

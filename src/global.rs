@@ -18,7 +18,9 @@ use crate::projection::{
     RenderedOutcome,
 };
 use crate::rules::{add_rule, normalize_slug};
+use crate::source::{guard_shift_global, manifest_source_statuses, SourceStatusJson};
 use crate::store::{store_skill_dir, validate_skill_dir, SkillMetadata};
+use crate::store_txn::StoreTxn;
 use crate::subagents::{subagent_status_list, SubagentStatus};
 use crate::targets::ProjectionScope;
 use crate::ui::Prompter;
@@ -151,6 +153,8 @@ pub struct GlobalShiftReport {
     pub projected_paths: Vec<String>,
     pub collisions: Vec<String>,
     pub subagents: Vec<SubagentStatus>,
+    pub sources: Vec<SourceStatusJson>,
+    pub warnings: Vec<String>,
     pub warning: String,
 }
 
@@ -560,19 +564,22 @@ pub fn reconcile_global_projection(
 /// Explicitly shift the Global Scope to `<reality_name>`: project it into global
 /// Agent Target directories, update `state.global`, and
 /// return the leakage warning.
-pub fn global_shift(
+pub(crate) fn global_shift(
     paths: &XdgPaths,
     reality_name: &str,
     target_overrides: &[AgentTarget],
+    txn: &StoreTxn,
 ) -> Result<GlobalShiftReport> {
     let reality = RealityManifest::load(paths, reality_name)?;
     let config = paths.load_config()?;
     let mut state = BindingsState::load(paths)?;
 
     let targets = resolve_global_targets(&config, target_overrides)?;
+    guard_shift_global(paths, &reality, &targets, state.global.as_ref(), txn)?;
     let (projected_paths, collisions) =
         project_global_reality(paths, &config, &reality, &targets, &mut state)?;
     let subagents = subagent_status_list(Some(&reality), &targets);
+    let sources = manifest_source_statuses(paths, &reality);
     state.save(paths)?;
 
     Ok(GlobalShiftReport {
@@ -582,6 +589,8 @@ pub fn global_shift(
         projected_paths,
         collisions,
         subagents,
+        sources,
+        warnings: Vec::new(),
         warning: GLOBAL_LEAKAGE_WARNING.to_string(),
     })
 }
@@ -925,7 +934,7 @@ fn create_global_snapshot(
                     let entry = SkillEntry {
                         name: meta.name.clone(),
                         description: Some(meta.description.clone()),
-                        source: SkillSource::LocalStore {
+                        source: SkillSource::Manual {
                             origin: paths.home_dir.join(&skill.original_rel_path),
                             content_hash: Some(stored.content_hash),
                         },
@@ -978,7 +987,7 @@ fn create_global_snapshot(
                 manifest.rules.push(RuleEntry {
                     slug: rule.slug.clone(),
                     description: None,
-                    source: RuleSource::Store {
+                    source: RuleSource::Manual {
                         origin: paths.home_dir.join(&rule.original_rel_path),
                         content_hash: None,
                     },
@@ -1050,7 +1059,7 @@ fn import_selected_items(
         let entry = SkillEntry {
             name: meta.name.clone(),
             description: Some(meta.description.clone()),
-            source: SkillSource::LocalStore {
+            source: SkillSource::Manual {
                 origin: skill.abs_path.clone(),
                 content_hash: Some(stored.content_hash),
             },

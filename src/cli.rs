@@ -10,15 +10,15 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::doctor::{run_doctor, CheckStatus};
-use crate::domain::SubagentSource;
 use crate::domain::{
     canonicalize_workspace, resolve_target_reality, short_hash, write_atomic, AgentTarget,
-    BindingsState, DomainError, RealityManifest, RealityTarget, RuleSource, SkillSource,
-    WorkspaceBinding, GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
+    BindingsState, DomainError, ProviderProvenance, RealityManifest, RealityTarget, RuleSource,
+    SkillEntry, SkillSource, SourceDeclaration, SourceDescriptor, SubagentSource, WorkspaceBinding,
+    GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
 };
 use crate::git_source::{
-    classify_install_target, install_git_skills, resolve_git_skills, select_skills, short_sha,
-    update_reality_skills, InstallTarget, UpdateStatus,
+    classify_install_target, select_skills, short_sha, CommitSnapshot, DiscoveredSkill,
+    InstallTarget,
 };
 use crate::global::{
     adopt_global, clear_global_scope_binding, global_off, global_restore, global_shift,
@@ -30,13 +30,16 @@ use crate::manifest::{
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
-use crate::provider::{
-    install_provider_skill, print_provider_provenance, provider_provenance_json,
-    ProviderInstallSpec,
-};
+use crate::provider::{print_provider_provenance, provider_provenance_json, ProviderInstallSpec};
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
+use crate::source::{
+    guard_shift_workspace, manifest_source_statuses, normalize_descriptor,
+    reconcile_reality_projections_txn, refresh_referenced_sources, resolve_source_snapshot,
+    source_descriptor_for_id, ResolverContext, SourceLock, SourceStatusJson, UpdateStatus,
+};
 use crate::store::{install_local_skill, uninstall_skill};
+use crate::store_txn::StoreTxn;
 use crate::subagents::{
     add_subagent, list_subagents, remove_subagent, subagent_status_list, subagent_target_paths,
     SubagentStatus,
@@ -72,9 +75,8 @@ pub enum Commands {
         /// Optional description stored in the Reality manifest.
         #[arg(short, long)]
         description: Option<String>,
-        /// Clone skills, rules, and subagents from an existing Reality into a new independent copy.
-        /// Provider sources are re-resolved and verified against their pinned content_hash;
-        /// risky provider packages require --allow-untrusted.
+        /// Clone skills, rules, subagents, and shared Source references from an existing Reality
+        /// into a new independent copy.
         #[arg(long, conflicts_with = "from_file")]
         from: Option<String>,
         /// Import skills, rules, and subagents from a portable Reality Manifest file.
@@ -91,12 +93,6 @@ pub enum Commands {
         /// (creates it when missing; requires --from-file or positional `.`).
         #[arg(long)]
         replace: bool,
-        /// Allow risky Skill Provider packages without interactive confirmation.
-        /// Valid for Reality Manifest imports (`--from-file` or positional `.`) and for
-        /// `--from` cloning of a Reality that contains provider sources; rejected when
-        /// creating an empty Reality.
-        #[arg(long)]
-        allow_untrusted: bool,
     },
 
     /// List all managed Realities with package and bound workspace counts.
@@ -112,6 +108,11 @@ pub enum Commands {
     },
 
     /// Shift a Workspace, or the Global Scope with --global, to a Reality.
+    ///
+    /// Before projecting, refreshes every external Source referenced by the Reality to its
+    /// shared latest revision, updates all Realities referencing the same Source, and
+    /// reconciles bound projections atomically. Offline/upstream failures use the latest
+    /// cached snapshot with a warning when available.
     Shift {
         /// Reality name to shift to.
         name: String,
@@ -196,9 +197,6 @@ pub enum Commands {
         /// (Git sources only).
         #[arg(long)]
         all: bool,
-        /// Allow installing a risky Skill Provider package without interactive confirmation.
-        #[arg(long)]
-        allow_untrusted: bool,
         /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
         reality: Option<String>,
@@ -207,15 +205,12 @@ pub enum Commands {
         global: bool,
     },
 
-    /// Update Git-backed and Skill Provider skills from upstream sources and refresh bound workspaces.
+    /// Refresh external Sources referenced by a Reality to their shared latest revision and
+    /// reconcile every Reality referencing those Sources plus bound projections.
     Update {
-        /// Optional skill name to update (defaults to all Git-backed and Skill Provider skills
-        /// in the Reality).
+        /// Optional external content name (skill, rule, or subagent) whose Source should be
+        /// refreshed (defaults to all external Sources referenced by the Reality).
         skill: Option<String>,
-        /// Allow updating to a risky Skill Provider package without confirmation.
-        /// Updates never prompt; risky provider packages fail without this flag.
-        #[arg(long)]
-        allow_untrusted: bool,
         /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
         reality: Option<String>,
@@ -432,6 +427,9 @@ struct StatusJson {
     #[serde(flatten)]
     projection: ProjectionJson,
     subagents: Vec<SubagentStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<SourceStatusJson>,
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -443,6 +441,9 @@ struct GlobalStatusJson {
     #[serde(flatten)]
     projection: ProjectionJson,
     subagents: Vec<SubagentStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<SourceStatusJson>,
+    warnings: Vec<String>,
 }
 
 fn render_subagents<U: Ui>(subagents: &[SubagentStatus], ui: &U) {
@@ -469,11 +470,22 @@ struct PackageJson {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
+    lifecycle: String,
     source_kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_latest_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_warning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,7 +499,7 @@ struct PackageJson {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     target_paths: Vec<String>,
     #[serde(skip)]
-    provenance_snapshot: Option<crate::domain::ProviderProvenance>,
+    provenance_snapshot: Option<ProviderProvenance>,
 }
 
 pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
@@ -500,7 +512,6 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             name_override,
             shift,
             replace,
-            allow_untrusted,
         } => cmd_create(
             paths,
             ui,
@@ -512,7 +523,6 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
                 name_override: name_override.as_deref(),
                 shift,
                 replace,
-                allow_untrusted,
             },
         ),
         Commands::List => cmd_list(paths, ui),
@@ -602,7 +612,6 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             source,
             editable,
             all,
-            allow_untrusted,
             reality,
             global,
         } => cmd_install(
@@ -611,19 +620,16 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             &source,
             editable,
             all,
-            allow_untrusted,
             RealityTarget::from_cli(reality, global),
         ),
         Commands::Update {
             skill,
-            allow_untrusted,
             reality,
             global,
         } => cmd_update(
             paths,
             ui,
             skill.as_deref(),
-            allow_untrusted,
             RealityTarget::from_cli(reality, global),
         ),
         Commands::Packages { reality, global } => {
@@ -652,7 +658,6 @@ struct CreateOptions<'a> {
     name_override: Option<&'a str>,
     shift: bool,
     replace: bool,
-    allow_untrusted: bool,
 }
 
 /// Positional `create` name input; `.` is a discovery marker rather than a Reality name.
@@ -700,6 +705,7 @@ enum CreatePlan {
 struct CreateOutcome {
     manifest: RealityManifest,
     message: String,
+    warnings: Vec<String>,
 }
 
 impl CreatePlan {
@@ -716,7 +722,6 @@ impl CreatePlan {
         paths: &XdgPaths,
         description: Option<String>,
         replace: bool,
-        allow_untrusted: bool,
         ui: &U,
     ) -> Result<CreateOutcome> {
         match self {
@@ -725,24 +730,24 @@ impl CreatePlan {
                 Ok(CreateOutcome {
                     message: format!("Created reality '{}'", manifest.name),
                     manifest,
+                    warnings: Vec::new(),
                 })
             }
             Self::Clone { name, source } => {
-                let manifest =
-                    clone_reality(paths, name, source, description, allow_untrusted, ui)?;
+                let manifest = clone_reality(paths, name, source, description, ui)?;
                 Ok(CreateOutcome {
                     message: format!("Cloned reality '{source}' into '{}'", manifest.name),
                     manifest,
+                    warnings: Vec::new(),
                 })
             }
             Self::Manifest { path, target_name } => {
-                let manifest = create_from_manifest(
+                let (manifest, warnings) = create_from_manifest(
                     paths,
                     target_name.as_deref(),
                     path,
                     description,
                     replace,
-                    allow_untrusted,
                     ui,
                 )?;
                 Ok(CreateOutcome {
@@ -752,6 +757,7 @@ impl CreatePlan {
                         path.display()
                     ),
                     manifest,
+                    warnings,
                 })
             }
         }
@@ -785,16 +791,6 @@ fn plan_create(options: &CreateOptions<'_>) -> Result<CreatePlan> {
             "--name can only be used with a Reality Manifest source (--from-file or positional '.')"
         );
     }
-    if options.allow_untrusted
-        && !positional.is_discover()
-        && options.from_file.is_none()
-        && options.from.is_none()
-    {
-        anyhow::bail!(
-            "--allow-untrusted can only be used with a Reality Manifest source (--from-file or positional '.') or --from cloning"
-        );
-    }
-
     let manifest_path = if let Some(path) = options.from_file {
         Some(path.to_path_buf())
     } else if positional.is_discover() {
@@ -834,6 +830,8 @@ struct CreateJson<'a> {
     manifest: &'a RealityManifest,
     #[serde(skip_serializing_if = "Option::is_none")]
     shift: Option<StatusJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
 }
 
 fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Result<()> {
@@ -841,9 +839,8 @@ fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Re
     let shift = options.shift;
     let replace = options.replace;
     let plan = plan_create(&options)?;
-    let allow_untrusted = options.allow_untrusted;
     let outcome = ui.with_spinner(&plan.label(), || {
-        plan.execute(paths, options.description, replace, allow_untrusted, ui)
+        plan.execute(paths, options.description, replace, ui)
     })?;
 
     let shift_outcome = if shift {
@@ -860,6 +857,7 @@ fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Re
             shift: shift_outcome
                 .as_ref()
                 .map(WorkspaceShiftOutcome::status_json),
+            warnings: outcome.warnings.clone(),
         };
         ui.emit_json(&serde_json::to_string_pretty(&payload)?);
     } else {
@@ -1028,6 +1026,8 @@ struct WorkspaceShiftOutcome {
     targets: Vec<AgentTarget>,
     report: ReconcileReport,
     subagents: Vec<SubagentStatus>,
+    sources: Vec<SourceStatusJson>,
+    warnings: Vec<String>,
 }
 
 impl WorkspaceShiftOutcome {
@@ -1048,6 +1048,8 @@ impl WorkspaceShiftOutcome {
                 &collision_labels,
             ),
             subagents: self.subagents.clone(),
+            sources: self.sources.clone(),
+            warnings: self.warnings.clone(),
         }
     }
 }
@@ -1058,6 +1060,11 @@ fn perform_workspace_shift<U: Ui>(
     name: &str,
     target_overrides: Vec<AgentTarget>,
 ) -> Result<WorkspaceShiftOutcome> {
+    let txn = StoreTxn::new();
+    // Refresh external Sources and reconcile all referencing Realities inside the same
+    // transaction as this shift projection so any error rolls everything back.
+    let refresh = refresh_referenced_sources(paths, name, None, &txn, ui)?;
+
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
     let reality = RealityManifest::load(paths, name)?;
@@ -1069,10 +1076,19 @@ fn perform_workspace_shift<U: Ui>(
         target_overrides
     };
     let subagents = subagent_status_list(Some(&reality), &targets);
+    let sources = manifest_source_statuses(paths, &reality);
 
     let mut state = BindingsState::load(paths)?;
     state.prune_orphans();
     let previous = state.workspaces.get(&workspace).cloned();
+    guard_shift_workspace(
+        paths,
+        &reality,
+        &workspace,
+        &targets,
+        previous.as_ref(),
+        &txn,
+    )?;
 
     let report = ui.with_spinner(
         &format!("Projecting '{name}' into {}", workspace.display()),
@@ -1092,6 +1108,7 @@ fn perform_workspace_shift<U: Ui>(
     };
     state.workspaces.insert(workspace.clone(), binding);
     state.save(paths)?;
+    txn.commit();
 
     Ok(WorkspaceShiftOutcome {
         workspace,
@@ -1099,6 +1116,8 @@ fn perform_workspace_shift<U: Ui>(
         targets,
         report,
         subagents,
+        sources,
+        warnings: refresh.warnings,
     })
 }
 
@@ -1156,10 +1175,17 @@ fn cmd_shift_global<U: Ui>(
     target_overrides: Vec<AgentTarget>,
 ) -> Result<()> {
     let started = Instant::now();
-    let report = ui.with_spinner(
+    let txn = StoreTxn::new();
+    let refresh = refresh_referenced_sources(paths, name, None, &txn, ui)?;
+    let mut report = ui.with_spinner(
         &format!("Projecting '{name}' into the Global Scope"),
-        || global_shift(paths, name, &target_overrides),
+        || global_shift(paths, name, &target_overrides, &txn),
     )?;
+    report.warnings = refresh.warnings.clone();
+    if let Ok(reality) = RealityManifest::load(paths, name) {
+        report.sources = manifest_source_statuses(paths, &reality);
+    }
+    txn.commit();
 
     for collision in &report.collisions {
         warn_global_collision(ui, collision);
@@ -1245,6 +1271,57 @@ fn cmd_off_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     Ok(())
 }
 
+fn source_status_and_warnings(
+    paths: &XdgPaths,
+    reality: Option<&RealityManifest>,
+) -> (Vec<SourceStatusJson>, Vec<String>) {
+    let Some(reality) = reality else {
+        return (Vec::new(), Vec::new());
+    };
+    let sources = manifest_source_statuses(paths, reality);
+    let mut warnings = Vec::new();
+    for source in &sources {
+        if let Some(warning) = &source.warning {
+            if !warnings.contains(warning) {
+                warnings.push(warning.clone());
+            }
+        }
+    }
+    (sources, warnings)
+}
+
+fn render_sources<U: Ui>(sources: &[SourceStatusJson], ui: &U) {
+    if sources.is_empty() {
+        return;
+    }
+    ui.println("Sources:");
+    for source in sources {
+        let locator = source
+            .url
+            .clone()
+            .or_else(|| {
+                source
+                    .provider
+                    .as_ref()
+                    .zip(source.locator.as_ref())
+                    .map(|(provider, locator)| format!("{provider}:{locator}"))
+            })
+            .unwrap_or_else(|| source.source_id.clone());
+        let revision = source
+            .revision
+            .as_deref()
+            .map(short_hash)
+            .unwrap_or("(not cached)");
+        ui.println(&format!(
+            "  - {}  [{}]  {}  @ {}  ({})",
+            source.id, source.kind, locator, revision, source.status
+        ));
+        if let Some(warning) = &source.warning {
+            ui.println(&format!("    warning: {warning}"));
+        }
+    }
+}
+
 fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let workspace = canonicalize_workspace(&cwd)?;
@@ -1259,6 +1336,7 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
         let status = match matched {
             Some((root, binding)) => {
                 let reality = RealityManifest::load(paths, &binding.reality).ok();
+                let (sources, warnings) = source_status_and_warnings(paths, reality.as_ref());
                 StatusJson {
                     workspace: root.display().to_string(),
                     bound: true,
@@ -1269,6 +1347,8 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
                         &binding.collisions,
                     ),
                     subagents: subagent_status_list(reality.as_ref(), &binding.targets),
+                    sources,
+                    warnings,
                 }
             }
             None => StatusJson {
@@ -1277,6 +1357,8 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
                 reality: None,
                 projection: ProjectionJson::default(),
                 subagents: Vec::new(),
+                sources: Vec::new(),
+                warnings: Vec::new(),
             },
         };
         ui.emit_json(&serde_json::to_string_pretty(&status)?);
@@ -1296,6 +1378,8 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             let reality = RealityManifest::load(paths, &binding.reality).ok();
             let subagents = subagent_status_list(reality.as_ref(), &binding.targets);
             render_subagents(&subagents, ui);
+            let (sources, _warnings) = source_status_and_warnings(paths, reality.as_ref());
+            render_sources(&sources, ui);
         }
         None => {
             ui.println(&format!("Workspace:   {}", workspace.display()));
@@ -1318,13 +1402,14 @@ fn cmd_status_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             )
         })
         .unwrap_or_default();
+    let reality = binding
+        .as_ref()
+        .and_then(|binding| RealityManifest::load(paths, &binding.reality).ok());
     let subagents = binding
         .as_ref()
-        .map(|binding| {
-            let reality = RealityManifest::load(paths, &binding.reality).ok();
-            subagent_status_list(reality.as_ref(), &binding.targets)
-        })
+        .map(|binding| subagent_status_list(reality.as_ref(), &binding.targets))
         .unwrap_or_default();
+    let (sources, warnings) = source_status_and_warnings(paths, reality.as_ref());
 
     if ui.is_json() {
         let status = GlobalStatusJson {
@@ -1333,6 +1418,8 @@ fn cmd_status_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             reality: binding.as_ref().map(|binding| binding.reality.clone()),
             projection,
             subagents,
+            sources,
+            warnings,
         };
         ui.emit_json(&serde_json::to_string_pretty(&status)?);
         return Ok(());
@@ -1345,6 +1432,7 @@ fn cmd_status_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             ui.println(&format!("Reality:     {}", binding.reality));
             projection.render(ui);
             render_subagents(&subagents, ui);
+            render_sources(&sources, ui);
         }
         None => {
             ui.println("Status:      unset");
@@ -1557,8 +1645,9 @@ fn cmd_rule_list<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resu
 
     for rule in rules {
         let mode = match &rule.source {
-            RuleSource::Store { .. } => "store",
+            RuleSource::Manual { .. } => "manual",
             RuleSource::Editable { .. } => "editable",
+            RuleSource::Source { .. } => "source",
         };
         let desc = rule
             .description
@@ -1665,8 +1754,9 @@ fn cmd_subagent_list<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> 
 
     for subagent in subagents {
         let mode = match &subagent.source {
-            SubagentSource::Store { .. } => "store",
+            SubagentSource::Manual { .. } => "manual",
             SubagentSource::Editable { .. } => "editable",
+            SubagentSource::Source { .. } => "source",
         };
         let desc = subagent
             .description
@@ -1721,7 +1811,6 @@ fn cmd_install<U: Ui>(
     source: &str,
     editable: bool,
     install_all: bool,
-    allow_untrusted: bool,
     target: RealityTarget,
 ) -> Result<()> {
     let config = paths.load_config()?;
@@ -1732,15 +1821,9 @@ fn cmd_install<U: Ui>(
             cmd_install_local(paths, ui, &local_path, editable, target)
         }
         InstallTarget::Git(spec) => cmd_install_git(paths, ui, spec, editable, install_all, target),
-        InstallTarget::Provider(spec) => cmd_install_provider(
-            paths,
-            ui,
-            spec,
-            editable,
-            install_all,
-            allow_untrusted,
-            target,
-        ),
+        InstallTarget::Provider(spec) => {
+            cmd_install_provider(paths, ui, spec, editable, install_all, target)
+        }
     }
 }
 
@@ -1755,7 +1838,7 @@ fn cmd_install_local<U: Ui>(
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
 
-    let mode_label = if editable { "editable" } else { "store" };
+    let mode_label = if editable { "editable" } else { "manual" };
     ui.step(&format!(
         "Validating skill at {} ({mode_label})",
         local_path.display()
@@ -1781,6 +1864,7 @@ fn cmd_install_local<U: Ui>(
             "reality": reality_name,
             "name": entry.name,
             "description": entry.description,
+            "lifecycle": entry.source.lifecycle().as_str(),
             "source_kind": source_kind,
             "source_path": source_path,
             "content_hash": content_hash,
@@ -1794,9 +1878,9 @@ fn cmd_install_local<U: Ui>(
         let cache_note = if editable {
             "editable"
         } else if reused_cache {
-            "store, cached"
+            "manual, cached"
         } else {
-            "store"
+            "manual"
         };
         let ws_note = if reports.is_empty() {
             String::new()
@@ -1815,6 +1899,22 @@ fn cmd_install_local<U: Ui>(
     Ok(())
 }
 
+fn ensure_manifest_source(manifest: &mut RealityManifest, descriptor: &SourceDescriptor) -> String {
+    let identity = descriptor.identity();
+    if let Some(existing) = manifest
+        .sources
+        .iter()
+        .find(|declaration| declaration.descriptor().identity() == identity)
+    {
+        return existing.id().to_string();
+    }
+    let declaration = SourceDeclaration::from_descriptor(descriptor.clone());
+    let id = declaration.id().to_string();
+    manifest.sources.push(declaration);
+    manifest.sources.sort_by(|a, b| a.id().cmp(b.id()));
+    id
+}
+
 fn cmd_install_git<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
@@ -1830,85 +1930,189 @@ fn cmd_install_git<U: Ui>(
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let _lock = SourceLock::acquire(paths)?;
+    let txn = StoreTxn::new();
+    let config = paths.load_config()?;
+    let base_url = config.effective_git_base_url();
+    let mut ctx = ResolverContext::new();
 
     ui.step(&format!("Resolving Git source {}", spec.url));
-    let resolved = resolve_git_skills(paths, &spec, ui)?;
-    let snapshot = resolved.snapshot;
-    let reused_cache = resolved.reused_cache;
-    if reused_cache {
+    let discovery_descriptor = normalize_descriptor(
+        &SourceDescriptor::Git {
+            url: spec.url.clone(),
+            git_ref: spec.git_ref.clone(),
+            subpath: None,
+            components: Vec::new(),
+        },
+        &base_url,
+    )?;
+    let discovery = resolve_source_snapshot(paths, &discovery_descriptor, &mut ctx, &txn, ui)?;
+    let discovered_snapshot = CommitSnapshot {
+        url: spec.url.clone(),
+        commit: discovery.snapshot.revision.clone(),
+        skills: discovery
+            .snapshot
+            .skills
+            .iter()
+            .map(|skill| DiscoveredSkill {
+                name: skill.name.clone(),
+                description: skill.description.clone(),
+                subpath: skill.subpath.clone(),
+                store_path: skill.store_path.clone(),
+                content_hash: skill.content_hash.clone(),
+            })
+            .collect(),
+    };
+    if discovery.reused_snapshot {
         ui.step(&format!(
             "Reused cached revision {} from Skill Store",
-            short_sha(&snapshot.commit)
+            short_sha(&discovery.snapshot.revision)
         ));
     }
 
     let selected = select_skills(
-        &snapshot,
+        &discovered_snapshot,
         &spec,
         install_all,
         ui.is_interactive(),
         &TerminalPrompter,
     )?;
-
-    let installed = install_git_skills(
-        paths,
-        &reality_name,
-        &snapshot,
-        &selected,
-        spec.git_ref.as_deref(),
+    let all_selected = selected.len() == discovered_snapshot.skills.len();
+    let components = if all_selected {
+        Vec::new()
+    } else {
+        let mut names: Vec<String> = selected.iter().map(|skill| skill.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let final_descriptor = normalize_descriptor(
+        &SourceDescriptor::Git {
+            url: spec.url.clone(),
+            git_ref: spec.git_ref.clone(),
+            subpath: None,
+            components,
+        },
+        &base_url,
     )?;
+    let snapshot = if final_descriptor.identity() == discovery.descriptor.identity() {
+        discovery.snapshot.clone()
+    } else {
+        let resolved = resolve_source_snapshot(paths, &final_descriptor, &mut ctx, &txn, ui)?;
+        if let Some(warning) = &resolved.warning {
+            ui.warn(warning);
+        }
+        resolved.snapshot
+    };
+    let reused_cache = discovery.reused_snapshot;
 
-    let refresh = refresh_after_mutation(paths, ui, &reality_name)?;
-    let reports = refresh.workspace_reports;
-    let collisions_out = refresh.collisions_out;
-    let refreshed_global = refresh.global.refreshed;
+    let mut manifest = RealityManifest::load(paths, &reality_name)?;
+    let source_id = ensure_manifest_source(&mut manifest, &final_descriptor);
+    let mut entries = Vec::with_capacity(selected.len());
+    for skill in &selected {
+        let component = snapshot
+            .skills
+            .iter()
+            .find(|component| {
+                component.name == skill.name
+                    && (skill.subpath.is_none() || component.subpath == skill.subpath)
+            })
+            .or_else(|| {
+                snapshot
+                    .skills
+                    .iter()
+                    .find(|component| component.name == skill.name)
+            })
+            .with_context(|| {
+                format!(
+                    "skill '{}' was not present in the resolved snapshot for source '{}'",
+                    skill.name,
+                    final_descriptor.identity()
+                )
+            })?;
+        let entry = SkillEntry {
+            name: component.name.clone(),
+            description: Some(component.description.clone()),
+            source: SkillSource::Source {
+                source: source_id.clone(),
+                subpath: component.subpath.clone(),
+                revision: snapshot.revision.clone(),
+                content_hash: component.content_hash.clone(),
+            },
+            resolved_path: Some(component.store_path.clone()),
+        };
+        if let Some(existing) = manifest.skills.iter_mut().find(|s| s.name == entry.name) {
+            *existing = entry.clone();
+        } else {
+            manifest.skills.push(entry.clone());
+        }
+        entries.push(entry);
+    }
+    manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
+    let manifest_toml = manifest.to_toml_string()?;
+    txn.write_atomic(
+        &paths.reality_manifest_file(&reality_name),
+        manifest_toml.as_bytes(),
+    )?;
+    let (refreshed_workspaces, refreshed_global, collisions_out) =
+        reconcile_reality_projections_txn(paths, &reality_name, &txn, ui)?;
+    txn.commit();
 
     if ui.is_json() {
-        if installed.len() == 1 {
-            let entry = &installed[0];
-            let (source_kind, source_path, content_hash) = describe_skill_source(&entry.source);
+        let descriptor_url = final_descriptor_url(&final_descriptor);
+        if entries.len() == 1 {
+            let entry = &entries[0];
+            let (_, _, content_hash) = describe_skill_source(&entry.source);
             let payload = serde_json::json!({
                 "reality": reality_name,
                 "name": entry.name,
                 "description": entry.description,
-                "source_kind": source_kind,
-                "source_path": source_path,
+                "lifecycle": entry.source.lifecycle().as_str(),
+                "source_kind": "git",
+                "source_path": descriptor_url,
+                "source_id": source_id,
+                "source_revision": snapshot.revision,
                 "git_ref": spec.git_ref,
-                "commit": snapshot.commit,
+                "commit": snapshot.revision,
                 "content_hash": content_hash,
                 "reused_cache": reused_cache,
-                "refreshed_workspaces": reports.len(),
+                "refreshed_workspaces": refreshed_workspaces,
                 "refreshed_global": refreshed_global,
                 "collisions": collisions_out,
-                "installed": installed.iter().map(|e| &e.name).collect::<Vec<_>>(),
+                "installed": entries.iter().map(|e| &e.name).collect::<Vec<_>>(),
             });
             ui.emit_json(&serde_json::to_string_pretty(&payload)?);
         } else {
-            let items: Vec<_> = installed
+            let items: Vec<_> = entries
                 .iter()
                 .map(|entry| {
-                    let (source_kind, source_path, content_hash) =
-                        describe_skill_source(&entry.source);
+                    let (_, _, content_hash) = describe_skill_source(&entry.source);
                     serde_json::json!({
                         "name": entry.name,
                         "description": entry.description,
-                        "source_kind": source_kind,
-                        "source_path": source_path,
+                        "lifecycle": entry.source.lifecycle().as_str(),
+                        "source_kind": "git",
+                        "source_path": descriptor_url,
+                        "source_id": source_id,
+                        "source_revision": snapshot.revision,
                         "git_ref": spec.git_ref,
-                        "commit": snapshot.commit,
+                        "commit": snapshot.revision,
                         "content_hash": content_hash,
                     })
                 })
                 .collect();
             let payload = serde_json::json!({
                 "reality": reality_name,
+                "lifecycle": "external",
                 "source_kind": "git",
-                "source_path": snapshot.url,
+                "source_path": descriptor_url,
+                "source_id": source_id,
+                "source_revision": snapshot.revision,
                 "git_ref": spec.git_ref,
-                "commit": snapshot.commit,
+                "commit": snapshot.revision,
                 "reused_cache": reused_cache,
                 "installed": items,
-                "refreshed_workspaces": reports.len(),
+                "refreshed_workspaces": refreshed_workspaces,
                 "refreshed_global": refreshed_global,
                 "collisions": collisions_out,
             });
@@ -1916,16 +2120,16 @@ fn cmd_install_git<U: Ui>(
         }
     } else {
         let cache_note = if reused_cache {
-            format!("git @ {}, cached", short_sha(&snapshot.commit))
+            format!("git @ {}, cached", short_sha(&snapshot.revision))
         } else {
-            format!("git @ {}", short_sha(&snapshot.commit))
+            format!("git @ {}", short_sha(&snapshot.revision))
         };
-        let ws_note = if reports.is_empty() {
+        let ws_note = if refreshed_workspaces == 0 {
             String::new()
         } else {
-            format!(" across {} workspace(s)", reports.len())
+            format!(" across {refreshed_workspaces} workspace(s)")
         };
-        let names = installed
+        let names = entries
             .iter()
             .map(|e| e.name.as_str())
             .collect::<Vec<_>>()
@@ -1939,13 +2143,19 @@ fn cmd_install_git<U: Ui>(
     Ok(())
 }
 
+fn final_descriptor_url(descriptor: &SourceDescriptor) -> Option<String> {
+    match descriptor {
+        SourceDescriptor::Git { url, .. } => Some(url.clone()),
+        SourceDescriptor::Provider { .. } => None,
+    }
+}
+
 fn cmd_install_provider<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     spec: ProviderInstallSpec,
     editable: bool,
     install_all: bool,
-    allow_untrusted: bool,
     target: RealityTarget,
 ) -> Result<()> {
     if editable {
@@ -1962,48 +2172,108 @@ fn cmd_install_provider<U: Ui>(
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
-    let prompter = TerminalPrompter;
-    let outcome = install_provider_skill(
-        paths,
-        &reality_name,
-        &spec,
-        allow_untrusted,
-        ui.is_interactive(),
-        &prompter,
-        ui,
+    let _lock = SourceLock::acquire(paths)?;
+    let txn = StoreTxn::new();
+    let config = paths.load_config()?;
+    let base_url = config.effective_git_base_url();
+    let mut ctx = ResolverContext::new();
+    let descriptor = normalize_descriptor(
+        &SourceDescriptor::Provider {
+            provider: spec.provider.clone(),
+            locator: spec.locator.to_string(),
+        },
+        &base_url,
     )?;
+    let resolved = resolve_source_snapshot(paths, &descriptor, &mut ctx, &txn, ui)?;
+    if let Some(warning) = &resolved.warning {
+        ui.warn(warning);
+    }
+    let component =
+        resolved.snapshot.skills.first().cloned().ok_or_else(|| {
+            anyhow::anyhow!("Skill Provider package resolved with no skill content")
+        })?;
+    let mut manifest = RealityManifest::load(paths, &reality_name)?;
+    if manifest
+        .skills
+        .iter()
+        .any(|skill| skill.name == component.name)
+    {
+        anyhow::bail!(
+            "skill '{}' already exists in Reality '{}' (duplicate Skill name); Skill Provider package '{}:{}' was not installed",
+            component.name,
+            reality_name,
+            spec.provider,
+            spec.locator
+        );
+    }
+    let source_id = ensure_manifest_source(&mut manifest, &descriptor);
+    let entry = SkillEntry {
+        name: component.name.clone(),
+        description: Some(component.description.clone()),
+        source: SkillSource::Source {
+            source: source_id.clone(),
+            subpath: component.subpath.clone(),
+            revision: resolved.snapshot.revision.clone(),
+            content_hash: component.content_hash.clone(),
+        },
+        resolved_path: Some(component.store_path.clone()),
+    };
+    manifest.skills.push(entry.clone());
+    manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
+    let manifest_toml = manifest.to_toml_string()?;
+    txn.write_atomic(
+        &paths.reality_manifest_file(&reality_name),
+        manifest_toml.as_bytes(),
+    )?;
+    let (refreshed_workspaces, refreshed_global, collisions_out) =
+        reconcile_reality_projections_txn(paths, &reality_name, &txn, ui)?;
+    txn.commit();
 
-    let refresh = refresh_after_mutation(paths, ui, &reality_name)?;
-    let reports = refresh.workspace_reports;
-    let collisions_out = refresh.collisions_out;
-    let refreshed_global = refresh.global.refreshed;
+    let provenance = component
+        .provenance
+        .clone()
+        .unwrap_or_else(|| ProviderProvenance {
+            provider: spec.provider.clone(),
+            locator: spec.locator.to_string(),
+            content_hash: component.content_hash.clone(),
+            license: None,
+            verified: false,
+            ai_audit_verdict: None,
+            security_flags: Vec::new(),
+            source_repo: None,
+            commit_sha: None,
+            dependencies: Vec::new(),
+        });
+    let reused_cache = resolved.reused_snapshot;
 
     if ui.is_json() {
-        let (source_kind, source_path, content_hash) = describe_skill_source(&outcome.entry.source);
         let payload = serde_json::json!({
             "reality": reality_name,
-            "name": outcome.entry.name,
-            "description": outcome.entry.description,
-            "source_kind": source_kind,
-            "source_path": source_path,
-            "provider": outcome.provenance.provider,
-            "locator": outcome.provenance.locator,
-            "content_hash": content_hash,
-            "provenance": provider_provenance_json(&outcome.provenance),
-            "risky": outcome.provenance.is_risky(),
-            "reused_cache": outcome.reused_cache,
-            "refreshed_workspaces": reports.len(),
+            "name": entry.name,
+            "description": entry.description,
+            "lifecycle": "external",
+            "source_kind": "provider",
+            "source_path": format!("{}:{}", spec.provider, spec.locator),
+            "source_id": source_id,
+            "source_revision": resolved.snapshot.revision,
+            "provider": provenance.provider,
+            "locator": provenance.locator,
+            "content_hash": component.content_hash,
+            "provenance": provider_provenance_json(&provenance),
+            "risky": provenance.is_risky(),
+            "reused_cache": reused_cache,
+            "refreshed_workspaces": refreshed_workspaces,
             "refreshed_global": refreshed_global,
             "collisions": collisions_out,
         });
         ui.emit_json(&serde_json::to_string_pretty(&payload)?);
     } else {
-        let ws_note = if reports.is_empty() {
+        let ws_note = if refreshed_workspaces == 0 {
             String::new()
         } else {
-            format!(" across {} workspace(s)", reports.len())
+            format!(" across {refreshed_workspaces} workspace(s)")
         };
-        let cache_note = if outcome.reused_cache {
+        let cache_note = if reused_cache {
             "provider, cached"
         } else {
             "provider"
@@ -2011,11 +2281,7 @@ fn cmd_install_provider<U: Ui>(
         ui.success(
             &format!(
                 "Installed '{}' into '{}' ({}: {} {}){ws_note}",
-                outcome.entry.name,
-                reality_name,
-                cache_note,
-                outcome.provenance.provider,
-                outcome.provenance.locator
+                entry.name, reality_name, cache_note, provenance.provider, provenance.locator
             ),
             Some(started.elapsed()),
         );
@@ -2027,21 +2293,14 @@ fn cmd_update<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     skill_filter: Option<&str>,
-    allow_untrusted: bool,
     target: RealityTarget,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
-
-    let mut report =
-        update_reality_skills(paths, &reality_name, skill_filter, allow_untrusted, ui)?;
-
-    if report.updated_count > 0 {
-        let refresh = refresh_after_mutation(paths, ui, &reality_name)?;
-        report.refreshed_workspaces = refresh.workspace_reports.len();
-        report.refreshed_global = refresh.global.refreshed;
-    }
+    let txn = StoreTxn::new();
+    let report = refresh_referenced_sources(paths, &reality_name, skill_filter, &txn, ui)?;
+    txn.commit();
 
     if ui.is_json() {
         ui.emit_json(&serde_json::to_string_pretty(&report)?);
@@ -2050,7 +2309,7 @@ fn cmd_update<U: Ui>(
 
     if report.items.is_empty() {
         ui.println(&format!(
-            "No Git-backed or Skill Provider skills installed in '{reality_name}'."
+            "No external Source content referenced by '{reality_name}'."
         ));
         return Ok(());
     }
@@ -2086,15 +2345,10 @@ fn cmd_update<U: Ui>(
                     ui.println(&format!(
                         "{}  up to date ({})",
                         item.name,
-                        short_sha(item.old_commit.as_deref().unwrap_or(""))
+                        short_sha(item.new_commit.as_deref().unwrap_or(""))
                     ));
                 }
             }
-            UpdateStatus::Pinned => ui.println(&format!(
-                "{}  pinned at {} (unchanged)",
-                item.name,
-                short_sha(item.old_commit.as_deref().unwrap_or(""))
-            )),
         }
     }
 
@@ -2105,7 +2359,7 @@ fn cmd_update<U: Ui>(
     };
     ui.success(
         &format!(
-            "Updated {} skill(s) in '{reality_name}'{ws_note}",
+            "Updated {} item(s) in '{reality_name}'{ws_note}",
             report.updated_count
         ),
         Some(started.elapsed()),
@@ -2113,54 +2367,205 @@ fn cmd_update<U: Ui>(
     Ok(())
 }
 
+fn skill_target_paths(name: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paths = Vec::new();
+    for target in AgentTarget::all() {
+        let rel = target.adapter().skill_rel_path(name);
+        if seen.insert(rel.clone()) {
+            paths.push(rel);
+        }
+    }
+    paths
+}
+
+fn rule_target_paths(slug: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut paths = Vec::new();
+    for target in AgentTarget::all() {
+        if let Some(rel) = target.adapter().rule_rel_path(slug) {
+            if seen.insert(rel.clone()) {
+                paths.push(rel);
+            }
+        }
+    }
+    paths
+}
+
 fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Result<()> {
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
     let manifest = RealityManifest::load(paths, &reality_name)?;
+    let registry = crate::source::load_registry(paths).ok();
 
-    let mut packages: Vec<PackageJson> = manifest
-        .skills
-        .iter()
-        .map(|s| {
-            let (source_kind, source_path, content_hash) = describe_skill_source(&s.source);
-            let (git_ref, commit) = match &s.source {
-                SkillSource::Git {
-                    git_ref, commit, ..
-                } => (git_ref.clone(), Some(commit.clone())),
-                _ => (None, None),
-            };
-            let provenance_snapshot = s.source.provider_provenance();
-            let provider = provenance_snapshot.as_ref().map(|p| p.provider.clone());
-            let locator = provenance_snapshot.as_ref().map(|p| p.locator.clone());
-            let provenance = provenance_snapshot.as_ref().map(provider_provenance_json);
-            PackageJson {
-                content_type: "skill".to_string(),
-                name: s.name.clone(),
-                description: s.description.clone(),
-                source_kind,
-                source_path,
-                content_hash,
-                git_ref,
-                commit,
-                provider,
-                locator,
-                provenance,
-                target_paths: Vec::new(),
-                provenance_snapshot,
+    let mut packages: Vec<PackageJson> = Vec::new();
+
+    for skill in &manifest.skills {
+        let (source_kind, source_path, content_hash) = describe_skill_source(&skill.source);
+        let mut package = PackageJson {
+            content_type: "skill".to_string(),
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            lifecycle: skill.source.lifecycle().as_str().to_string(),
+            source_kind,
+            source_path,
+            content_hash: content_hash.clone(),
+            source_id: None,
+            source_revision: None,
+            source_latest_revision: None,
+            source_status: None,
+            source_warning: None,
+            git_ref: None,
+            commit: None,
+            provider: None,
+            locator: None,
+            provenance: None,
+            target_paths: skill_target_paths(&skill.name),
+            provenance_snapshot: None,
+        };
+        if let SkillSource::Source {
+            source,
+            revision,
+            content_hash: entry_hash,
+            ..
+        } = &skill.source
+        {
+            package.source_id = Some(source.clone());
+            package.source_revision = Some(revision.clone());
+            if let Some(descriptor) = source_descriptor_for_id(&manifest, source) {
+                if let Some(entry) = registry
+                    .as_ref()
+                    .and_then(|registry| registry.find(&descriptor))
+                {
+                    package.source_latest_revision = Some(entry.latest.revision.clone());
+                    package.source_status = Some(entry.latest.status.as_str().to_string());
+                    package.source_warning = entry.latest.warning.clone();
+                }
+                match &descriptor {
+                    SourceDescriptor::Git { git_ref, .. } => {
+                        package.git_ref = git_ref.clone();
+                        package.commit = Some(revision.clone());
+                        package.source_kind = "git".to_string();
+                        package.source_path = final_descriptor_url(&descriptor);
+                        package.provenance = Some(serde_json::json!({
+                            "kind": "git",
+                            "source_id": descriptor.identity(),
+                            "url": final_descriptor_url(&descriptor),
+                            "git_ref": git_ref,
+                            "revision": revision,
+                            "content_hash": entry_hash,
+                        }));
+                    }
+                    SourceDescriptor::Provider { provider, locator } => {
+                        package.provider = Some(provider.clone());
+                        package.locator = Some(locator.clone());
+                        package.source_kind = "provider".to_string();
+                        package.source_path = Some(format!("{provider}:{locator}"));
+                        if let Ok(Some(snapshot)) =
+                            crate::source::load_latest_snapshot(paths, &descriptor)
+                        {
+                            if let Some(component) = snapshot
+                                .skills
+                                .iter()
+                                .find(|component| component.name == skill.name)
+                            {
+                                if let Some(provenance) = &component.provenance {
+                                    package.provenance = Some(provider_provenance_json(provenance));
+                                    package.provenance_snapshot = Some(provenance.clone());
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        })
-        .collect();
+        }
+        packages.push(package);
+    }
+
+    for rule in &manifest.rules {
+        let (source_kind, source_path, content_hash) = describe_rule_source(&rule.source);
+        let mut package = PackageJson {
+            content_type: "rule".to_string(),
+            name: rule.slug.clone(),
+            description: rule.description.clone(),
+            lifecycle: rule.source.lifecycle().as_str().to_string(),
+            source_kind,
+            source_path,
+            content_hash: content_hash.clone(),
+            source_id: None,
+            source_revision: None,
+            source_latest_revision: None,
+            source_status: None,
+            source_warning: None,
+            git_ref: None,
+            commit: None,
+            provider: None,
+            locator: None,
+            provenance: None,
+            target_paths: rule_target_paths(&rule.slug),
+            provenance_snapshot: None,
+        };
+        if let RuleSource::Source {
+            source,
+            revision,
+            content_hash: entry_hash,
+            ..
+        } = &rule.source
+        {
+            package.source_id = Some(source.clone());
+            package.source_revision = Some(revision.clone());
+            if let Some(descriptor) = source_descriptor_for_id(&manifest, source) {
+                if let Some(entry) = registry
+                    .as_ref()
+                    .and_then(|registry| registry.find(&descriptor))
+                {
+                    package.source_latest_revision = Some(entry.latest.revision.clone());
+                    package.source_status = Some(entry.latest.status.as_str().to_string());
+                    package.source_warning = entry.latest.warning.clone();
+                }
+                match &descriptor {
+                    SourceDescriptor::Git { git_ref, .. } => {
+                        package.git_ref = git_ref.clone();
+                        package.commit = Some(revision.clone());
+                        package.source_kind = "git".to_string();
+                        package.source_path = final_descriptor_url(&descriptor);
+                        package.provenance = Some(serde_json::json!({
+                            "kind": "git",
+                            "source_id": descriptor.identity(),
+                            "url": final_descriptor_url(&descriptor),
+                            "git_ref": git_ref,
+                            "revision": revision,
+                            "content_hash": entry_hash,
+                        }));
+                    }
+                    SourceDescriptor::Provider { provider, locator } => {
+                        package.provider = Some(provider.clone());
+                        package.locator = Some(locator.clone());
+                        package.source_kind = "provider".to_string();
+                        package.source_path = Some(format!("{provider}:{locator}"));
+                    }
+                }
+            }
+        }
+        packages.push(package);
+    }
 
     for subagent in &manifest.subagents {
         let (source_kind, source_path, content_hash) =
             crate::subagents::describe_subagent_source(&subagent.source);
-        packages.push(PackageJson {
+        let mut package = PackageJson {
             content_type: "subagent".to_string(),
             name: subagent.name.clone(),
             description: subagent.description.clone(),
+            lifecycle: subagent.source.lifecycle().as_str().to_string(),
             source_kind,
             source_path,
             content_hash,
+            source_id: None,
+            source_revision: None,
+            source_latest_revision: None,
+            source_status: None,
+            source_warning: None,
             git_ref: None,
             commit: None,
             provider: None,
@@ -2168,7 +2573,46 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             provenance: Some(subagent_provenance_json(&subagent.source)),
             target_paths: subagent_target_paths(&subagent.name, AgentTarget::all()),
             provenance_snapshot: None,
-        });
+        };
+        if let SubagentSource::Source {
+            source, revision, ..
+        } = &subagent.source
+        {
+            package.source_id = Some(source.clone());
+            package.source_revision = Some(revision.clone());
+            if let Some(descriptor) = source_descriptor_for_id(&manifest, source) {
+                if let Some(entry) = registry
+                    .as_ref()
+                    .and_then(|registry| registry.find(&descriptor))
+                {
+                    package.source_latest_revision = Some(entry.latest.revision.clone());
+                    package.source_status = Some(entry.latest.status.as_str().to_string());
+                    package.source_warning = entry.latest.warning.clone();
+                }
+                match &descriptor {
+                    SourceDescriptor::Git { git_ref, .. } => {
+                        package.git_ref = git_ref.clone();
+                        package.commit = Some(revision.clone());
+                        package.source_kind = "git".to_string();
+                        package.source_path = final_descriptor_url(&descriptor);
+                        package.provenance = Some(serde_json::json!({
+                            "kind": "git",
+                            "source_id": descriptor.identity(),
+                            "url": final_descriptor_url(&descriptor),
+                            "git_ref": git_ref,
+                            "revision": revision,
+                        }));
+                    }
+                    SourceDescriptor::Provider { provider, locator } => {
+                        package.provider = Some(provider.clone());
+                        package.locator = Some(locator.clone());
+                        package.source_kind = "provider".to_string();
+                        package.source_path = Some(format!("{provider}:{locator}"));
+                    }
+                }
+            }
+        }
+        packages.push(package);
     }
 
     if ui.is_json() {
@@ -2178,67 +2622,112 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
 
     if packages.is_empty() {
         ui.println(&format!(
-            "No skills or subagents installed in '{reality_name}'."
+            "No skills, rules, or subagents installed in '{reality_name}'."
         ));
         return Ok(());
     }
 
     for pkg in packages {
         let desc = pkg.description.clone().unwrap_or_default();
-        if pkg.content_type == "subagent" {
-            let kind_label = format!("subagent:{}", pkg.source_kind);
-            if desc.is_empty() {
-                ui.println(&format!("{}  [{}]", pkg.name, kind_label));
-            } else {
-                ui.println(&format!("{}  [{}]  {}", pkg.name, kind_label, desc));
-            }
-            if let Some(path) = &pkg.source_path {
-                match &pkg.content_hash {
-                    Some(hash) => ui.println(&format!("  source: {path} ({hash})")),
-                    None => ui.println(&format!("  source: {path}")),
-                }
-            }
-            ui.println(&format!("  targets: {}", pkg.target_paths.join(", ")));
-            continue;
-        }
-        let kind_label = match pkg.source_kind.as_str() {
-            "editable" => "editable".to_string(),
-            "local-store" => "store".to_string(),
-            "git" => match &pkg.commit {
-                Some(sha) => format!("git@{}", short_sha(sha)),
-                None => "git".to_string(),
+        let kind_label = match pkg.content_type.as_str() {
+            "subagent" => format!("subagent:{}", pkg.source_kind),
+            "rule" => format!("rule:{}", pkg.source_kind),
+            _ => match pkg.source_kind.as_str() {
+                "editable" => "editable".to_string(),
+                "manual" => "manual".to_string(),
+                "git" => match &pkg.commit {
+                    Some(sha) => format!("git@{}", short_sha(sha)),
+                    None => "git".to_string(),
+                },
+                "provider" => match &pkg.provider {
+                    Some(provider) => format!("provider:{provider}"),
+                    None => "provider".to_string(),
+                },
+                other => other.to_string(),
             },
-            "provider" => match &pkg.provider {
-                Some(provider) => format!("provider:{provider}"),
-                None => "provider".to_string(),
-            },
-            other => other.to_string(),
         };
         if desc.is_empty() {
             ui.println(&format!("{}  [{}]", pkg.name, kind_label));
         } else {
             ui.println(&format!("{}  [{}]  {}", pkg.name, kind_label, desc));
         }
+        if let Some(source_id) = &pkg.source_id {
+            let revision = pkg
+                .source_revision
+                .as_deref()
+                .map(short_hash)
+                .unwrap_or("(none)");
+            ui.println(&format!("  source: {source_id} @ {revision}"));
+        } else if let Some(path) = &pkg.source_path {
+            match &pkg.content_hash {
+                Some(hash) => ui.println(&format!("  source: {path} ({hash})")),
+                None => ui.println(&format!("  source: {path}")),
+            }
+        }
         if let Some(provenance) = &pkg.provenance_snapshot {
             print_provider_provenance(ui, provenance);
+        }
+        if let Some(warning) = &pkg.source_warning {
+            ui.println(&format!("  warning: {warning}"));
+        }
+        if !pkg.target_paths.is_empty() {
+            ui.println(&format!("  targets: {}", pkg.target_paths.join(", ")));
         }
     }
     Ok(())
 }
 
+fn describe_rule_source(source: &RuleSource) -> (String, Option<String>, Option<String>) {
+    match source {
+        RuleSource::Manual {
+            origin,
+            content_hash,
+        } => (
+            "manual".to_string(),
+            Some(origin.display().to_string()),
+            content_hash.clone(),
+        ),
+        RuleSource::Editable { path } => (
+            "editable".to_string(),
+            Some(path.display().to_string()),
+            None,
+        ),
+        RuleSource::Source {
+            source,
+            content_hash,
+            ..
+        } => (
+            "source".to_string(),
+            Some(source.clone()),
+            Some(content_hash.clone()),
+        ),
+    }
+}
+
 fn subagent_provenance_json(source: &SubagentSource) -> serde_json::Value {
     match source {
-        SubagentSource::Store {
+        SubagentSource::Manual {
             origin,
             content_hash,
         } => serde_json::json!({
-            "kind": "store",
+            "kind": "manual",
             "origin": origin.display().to_string(),
             "content_hash": content_hash,
         }),
         SubagentSource::Editable { path } => serde_json::json!({
             "kind": "editable",
             "path": path.display().to_string(),
+        }),
+        SubagentSource::Source {
+            source,
+            revision,
+            content_hash,
+            ..
+        } => serde_json::json!({
+            "kind": "source",
+            "source": source,
+            "revision": revision,
+            "content_hash": content_hash,
         }),
     }
 }
@@ -2387,11 +2876,11 @@ fn short_content_hash(hash: &str) -> String {
 
 fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Option<String>) {
     match source {
-        SkillSource::LocalStore {
+        SkillSource::Manual {
             origin,
             content_hash,
         } => (
-            "local-store".to_string(),
+            "manual".to_string(),
             Some(origin.display().to_string()),
             content_hash.clone(),
         ),
@@ -2400,13 +2889,14 @@ fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Optio
             Some(path.display().to_string()),
             None,
         ),
-        SkillSource::Git {
-            url, content_hash, ..
-        } => ("git".to_string(), Some(url.clone()), content_hash.clone()),
-        SkillSource::Provider(provenance) => (
-            "provider".to_string(),
-            Some(format!("{}:{}", provenance.provider, provenance.locator)),
-            Some(provenance.content_hash.clone()),
+        SkillSource::Source {
+            source,
+            content_hash,
+            ..
+        } => (
+            "source".to_string(),
+            Some(source.clone()),
+            Some(content_hash.clone()),
         ),
     }
 }

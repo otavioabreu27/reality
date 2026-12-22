@@ -15,36 +15,47 @@ use common::{
 use predicates::prelude::*;
 use serde_json::json;
 
-fn provider_manifest(name: &str, locator: &str, content_hash: Option<&str>) -> String {
-    let hash_line = content_hash
-        .map(|hash| format!("content_hash = \"{hash}\"\n"))
+fn provider_manifest(name: &str, locator: &str, pin: Option<&str>) -> String {
+    let pin_line = pin
+        .map(|value| format!("content_hash = \"{value}\"\n"))
         .unwrap_or_default();
     format!(
         r#"name = "{name}"
 
-[[skills]]
-name = "{locator_skill}"
+[[sources]]
+id = "provider-src"
 kind = "provider"
 provider = "skillmd"
 locator = "{locator}"
-{hash_line}"#,
+
+[[skills]]
+name = "{locator_skill}"
+kind = "source"
+source = "provider-src"
+{pin_line}"#,
         locator_skill = locator.split('/').next_back().unwrap_or(locator),
     )
 }
 
 fn multi_provider_manifest(name: &str, entries: &[(&str, &str, Option<&str>)]) -> String {
     let mut body = format!("name = \"{name}\"\n");
-    for (skill_name, locator, content_hash) in entries {
+    for (index, (skill_name, locator, pin)) in entries.iter().enumerate() {
+        let source_id = format!("provider-src-{index}");
         body.push_str(&format!(
             r#"
-[[skills]]
-name = "{skill_name}"
+[[sources]]
+id = "{source_id}"
 kind = "provider"
 provider = "skillmd"
 locator = "{locator}"
+
+[[skills]]
+name = "{skill_name}"
+kind = "source"
+source = "{source_id}"
 "#
         ));
-        if let Some(hash) = content_hash {
+        if let Some(hash) = pin {
             body.push_str(&format!("content_hash = \"{hash}\"\n"));
         }
     }
@@ -91,43 +102,56 @@ fn manifest_import_export_roundtrip_packages_doctor_and_offline_projection() {
         );
     }
 
-    // Runtime manifest records provider source, pinned hash, and provenance snapshot.
+    // Runtime manifest records shared Source identity, resolved revision, and content path.
     let runtime = parse_toml_file(&env.reality_manifest_path("work"));
+    assert_eq!(runtime["sources"].as_array().unwrap().len(), 1);
+    let source = &runtime["sources"][0];
+    assert_eq!(source["kind"].as_str(), Some("provider"));
+    assert_eq!(source["id"].as_str(), Some("provider-src"));
+    assert_eq!(source["provider"].as_str(), Some("skillmd"));
+    assert_eq!(source["locator"].as_str(), Some("acme/single-skill"));
     let entry = &runtime["skills"][0];
     assert_eq!(entry["name"].as_str(), Some("single-skill"));
-    assert_eq!(entry["source"]["kind"].as_str(), Some("provider"));
-    assert_eq!(entry["source"]["provider"].as_str(), Some("skillmd"));
-    assert_eq!(
-        entry["source"]["locator"].as_str(),
-        Some("acme/single-skill")
-    );
-    assert_eq!(entry["source"]["verified"].as_bool(), Some(true));
-    assert_eq!(entry["source"]["license"].as_str(), Some("MIT"));
-    assert_eq!(entry["source"]["ai_audit_verdict"].as_str(), Some("pass"));
+    assert_eq!(entry["source"]["kind"].as_str(), Some("source"));
+    assert_eq!(entry["source"]["source"].as_str(), Some("provider-src"));
     let content_hash = entry["source"]["content_hash"]
         .as_str()
         .expect("content_hash")
         .to_string();
+    assert_eq!(
+        entry["source"]["revision"].as_str(),
+        Some(content_hash.as_str())
+    );
     let store_dir = store_dir_for(&env, "single-skill", &content_hash);
     assert_eq!(fs::read(store_dir.join("SKILL.md")).unwrap(), skill_md);
+    assert_eq!(
+        entry["resolved_path"].as_str(),
+        Some(store_dir.display().to_string().as_str())
+    );
 
-    // Export emits a portable provider entry with resolved provider/locator/content_hash.
+    // Export emits a portable Source declaration plus a pin-free source Skill reference.
     let exported = env.rlt().args(["export", "work"]).assert().success();
     let exported_toml: toml::Value =
         toml::from_str(&String::from_utf8(exported.get_output().stdout.clone()).unwrap()).unwrap();
-    let exported_skill = &exported_toml["skills"][0];
-    assert_eq!(exported_skill["kind"].as_str(), Some("provider"));
-    assert_eq!(exported_skill["name"].as_str(), Some("single-skill"));
-    assert_eq!(exported_skill["provider"].as_str(), Some("skillmd"));
+    let exported_sources = exported_toml["sources"].as_array().unwrap();
+    assert_eq!(exported_sources.len(), 1);
+    assert_eq!(exported_sources[0]["kind"].as_str(), Some("provider"));
+    assert_eq!(exported_sources[0]["id"].as_str(), Some("provider-src"));
+    assert_eq!(exported_sources[0]["provider"].as_str(), Some("skillmd"));
     assert_eq!(
-        exported_skill["locator"].as_str(),
+        exported_sources[0]["locator"].as_str(),
         Some("acme/single-skill")
     );
-    assert_eq!(
-        exported_skill["content_hash"].as_str(),
-        Some(content_hash.as_str())
-    );
-    let exported_hash = exported_skill["content_hash"].as_str().unwrap().to_string();
+    assert!(exported_sources[0].get("content_hash").is_none());
+    let exported_skill = &exported_toml["skills"][0];
+    assert_eq!(exported_skill["kind"].as_str(), Some("source"));
+    assert_eq!(exported_skill["name"].as_str(), Some("single-skill"));
+    assert_eq!(exported_skill["source"].as_str(), Some("provider-src"));
+    assert!(exported_skill.get("provider").is_none());
+    assert!(exported_skill.get("locator").is_none());
+    assert!(exported_skill.get("content_hash").is_none());
+    assert!(exported_skill.get("revision").is_none());
+    let exported_hash = content_hash.clone();
 
     // Portable round-trip: import the exported manifest under a new Reality name.
     let roundtrip_manifest = project.join("exported.toml");
@@ -151,31 +175,36 @@ fn manifest_import_export_roundtrip_packages_doctor_and_offline_projection() {
         Some(exported_hash.as_str())
     );
     assert_eq!(
-        roundtrip_runtime["skills"][0]["source"]["provider"].as_str(),
+        roundtrip_runtime["skills"][0]["source"]["kind"].as_str(),
+        Some("source")
+    );
+    assert_eq!(
+        roundtrip_runtime["sources"][0]["provider"].as_str(),
         Some("skillmd")
     );
     assert_eq!(
-        roundtrip_runtime["skills"][0]["source"]["locator"].as_str(),
+        roundtrip_runtime["sources"][0]["locator"].as_str(),
         Some("acme/single-skill")
     );
 
-    // Re-exporting the imported Reality produces the same portable provider entry.
+    // Re-exporting the imported Reality produces the same portable declaration.
     let reexported = env.rlt().args(["export", "work-copy"]).assert().success();
     let reexported_toml: toml::Value =
         toml::from_str(&String::from_utf8(reexported.get_output().stdout.clone()).unwrap())
             .unwrap();
     let reexported_skill = &reexported_toml["skills"][0];
-    assert_eq!(reexported_skill["kind"].as_str(), Some("provider"));
+    assert_eq!(reexported_skill["kind"].as_str(), Some("source"));
     assert_eq!(reexported_skill["name"].as_str(), Some("single-skill"));
-    assert_eq!(reexported_skill["provider"].as_str(), Some("skillmd"));
+    assert_eq!(reexported_skill["source"].as_str(), Some("provider-src"));
     assert_eq!(
-        reexported_skill["locator"].as_str(),
+        reexported_toml["sources"][0]["provider"].as_str(),
+        Some("skillmd")
+    );
+    assert_eq!(
+        reexported_toml["sources"][0]["locator"].as_str(),
         Some("acme/single-skill")
     );
-    assert_eq!(
-        reexported_skill["content_hash"].as_str(),
-        Some(exported_hash.as_str())
-    );
+    assert!(reexported_skill.get("content_hash").is_none());
 
     // Packages human and JSON output describe the provider source and metadata.
     env.rlt()
@@ -193,7 +222,10 @@ fn manifest_import_export_roundtrip_packages_doctor_and_offline_projection() {
         .assert()
         .success();
     let packages_json = parse_json(&packages.get_output().stdout);
+    assert_eq!(packages_json[0]["lifecycle"], "external");
     assert_eq!(packages_json[0]["source_kind"], "provider");
+    assert_eq!(packages_json[0]["source_id"], "provider-src");
+    assert_eq!(packages_json[0]["source_revision"], content_hash);
     assert_eq!(packages_json[0]["provider"], "skillmd");
     assert_eq!(packages_json[0]["locator"], "acme/single-skill");
     assert_eq!(packages_json[0]["content_hash"], content_hash);
@@ -271,36 +303,10 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
         &provider_manifest("pack-reality", "acme/pack-skill", None),
     );
 
-    // The package is risky because of executes_scripts; consent is required even for a manifest.
-    let store_before = snapshot_tree(&env.data_home.join("reality/store"));
-    let failed = provider_command(&env, &base)
-        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
-        .assert()
-        .failure();
-    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
-    assert!(stderr.contains("--allow-untrusted"), "stderr:\n{stderr}");
-    assert!(
-        stderr.contains("risky") && stderr.contains("executes_scripts"),
-        "stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("acme/dependency-skill") && stderr.contains("does not install"),
-        "deps warning should be shown:\n{stderr}"
-    );
-    assert!(!env.reality_manifest_path("pack-reality").exists());
-    assert_eq!(
-        snapshot_tree(&env.data_home.join("reality/store")),
-        store_before,
-        "no store mutation on consent failure"
-    );
-
+    // Trust is user-owned: risky third-party packages import without a consent gate,
+    // while metadata/dependency warnings are still surfaced.
     let out = provider_command(&env, &base)
-        .args([
-            "create",
-            "--from-file",
-            manifest_path.to_str().unwrap(),
-            "--allow-untrusted",
-        ])
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .success();
     let combined = format!(
@@ -314,7 +320,7 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
     );
     assert!(
         combined.contains("acme/dependency-skill") && combined.contains("does not install"),
-        "deps warning should be shown on success:\n{combined}"
+        "deps warning should be shown:\n{combined}"
     );
 
     let runtime = parse_toml_file(&env.reality_manifest_path("pack-reality"));
@@ -322,22 +328,11 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
     assert_eq!(skills.len(), 1, "deps must never be auto-installed");
     let entry = &skills[0];
     assert_eq!(entry["name"].as_str(), Some("pack-skill"));
-    assert_eq!(entry["source"]["locator"].as_str(), Some("acme/pack-skill"));
-    assert_eq!(entry["source"]["license"].as_str(), Some("Apache-2.0"));
-    let flags: Vec<&str> = entry["source"]["security_flags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| value.as_str().unwrap())
-        .collect();
-    assert_eq!(flags, vec!["executes_scripts"]);
-    let dependencies: Vec<&str> = entry["source"]["dependencies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| value.as_str().unwrap())
-        .collect();
-    assert_eq!(dependencies, vec!["acme/dependency-skill"]);
+    assert_eq!(entry["source"]["kind"].as_str(), Some("source"));
+    assert_eq!(
+        runtime["sources"][0]["locator"].as_str(),
+        Some("acme/pack-skill")
+    );
     let content_hash = entry["source"]["content_hash"].as_str().unwrap();
     let dir = store_dir_for(&env, "pack-skill", content_hash);
     assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), skill_md);
@@ -372,6 +367,8 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
         parsed[0]["provenance"]["security_flags"],
         json!(["executes_scripts"])
     );
+    assert_eq!(parsed[0]["provenance"]["license"], "Apache-2.0");
+    assert_eq!(parsed[0]["provenance"]["locator"], "acme/pack-skill");
 
     let requests = server.requests();
     assert_only_get_requests(&requests);
@@ -386,21 +383,65 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
 }
 
 #[test]
-fn manifest_supplied_content_hash_matches_and_mismatches_before_mutation() {
+fn manifest_content_hash_pins_are_rejected_and_latest_source_content_is_resolved() {
     let env = TestEnv::new();
     let (server, routes) = dynamic_server();
     let base = server.base_url();
-    register_single(
+    let v1 = register_single(
         &routes,
         "acme/pinned-skill",
         "pinned-skill",
         "Pinned provider skill",
-        "# Pinned",
+        "# Pinned v1",
         safe_metadata("acme/pinned-skill"),
     );
 
     let project = env.workspaces_root.join("pinned-project");
     fs::create_dir_all(&project).unwrap();
+    let request_count = server.requests().len();
+    let pinned_hash = format!("sha256:{}", "0".repeat(64));
+    let pinned_entry_manifest = project.join("pinned-entry.toml");
+    write_manifest(
+        &pinned_entry_manifest,
+        &provider_manifest("pinned-entry", "acme/pinned-skill", Some(&pinned_hash)),
+    );
+    let failed = provider_command(&env, &base)
+        .args([
+            "create",
+            "--from-file",
+            pinned_entry_manifest.to_str().unwrap(),
+        ])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("unknown field 'content_hash'"),
+        "portable Source entries must not pin content hashes: {stderr}"
+    );
+    assert_eq!(server.requests().len(), request_count);
+    assert!(!env.reality_manifest_path("pinned-entry").exists());
+
+    let pinned_source_manifest = project.join("pinned-source.toml");
+    write_manifest(
+        &pinned_source_manifest,
+        "name = \"pinned-source\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/pinned-skill\"\ncommit = \"deadbeef\"\n",
+    );
+    let failed = provider_command(&env, &base)
+        .args([
+            "create",
+            "--from-file",
+            pinned_source_manifest.to_str().unwrap(),
+        ])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("unknown field 'commit'"),
+        "stderr:\n{stderr}"
+    );
+    assert_eq!(server.requests().len(), request_count);
+
+    // A pin-free manifest resolves the latest shared source revision on every import.
     let source_manifest = project.join("source.toml");
     write_manifest(
         &source_manifest,
@@ -410,83 +451,44 @@ fn manifest_supplied_content_hash_matches_and_mismatches_before_mutation() {
         .args(["create", "--from-file", source_manifest.to_str().unwrap()])
         .assert()
         .success();
-    let exported = env
-        .rlt()
-        .args(["export", "pinned-source"])
-        .assert()
-        .success();
-    let exported_toml = String::from_utf8(exported.get_output().stdout.clone()).unwrap();
-    let parsed: toml::Value = toml::from_str(&exported_toml).unwrap();
-    let pinned_hash = parsed["skills"][0]["content_hash"]
+    let v1_runtime = parse_toml_file(&env.reality_manifest_path("pinned-source"));
+    let hash_v1 = v1_runtime["skills"][0]["source"]["content_hash"]
         .as_str()
         .unwrap()
         .to_string();
-    assert!(pinned_hash.starts_with("sha256:"));
+    assert_eq!(
+        fs::read(store_dir_for(&env, "pinned-skill", &hash_v1).join("SKILL.md")).unwrap(),
+        v1
+    );
 
-    // Supplied hash matching the resolved package succeeds and records the same hash.
-    let hit_manifest = project.join("hit.toml");
-    write_manifest(
-        &hit_manifest,
-        &provider_manifest("pinned-hit", "acme/pinned-skill", Some(&pinned_hash)),
+    let v2 = register_single(
+        &routes,
+        "acme/pinned-skill",
+        "pinned-skill",
+        "Pinned provider skill",
+        "# Pinned v2",
+        safe_metadata("acme/pinned-skill"),
     );
     provider_command(&env, &base)
-        .args(["create", "--from-file", hit_manifest.to_str().unwrap()])
+        .args([
+            "create",
+            "--from-file",
+            source_manifest.to_str().unwrap(),
+            "--name",
+            "pinned-latest",
+        ])
         .assert()
         .success();
-    let hit_runtime = parse_toml_file(&env.reality_manifest_path("pinned-hit"));
+    let latest_runtime = parse_toml_file(&env.reality_manifest_path("pinned-latest"));
+    let hash_v2 = latest_runtime["skills"][0]["source"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(hash_v1, hash_v2);
     assert_eq!(
-        hit_runtime["skills"][0]["source"]["content_hash"].as_str(),
-        Some(pinned_hash.as_str())
+        fs::read(store_dir_for(&env, "pinned-skill", &hash_v2).join("SKILL.md")).unwrap(),
+        v2
     );
-
-    // Supplied hash mismatch fails before any store/reality/binding mutation.
-    let store_before = snapshot_tree(&env.data_home.join("reality/store"));
-    let realities_before = snapshot_tree(&env.data_home.join("reality/realities"));
-    let wrong_hash = format!("sha256:{}", "0".repeat(64));
-    let miss_manifest = project.join("miss.toml");
-    write_manifest(
-        &miss_manifest,
-        &provider_manifest("pinned-miss", "acme/pinned-skill", Some(&wrong_hash)),
-    );
-    let failed = provider_command(&env, &base)
-        .args(["create", "--from-file", miss_manifest.to_str().unwrap()])
-        .assert()
-        .failure();
-    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
-    assert!(
-        stderr.contains("content hash mismatch")
-            && stderr.contains(&wrong_hash)
-            && stderr.contains(&pinned_hash),
-        "stderr:\n{stderr}"
-    );
-    assert!(!env.reality_manifest_path("pinned-miss").exists());
-    assert_eq!(
-        snapshot_tree(&env.data_home.join("reality/store")),
-        store_before
-    );
-    assert_eq!(
-        snapshot_tree(&env.data_home.join("reality/realities")),
-        realities_before
-    );
-
-    // Empty content_hash is a clear validation error and makes no provider requests.
-    let request_count = server.requests().len();
-    let empty_manifest = project.join("empty-hash.toml");
-    write_manifest(
-        &empty_manifest,
-        &provider_manifest("pinned-empty", "acme/pinned-skill", Some("")),
-    );
-    let failed = provider_command(&env, &base)
-        .args(["create", "--from-file", empty_manifest.to_str().unwrap()])
-        .assert()
-        .failure();
-    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
-    assert!(
-        stderr.contains("content_hash") && stderr.contains("empty"),
-        "stderr:\n{stderr}"
-    );
-    assert_eq!(server.requests().len(), request_count);
-    assert!(!env.reality_manifest_path("pinned-empty").exists());
 }
 
 #[test]
@@ -697,11 +699,19 @@ fn replace_reconciles_provider_sources_add_update_remove_atomically() {
         .success();
     let exported: toml::Value =
         toml::from_str(&String::from_utf8(before.get_output().stdout.clone()).unwrap()).unwrap();
-    assert_eq!(exported["skills"][0]["kind"].as_str(), Some("provider"));
+    assert_eq!(exported["skills"][0]["kind"].as_str(), Some("source"));
     assert_eq!(
-        exported["skills"][0]["content_hash"].as_str(),
-        Some(beta_hash.as_str())
+        exported["skills"][0]["source"].as_str(),
+        Some("provider-src-0")
     );
+    assert!(exported["skills"][0].get("content_hash").is_none());
+    assert_eq!(exported["sources"][0]["kind"].as_str(), Some("provider"));
+    assert_eq!(exported["sources"][0]["provider"].as_str(), Some("skillmd"));
+    assert_eq!(
+        exported["sources"][0]["locator"].as_str(),
+        Some("acme/beta")
+    );
+    let _ = beta_hash;
 }
 
 #[test]
@@ -772,19 +782,14 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
     let wrong_hash = format!("sha256:{}", "f".repeat(64));
     let cases: Vec<(&str, String, Vec<&str>)> = vec![
         (
-            "hash-mismatch",
+            "pin-rejected",
             multi_provider_manifest("stable", &[("alpha", "acme/alpha", Some(&wrong_hash))]),
-            vec!["content hash mismatch"],
+            vec!["unknown field 'content_hash'"],
         ),
         (
             "fetch-404",
             multi_provider_manifest("stable", &[("missing", "acme/missing", None)]),
             vec!["missing", "404"],
-        ),
-        (
-            "risky-consent",
-            multi_provider_manifest("stable", &[("risky", "acme/risky", None)]),
-            vec!["risky", "--allow-untrusted"],
         ),
         (
             "duplicate-skill",
@@ -801,7 +806,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
         ),
         (
             "unknown-provider",
-            "name = \"stable\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"unknown\"\nlocator = \"acme/alpha\"\n".to_string(),
+            "name = \"stable\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"unknown\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
             vec!["unknown Skill Provider", "skillmd"],
         ),
         (
@@ -910,7 +915,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
     assert!(!env.reality_manifest_path("new-target").exists());
     assert_eq!(snapshot_tree(&store_dir), store_before);
 
-    // The same risky provider manifest succeeds atomically when consent is explicit.
+    // Risky provider manifests are accepted without a consent gate and refresh atomically.
     let risky_manifest = project.join("risky-replace.toml");
     write_manifest(
         &risky_manifest,
@@ -922,13 +927,21 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
             "--from-file",
             risky_manifest.to_str().unwrap(),
             "--replace",
-            "--allow-untrusted",
         ])
         .assert()
         .success();
     let runtime = parse_toml_file(&env.reality_manifest_path("stable"));
     assert_eq!(runtime["skills"].as_array().unwrap().len(), 1);
     assert_eq!(runtime["skills"][0]["name"].as_str(), Some("risky"));
+    assert_eq!(
+        runtime["skills"][0]["source"]["kind"].as_str(),
+        Some("source")
+    );
+    assert_eq!(runtime["sources"][0]["provider"].as_str(), Some("skillmd"));
+    assert_eq!(
+        runtime["sources"][0]["locator"].as_str(),
+        Some("acme/risky")
+    );
     let risk_hash = runtime["skills"][0]["source"]["content_hash"]
         .as_str()
         .unwrap()
@@ -952,7 +965,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
 }
 
 #[test]
-fn clone_re_resolves_provider_source_content_provenance_and_path() {
+fn clone_preserves_provider_source_references_and_shared_snapshot() {
     let env = TestEnv::new();
     let (server, routes) = dynamic_server();
     let base = server.base_url();
@@ -983,49 +996,35 @@ fn clone_re_resolves_provider_source_content_provenance_and_path() {
         .to_string();
     let source_resolved = source_entry["resolved_path"].as_str().unwrap().to_string();
 
-    // Remove the source store revision so the clone must re-fetch and re-store it rather
-    // than inheriting a dangling local path.
-    let source_store = store_dir_for(&env, "alpha", &source_hash);
-    fs::remove_dir_all(&source_store).unwrap();
-    assert!(!source_store.exists());
-
     let requests_before = server.requests().len();
-    provider_command(&env, &base)
+    env.rlt()
         .args(["create", "clone", "--from", "source"])
         .assert()
         .success();
-    let requests = server.requests();
     assert_eq!(
-        requests.len(),
-        requests_before + 2,
-        "clone must fetch metadata and bundle from the provider"
+        server.requests().len(),
+        requests_before,
+        "clone must reuse the shared snapshot without re-fetching upstream"
     );
-    assert_only_get_requests(&requests);
     let clone_runtime = parse_toml_file(&env.reality_manifest_path("clone"));
-    let clone_entry = &clone_runtime["skills"][0];
-    assert_eq!(clone_entry["source"]["kind"].as_str(), Some("provider"));
-    assert_eq!(clone_entry["source"]["provider"].as_str(), Some("skillmd"));
+    assert_eq!(clone_runtime["sources"].as_array().unwrap().len(), 1);
     assert_eq!(
-        clone_entry["source"]["locator"].as_str(),
+        clone_runtime["sources"][0]["kind"].as_str(),
+        Some("provider")
+    );
+    assert_eq!(
+        clone_runtime["sources"][0]["provider"].as_str(),
+        Some("skillmd")
+    );
+    assert_eq!(
+        clone_runtime["sources"][0]["locator"].as_str(),
         Some("acme/alpha")
     );
+    let clone_entry = &clone_runtime["skills"][0];
+    assert_eq!(clone_entry["source"]["kind"].as_str(), Some("source"));
     assert_eq!(
         clone_entry["source"]["content_hash"].as_str(),
         Some(source_hash.as_str())
-    );
-    assert_eq!(clone_entry["source"]["verified"].as_bool(), Some(true));
-    assert_eq!(clone_entry["source"]["license"].as_str(), Some("MIT"));
-    assert_eq!(
-        clone_entry["source"]["ai_audit_verdict"].as_str(),
-        Some("pass")
-    );
-    assert_eq!(
-        clone_entry["source"]["source_repo"].as_str(),
-        source_entry["source"]["source_repo"].as_str()
-    );
-    assert_eq!(
-        clone_entry["source"]["commit_sha"].as_str(),
-        source_entry["source"]["commit_sha"].as_str()
     );
     assert_eq!(
         clone_entry["resolved_path"].as_str(),
@@ -1036,8 +1035,19 @@ fn clone_re_resolves_provider_source_content_provenance_and_path() {
         String::from_utf8(skill_md.clone()).unwrap()
     );
 
-    // After cloning, offline operations use the immutable local store copy.
+    // Provenance comes from the shared snapshot; offline operations use the immutable store.
     drop(server);
+    let packages = env
+        .rlt()
+        .args(["packages", "--reality", "clone", "--json"])
+        .assert()
+        .success();
+    let parsed = parse_json(&packages.get_output().stdout);
+    assert_eq!(parsed[0]["source_kind"], "provider");
+    assert_eq!(parsed[0]["provider"], "skillmd");
+    assert_eq!(parsed[0]["locator"], "acme/alpha");
+    assert_eq!(parsed[0]["provenance"]["verified"], true);
+    assert_eq!(parsed[0]["provenance"]["license"], "MIT");
     let ws = env.create_git_workspace("clone-provider-ws");
     env.rlt()
         .current_dir(&ws)
@@ -1048,16 +1058,11 @@ fn clone_re_resolves_provider_source_content_provenance_and_path() {
         fs::read(ws.join(".agents/skills/alpha/SKILL.md")).unwrap(),
         skill_md
     );
-    env.rlt()
-        .args(["packages", "--reality", "clone", "--json"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"provider\": \"skillmd\""));
     env.rlt().args(["doctor"]).assert().success();
 }
 
 #[test]
-fn clone_of_risky_provider_reality_requires_allow_untrusted_without_prompting() {
+fn clone_of_risky_provider_reality_preserves_provenance_without_prompting() {
     let env = TestEnv::new();
     let (server, routes) = dynamic_server();
     let base = server.base_url();
@@ -1084,66 +1089,36 @@ fn clone_of_risky_provider_reality_requires_allow_untrusted_without_prompting() 
         &provider_manifest("risky-source", "acme/risky", None),
     );
     provider_command(&env, &base)
-        .args([
-            "create",
-            "--from-file",
-            manifest_path.to_str().unwrap(),
-            "--allow-untrusted",
-        ])
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .success();
 
-    let before = snapshot_tree(&env.data_home);
     let requests_before = server.requests().len();
-    let failed = provider_command(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "risky-clone", "--from", "risky-source"])
         .assert()
-        .failure();
-    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
-    assert!(
-        stderr.contains("risky") && stderr.contains("--allow-untrusted"),
-        "stderr:\n{stderr}"
-    );
-    assert!(
-        server.requests().len() >= requests_before + 2,
-        "clone must query the provider before enforcing consent"
-    );
+        .success();
+    assert_eq!(server.requests().len(), requests_before);
+    let source_runtime = parse_toml_file(&env.reality_manifest_path("risky-source"));
+    let clone_runtime = parse_toml_file(&env.reality_manifest_path("risky-clone"));
     assert_eq!(
-        snapshot_tree(&env.data_home),
-        before,
-        "declined clone must leave source state untouched"
+        clone_runtime["skills"][0]["source"]["content_hash"].as_str(),
+        source_runtime["skills"][0]["source"]["content_hash"].as_str()
     );
-    assert!(!env.reality_manifest_path("risky-clone").exists());
-    assert!(!env.data_home.join("reality/realities/risky-clone").exists());
-
-    provider_command(&env, &base)
-        .args([
-            "create",
-            "risky-clone",
-            "--from",
-            "risky-source",
-            "--allow-untrusted",
-        ])
+    let packages = env
+        .rlt()
+        .args(["packages", "--reality", "risky-clone", "--json"])
         .assert()
         .success();
-    let runtime = parse_toml_file(&env.reality_manifest_path("risky-clone"));
+    let parsed = parse_json(&packages.get_output().stdout);
     assert_eq!(
-        runtime["skills"][0]["source"]["security_flags"],
-        toml::Value::Array(vec![toml::Value::String("executes_scripts".into())])
-    );
-    assert_eq!(
-        runtime["skills"][0]["source"]["content_hash"].as_str(),
-        Some(
-            parse_toml_file(&env.reality_manifest_path("risky-source"))["skills"][0]["source"]
-                ["content_hash"]
-                .as_str()
-                .unwrap()
-        )
+        parsed[0]["provenance"]["security_flags"],
+        json!(["executes_scripts"])
     );
 }
 
 #[test]
-fn clone_verifies_pinned_hash_and_rejects_offline_missing_store_without_dangling() {
+fn clone_rejects_missing_shared_store_content_without_dangling() {
     let env = TestEnv::new();
     let (server, routes) = dynamic_server();
     let base = server.base_url();
@@ -1155,7 +1130,7 @@ fn clone_verifies_pinned_hash_and_rejects_offline_missing_store_without_dangling
         "# Alpha v1",
         safe_metadata("acme/alpha"),
     );
-    let project = env.workspaces_root.join("clone-hash-project");
+    let project = env.workspaces_root.join("clone-missing-project");
     fs::create_dir_all(&project).unwrap();
     let manifest_path = project.join("reality.toml");
     write_manifest(
@@ -1173,70 +1148,30 @@ fn clone_verifies_pinned_hash_and_rejects_offline_missing_store_without_dangling
         .to_string();
     let source_store = store_dir_for(&env, "alpha", &source_hash);
 
-    // Provider content changes upstream: the pinned source hash must fail before mutation.
-    register_single(
-        &routes,
-        "acme/alpha",
-        "alpha",
-        "Alpha provider skill",
-        "# Alpha v2 changed",
-        safe_metadata("acme/alpha"),
-    );
+    fs::remove_dir_all(&source_store).unwrap();
+    let requests_before = server.requests().len();
     let before = snapshot_tree(&env.data_home);
     let failed = provider_command(&env, &base)
-        .args(["create", "mismatch-clone", "--from", "source"])
-        .assert()
-        .failure();
-    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
-    assert!(
-        stderr.contains("content hash mismatch") && stderr.contains("acme/alpha"),
-        "stderr:\n{stderr}"
-    );
-    assert_eq!(
-        snapshot_tree(&env.data_home),
-        before,
-        "hash mismatch must fail before any store or Reality mutation"
-    );
-    assert!(!env.reality_manifest_path("mismatch-clone").exists());
-    assert!(!env
-        .data_home
-        .join("reality/realities/mismatch-clone")
-        .exists());
-
-    // Offline clone with a missing store entry fails cleanly instead of dangling.
-    register_single(
-        &routes,
-        "acme/alpha",
-        "alpha",
-        "Alpha provider skill",
-        "# Alpha v1",
-        safe_metadata("acme/alpha"),
-    );
-    fs::remove_dir_all(&source_store).unwrap();
-    let offline_base = server.base_url();
-    drop(server);
-    let failed = provider_command(&env, &offline_base)
         .args(["create", "offline-clone", "--from", "source"])
         .assert()
         .failure();
     let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
     assert!(
-        stderr.contains("failed to resolve Skill Provider package"),
+        stderr.contains("shared snapshot content") && stderr.contains("missing"),
         "stderr:\n{stderr}"
     );
+    assert_eq!(server.requests().len(), requests_before);
+    assert_eq!(snapshot_tree(&env.data_home), before);
     assert!(!env.reality_manifest_path("offline-clone").exists());
     assert!(!env
         .data_home
         .join("reality/realities/offline-clone")
         .exists());
-    assert!(
-        !source_store.exists(),
-        "failed offline clone must not leave a dangling store path"
-    );
+    assert!(!source_store.exists());
 }
 
 #[test]
-fn clone_rolls_back_resolved_store_artifacts_when_a_later_provider_fails() {
+fn clone_rolls_back_and_leaves_source_untouched_when_a_shared_snapshot_is_missing() {
     let env = TestEnv::new();
     let (server, routes) = dynamic_server();
     let base = server.base_url();
@@ -1271,41 +1206,37 @@ fn clone_rolls_back_resolved_store_artifacts_when_a_later_provider_fails() {
         .assert()
         .success();
     let source_runtime = parse_toml_file(&env.reality_manifest_path("source"));
-    let alpha_hash = source_runtime["skills"][0]["source"]["content_hash"]
+    let beta_hash = source_runtime["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"].as_str() == Some("beta"))
+        .unwrap()["source"]["content_hash"]
         .as_str()
         .unwrap()
         .to_string();
-    let alpha_store = store_dir_for(&env, "alpha", &alpha_hash);
-    fs::remove_dir_all(&alpha_store).unwrap();
+    let beta_store = store_dir_for(&env, "beta", &beta_hash);
+    fs::remove_dir_all(&beta_store).unwrap();
 
-    // Make the second provider fail validation after alpha has been staged/stored.
-    register_skill(
-        &routes,
-        "acme/beta",
-        safe_metadata("acme/beta"),
-        bundle_json(
-            "acme/beta",
-            vec![inline_entry("README.md", b"missing SKILL.md")],
-        ),
-    );
     let before = snapshot_tree(&env.data_home);
+    let requests_before = server.requests().len();
     let failed = provider_command(&env, &base)
         .args(["create", "rollback-clone", "--from", "source"])
         .assert()
         .failure();
     let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
-    assert!(stderr.contains("SKILL.md"), "stderr:\n{stderr}");
-    assert_eq!(
-        snapshot_tree(&env.data_home),
-        before,
-        "failed clone must roll back newly created store artifacts and leave source untouched"
+    assert!(
+        stderr.contains("beta") && stderr.contains("missing"),
+        "stderr:\n{stderr}"
     );
-    assert!(!alpha_store.exists());
+    assert_eq!(server.requests().len(), requests_before);
+    assert_eq!(snapshot_tree(&env.data_home), before);
     assert!(!env.reality_manifest_path("rollback-clone").exists());
     assert!(!env
         .data_home
         .join("reality/realities/rollback-clone")
         .exists());
+    assert!(!beta_store.exists());
 }
 
 #[test]
@@ -1324,86 +1255,91 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
     let project = env.workspaces_root.join("invalid-provider-project");
     fs::create_dir_all(&project).unwrap();
 
+    let provider_source = |locator: &str| {
+        format!(
+            "name = \"x\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"{locator}\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n"
+        )
+    };
     let cases: Vec<(&str, String, Vec<&str>)> = vec![
         (
             "missing-provider",
-            "name = \"case-missing-provider\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nlocator = \"acme/alpha\"\n".to_string(),
-            vec!["alpha", "provider"],
+            "name = \"case-missing-provider\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
+            vec!["provider"],
         ),
         (
             "missing-locator",
-            "name = \"case-missing-locator\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\n".to_string(),
-            vec!["alpha", "locator"],
+            "name = \"case-missing-locator\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
+            vec!["locator"],
         ),
         (
             "unknown-field-url",
-            "name = \"case-unknown-field-url\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\nurl = \"https://example.com\"\n".to_string(),
-            vec!["alpha", "url"],
+            "name = \"case-unknown-field-url\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\nurl = \"https://example.com\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
+            vec!["unknown field 'url'"],
         ),
         (
             "unknown-field-extra",
-            "name = \"case-unknown-field-extra\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\nextra = \"nope\"\n".to_string(),
-            vec!["alpha", "extra"],
+            "name = \"case-unknown-field-extra\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\nextra = \"nope\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
+            vec!["unknown field 'extra'"],
         ),
         (
             "empty-provider",
-            "name = \"case-empty-provider\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"\"\nlocator = \"acme/alpha\"\n".to_string(),
+            "name = \"case-empty-provider\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
             vec!["provider", "empty"],
         ),
         (
             "invalid-provider-id",
-            "name = \"case-invalid-provider-id\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"bad/id\"\nlocator = \"acme/alpha\"\n".to_string(),
+            "name = \"case-invalid-provider-id\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"bad/id\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
             vec!["invalid Skill Provider id", "bad/id"],
         ),
         (
             "unknown-provider",
-            "name = \"case-unknown-provider\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"other\"\nlocator = \"acme/alpha\"\n".to_string(),
+            "name = \"case-unknown-provider\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"other\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
             vec!["unknown Skill Provider", "skillmd"],
         ),
         (
             "locator-extra-segment",
-            "name = \"case-locator-extra-segment\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha/extra\"\n".to_string(),
+            provider_source("acme/alpha/extra"),
             vec!["locator", "acme/alpha/extra"],
         ),
         (
             "locator-empty-segment",
-            "name = \"case-locator-empty-segment\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/\"\n".to_string(),
+            provider_source("acme/"),
             vec!["locator", "empty"],
         ),
         (
             "locator-traversal",
-            "name = \"case-locator-traversal\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/..\"\n".to_string(),
+            provider_source("acme/.."),
             vec!["locator", "traversal"],
         ),
         (
             "locator-whitespace",
-            "name = \"case-locator-whitespace\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/na me\"\n".to_string(),
+            provider_source("acme/na me"),
             vec!["locator", "whitespace"],
         ),
         (
             "locator-query",
-            "name = \"case-locator-query\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha?x=1\"\n".to_string(),
+            provider_source("acme/alpha?x=1"),
             vec!["locator", "query"],
         ),
         (
             "locator-backslash",
-            "name = \"case-locator-backslash\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme\\\\alpha\"\n".to_string(),
+            "name = \"x\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = 'acme\\alpha'\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
             vec!["locator", "forward slashes"],
         ),
         (
             "locator-invalid-chars",
-            "name = \"case-locator-invalid-chars\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/na$me\"\n".to_string(),
+            provider_source("acme/na$me"),
             vec!["locator", "unsupported characters"],
         ),
         (
-            "empty-content-hash",
-            "name = \"case-empty-content-hash\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\ncontent_hash = \"\"\n".to_string(),
-            vec!["content_hash", "empty"],
+            "source-entry-pin-hash",
+            "name = \"case-pin-hash\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\ncontent_hash = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n".to_string(),
+            vec!["content_hash"],
         ),
         (
-            "malformed-content-hash",
-            "name = \"case-malformed-content-hash\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\ncontent_hash = \"deadbeef\"\n".to_string(),
-            vec!["malformed", "content_hash", "deadbeef"],
+            "source-entry-pin-commit",
+            "name = \"case-pin-commit\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\ncommit = \"deadbeef\"\n".to_string(),
+            vec!["commit"],
         ),
         (
             "duplicate-provider-skill",
@@ -1415,7 +1351,7 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
         ),
         (
             "invalid-skill-name",
-            "name = \"case-invalid-skill-name\"\n\n[[skills]]\nname = \"-bad\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\n".to_string(),
+            "name = \"case-invalid-skill-name\"\n\n[[sources]]\nid = \"s\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"acme/alpha\"\n\n[[skills]]\nname = \"-bad\"\nkind = \"source\"\nsource = \"s\"\n".to_string(),
             vec!["invalid skill name", "-bad"],
         ),
     ];
@@ -1475,10 +1411,13 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
         .reality_manifest_path("case-package-name-mismatch")
         .exists());
 
-    // --allow-untrusted is accepted for manifest forms and rejected for empty creation.
+    // Trust is user-owned: no --allow-untrusted flag exists on create any more.
     let help = env.rlt().args(["create", "--help"]).assert().success();
     let help_text = String::from_utf8(help.get_output().stdout.clone()).unwrap();
-    assert!(help_text.contains("--allow-untrusted"), "{help_text}");
+    assert!(
+        !help_text.contains("--allow-untrusted"),
+        "create help must not advertise removed consent gates:\n{help_text}"
+    );
     let failed = env
         .rlt()
         .args(["create", "plain", "--allow-untrusted"])
@@ -1488,22 +1427,17 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
     assert!(stderr.contains("--allow-untrusted"), "stderr:\n{stderr}");
     assert!(!env.reality_manifest_path("plain").exists());
 
-    // A safe manifest import accepts the explicit flag.
-    let safe_manifest = project.join("safe-flag.toml");
+    // Safe provider manifests import without any extra flag.
+    let safe_manifest = project.join("safe-manifest.toml");
     write_manifest(
         &safe_manifest,
-        &provider_manifest("safe-flag", "acme/alpha", None),
+        &provider_manifest("safe-import", "acme/alpha", None),
     );
     provider_command(&env, &base)
-        .args([
-            "create",
-            "--from-file",
-            safe_manifest.to_str().unwrap(),
-            "--allow-untrusted",
-        ])
+        .args(["create", "--from-file", safe_manifest.to_str().unwrap()])
         .assert()
         .success();
-    assert!(env.reality_manifest_path("safe-flag").is_file());
+    assert!(env.reality_manifest_path("safe-import").is_file());
 }
 
 #[test]
@@ -1526,24 +1460,31 @@ fn manifest_export_validates_provider_ids_and_fields() {
             "export-empty-provider",
             "",
             "provider id cannot be empty",
-            "alpha",
+            "provider",
         ),
     ];
     for (name, provider, first_needle, second_needle) in cases {
+        let hash = "0".repeat(64);
         let runtime = format!(
             r#"name = "{name}"
 created_at = "2026-01-01T00:00:00Z"
 
-[[skills]]
-name = "alpha"
-
-[skills.source]
+[[sources]]
 kind = "provider"
+id = "s"
 provider = "{provider}"
 locator = "acme/alpha"
+
+[[skills]]
+name = "alpha"
+resolved_path = "/tmp/store/alpha"
+
+[skills.source]
+kind = "source"
+source = "s"
+revision = "sha256:{hash}"
 content_hash = "sha256:{hash}"
-"#,
-            hash = "0".repeat(64)
+"#
         );
         let runtime_path = env.reality_manifest_path(name);
         write_manifest(&runtime_path, &runtime);
@@ -1561,10 +1502,6 @@ content_hash = "sha256:{hash}"
         assert!(
             stderr.contains(second_needle),
             "{name} stderr missing '{second_needle}':\n{stderr}"
-        );
-        assert!(
-            stderr.contains("alpha"),
-            "{name} stderr should name the skill:\n{stderr}"
         );
         assert!(
             !output_path.exists(),
@@ -1608,24 +1545,34 @@ fn runtime_provider_sources_parse_without_optional_provenance_fields() {
         .as_str()
         .unwrap()
         .to_string();
+    // Runtime manifests carry only Source identity/revision/hash (no duplicated provenance);
+    // provenance is loaded from the shared snapshot registry.
     let minimal = format!(
         r#"name = "runtime-compat"
 created_at = "{}"
 
+[[sources]]
+kind = "provider"
+id = "provider-src"
+provider = "skillmd"
+locator = "acme/alpha"
+
 [[skills]]
 name = "alpha"
 description = "Alpha provider skill"
-resolved_path = "{resolved_path}"
+resolved_path = "{}"
 
 [skills.source]
-kind = "provider"
-provider = "skillmd"
-locator = "acme/alpha"
-content_hash = "{content_hash}"
+kind = "source"
+source = "provider-src"
+revision = "{}"
+content_hash = "{}"
 "#,
-        runtime["created_at"].as_str().unwrap()
-    )
-    .replace(&resolved_path, &resolved_path.replace('\\', "/"));
+        runtime["created_at"].as_str().unwrap(),
+        resolved_path.replace('\\', "/"),
+        content_hash,
+        content_hash
+    );
     fs::write(&runtime_path, minimal).unwrap();
 
     let packages = env
@@ -1635,7 +1582,9 @@ content_hash = "{content_hash}"
         .success();
     let parsed = parse_json(&packages.get_output().stdout);
     assert_eq!(parsed[0]["provider"], "skillmd");
-    assert_eq!(parsed[0]["provenance"]["verified"], false);
+    assert_eq!(parsed[0]["locator"], "acme/alpha");
+    assert_eq!(parsed[0]["source_revision"], content_hash);
+    assert_eq!(parsed[0]["provenance"]["verified"], true);
     assert_eq!(parsed[0]["provenance"]["security_flags"], json!([]));
     assert_eq!(parsed[0]["provenance"]["dependencies"], json!([]));
     env.rlt().args(["doctor"]).assert().success();
@@ -1684,16 +1633,21 @@ fn mixed_provider_local_and_editable_manifest_sources_coexist_and_project() {
         r##"name = "mixed-provider"
 description = "Mixed provider reality"
 
-[[skills]]
-name = "provider-skill"
-description = "Manifest description override"
+[[sources]]
+id = "mixed-provider-src"
 kind = "provider"
 provider = "skillmd"
 locator = "acme/mixed"
 
 [[skills]]
+name = "provider-skill"
+description = "Manifest description override"
+kind = "source"
+source = "mixed-provider-src"
+
+[[skills]]
 name = "local-skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[skills]]
@@ -1703,7 +1657,7 @@ path = "skills/edit"
 
 [[rules]]
 slug = "stored"
-kind = "store"
+kind = "manual"
 content = "# Stored Mixed Rule\n"
 "##,
     );
@@ -1723,12 +1677,10 @@ content = "# Stored Mixed Rule\n"
         provider_entry["description"].as_str(),
         Some("Manifest description override")
     );
+    assert_eq!(provider_entry["source"]["kind"].as_str(), Some("source"));
+    assert_eq!(runtime["sources"][0]["provider"].as_str(), Some("skillmd"));
     assert_eq!(
-        provider_entry["source"]["provider"].as_str(),
-        Some("skillmd")
-    );
-    assert_eq!(
-        provider_entry["source"]["locator"].as_str(),
+        runtime["sources"][0]["locator"].as_str(),
         Some("acme/mixed")
     );
 
@@ -1765,28 +1717,35 @@ content = "# Stored Mixed Rule\n"
     let exported_skills = exported_toml["skills"].as_array().unwrap();
     let exported_provider = exported_skills
         .iter()
-        .find(|entry| entry["kind"].as_str() == Some("provider"))
+        .find(|entry| entry["kind"].as_str() == Some("source"))
         .unwrap();
     assert_eq!(
         exported_provider["description"].as_str(),
         Some("Manifest description override")
     );
-    assert_eq!(exported_provider["provider"].as_str(), Some("skillmd"));
-    assert_eq!(exported_provider["locator"].as_str(), Some("acme/mixed"));
-    assert!(exported_provider["content_hash"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
+    assert_eq!(
+        exported_provider["source"].as_str(),
+        Some("mixed-provider-src")
+    );
+    assert!(exported_provider.get("content_hash").is_none());
+    assert_eq!(
+        exported_toml["sources"][0]["provider"].as_str(),
+        Some("skillmd")
+    );
+    assert_eq!(
+        exported_toml["sources"][0]["locator"].as_str(),
+        Some("acme/mixed")
+    );
     assert!(exported_skills
         .iter()
-        .any(|entry| entry["kind"].as_str() == Some("local-store")));
+        .any(|entry| entry["kind"].as_str() == Some("manual")));
     assert!(exported_skills
         .iter()
         .any(|entry| entry["kind"].as_str() == Some("editable")));
 }
 
 #[test]
-fn failed_risky_manifest_import_from_fresh_env_leaves_data_home_unchanged() {
+fn failed_manifest_import_from_fresh_env_leaves_data_home_unchanged_and_risky_succeeds() {
     let env = TestEnv::new();
     let (server, routes) = dynamic_server();
     let base = server.base_url();
@@ -1807,22 +1766,49 @@ fn failed_risky_manifest_import_from_fresh_env_leaves_data_home_unchanged() {
     );
     let project = env.workspaces_root.join("fresh-failure-project");
     fs::create_dir_all(&project).unwrap();
-    let manifest_path = project.join("reality.toml");
+
+    // Missing upstream with no cached snapshot in a fresh data home fails cleanly.
+    let missing_manifest = project.join("missing.toml");
     write_manifest(
-        &manifest_path,
-        &provider_manifest("fresh-failure", "acme/risky", None),
+        &missing_manifest,
+        &provider_manifest("fresh-missing", "acme/missing", None),
     );
     let before = snapshot_tree(&env.data_home);
     let failed = provider_command(&env, &base)
-        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+        .args(["create", "--from-file", missing_manifest.to_str().unwrap()])
         .assert()
         .failure();
     let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
-    assert!(stderr.contains("--allow-untrusted"), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("no cached snapshot") && stderr.contains("404"),
+        "stderr:\n{stderr}"
+    );
     assert_eq!(
         snapshot_tree(&env.data_home),
         before,
         "failed provider manifest import must not create any store/reality state"
     );
-    assert!(!env.reality_manifest_path("fresh-failure").exists());
+    assert!(!env.reality_manifest_path("fresh-missing").exists());
+
+    // Risky third-party provider content is trusted without a mandatory consent gate.
+    let risky_manifest = project.join("risky.toml");
+    write_manifest(
+        &risky_manifest,
+        &provider_manifest("fresh-risky", "acme/risky", None),
+    );
+    provider_command(&env, &base)
+        .args(["create", "--from-file", risky_manifest.to_str().unwrap()])
+        .assert()
+        .success();
+    assert!(env.reality_manifest_path("fresh-risky").exists());
+    let packages = env
+        .rlt()
+        .args(["packages", "--reality", "fresh-risky", "--json"])
+        .assert()
+        .success();
+    let parsed = parse_json(&packages.get_output().stdout);
+    assert_eq!(
+        parsed[0]["provenance"]["security_flags"],
+        json!(["executes_scripts"])
+    );
 }

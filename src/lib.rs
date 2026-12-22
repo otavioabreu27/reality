@@ -10,6 +10,7 @@ pub mod projection;
 pub mod provider;
 pub mod rules;
 pub mod shell;
+pub mod source;
 pub mod store;
 mod store_txn;
 pub mod subagents;

@@ -76,16 +76,19 @@ pub(crate) fn finalize_prepared_reality(
     replace_existing: bool,
 ) -> Result<RealityManifest> {
     let PreparedReality {
+        sources,
         skills,
         rules,
         subagents,
         stored_rule_contents,
         stored_subagent_contents,
+        warnings: _,
     } = prepared;
     let manifest = RealityManifest {
         name: target_name.to_string(),
         description,
         created_at,
+        sources,
         skills,
         rules,
         subagents,

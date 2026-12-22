@@ -98,6 +98,8 @@ pub struct RealityManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceDeclaration>,
     #[serde(default)]
     pub skills: Vec<SkillEntry>,
     #[serde(default)]
@@ -112,6 +114,7 @@ impl RealityManifest {
             name,
             description,
             created_at: utc_now_rfc3339(),
+            sources: Vec::new(),
             skills: Vec::new(),
             rules: Vec::new(),
             subagents: Vec::new(),
@@ -169,6 +172,28 @@ impl RealityManifest {
             realities.push(Self::load(paths, &name)?);
         }
         Ok(realities)
+    }
+
+    /// Remove Source declarations no longer referenced by any content entry in this Reality.
+    pub fn prune_unused_sources(&mut self) {
+        let mut used = std::collections::BTreeSet::new();
+        for skill in &self.skills {
+            if let SkillSource::Source { source, .. } = &skill.source {
+                used.insert(source.clone());
+            }
+        }
+        for rule in &self.rules {
+            if let RuleSource::Source { source, .. } = &rule.source {
+                used.insert(source.clone());
+            }
+        }
+        for subagent in &self.subagents {
+            if let SubagentSource::Source { source, .. } = &subagent.source {
+                used.insert(source.clone());
+            }
+        }
+        self.sources
+            .retain(|declaration| used.contains(declaration.id()));
     }
 
     pub fn create_empty(paths: &XdgPaths, name: &str, description: Option<String>) -> Result<Self> {
@@ -243,11 +268,173 @@ impl ProviderProvenance {
     }
 }
 
-/// Source descriptor for an installed Skill package.
+/// Identity descriptor for an external content Source.
+///
+/// A Source is shared across Realities. Its identity is derived from its canonical
+/// locator fields (Git URL/ref/subpath/component filter or Skill Provider id+locator)
+/// so that refreshing one Reality reconciles every Reality referencing the same Source.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SourceDescriptor {
+    Git {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subpath: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        components: Vec<String>,
+    },
+    Provider {
+        provider: String,
+        locator: String,
+    },
+}
+
+impl SourceDescriptor {
+    /// Deterministic human-readable identity string for this Source.
+    pub fn identity(&self) -> String {
+        match self {
+            SourceDescriptor::Git {
+                url,
+                git_ref,
+                subpath,
+                components,
+            } => {
+                let mut identity = format!("git:{}", url.trim());
+                if let Some(git_ref) = git_ref.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    identity.push('#');
+                    identity.push_str(git_ref);
+                }
+                if let Some(subpath) = subpath.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                    identity.push_str("//");
+                    identity.push_str(subpath);
+                }
+                if !components.is_empty() {
+                    let mut sorted = components.clone();
+                    sorted.sort();
+                    sorted.dedup();
+                    identity.push('@');
+                    identity.push_str(&sorted.join(","));
+                }
+                identity
+            }
+            SourceDescriptor::Provider { provider, locator } => {
+                format!("provider:{}:{}", provider.trim(), locator.trim())
+            }
+        }
+    }
+}
+
+/// Portable/internal declaration of an external Source inside a Reality Manifest.
+///
+/// The `id` is referenced by content entries; the remaining fields identify the Source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SourceDeclaration {
+    Git {
+        id: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subpath: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        components: Vec<String>,
+    },
+    Provider {
+        id: String,
+        provider: String,
+        locator: String,
+    },
+}
+
+impl SourceDeclaration {
+    pub fn id(&self) -> &str {
+        match self {
+            SourceDeclaration::Git { id, .. } | SourceDeclaration::Provider { id, .. } => id,
+        }
+    }
+
+    pub fn descriptor(&self) -> SourceDescriptor {
+        match self {
+            SourceDeclaration::Git {
+                url,
+                git_ref,
+                subpath,
+                components,
+                ..
+            } => SourceDescriptor::Git {
+                url: url.clone(),
+                git_ref: git_ref.clone(),
+                subpath: subpath.clone(),
+                components: components.clone(),
+            },
+            SourceDeclaration::Provider {
+                provider, locator, ..
+            } => SourceDescriptor::Provider {
+                provider: provider.clone(),
+                locator: locator.clone(),
+            },
+        }
+    }
+
+    /// Build a declaration whose id is the deterministic descriptor identity.
+    pub fn from_descriptor(descriptor: SourceDescriptor) -> Self {
+        let id = descriptor.identity();
+        match descriptor {
+            SourceDescriptor::Git {
+                url,
+                git_ref,
+                subpath,
+                components,
+            } => SourceDeclaration::Git {
+                id,
+                url,
+                git_ref,
+                subpath,
+                components,
+            },
+            SourceDescriptor::Provider { provider, locator } => SourceDeclaration::Provider {
+                id,
+                provider,
+                locator,
+            },
+        }
+    }
+
+    pub fn with_descriptor(&self, descriptor: SourceDescriptor) -> Self {
+        let id = self.id().to_string();
+        match descriptor {
+            SourceDescriptor::Git {
+                url,
+                git_ref,
+                subpath,
+                components,
+            } => SourceDeclaration::Git {
+                id,
+                url,
+                git_ref,
+                subpath,
+                components,
+            },
+            SourceDescriptor::Provider { provider, locator } => SourceDeclaration::Provider {
+                id,
+                provider,
+                locator,
+            },
+        }
+    }
+}
+
+/// Lifecycle/source descriptor for an installed Skill entry.
+///
+/// Manual and editable entries are user-owned and never auto-updated. `Source`
+/// entries are immutable snapshots managed by a shared external Source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SkillSource {
-    LocalStore {
+    Manual {
         origin: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_hash: Option<String>,
@@ -255,34 +442,37 @@ pub enum SkillSource {
     Editable {
         path: PathBuf,
     },
-    Git {
-        url: String,
+    Source {
+        source: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subpath: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        git_ref: Option<String>,
-        commit: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_hash: Option<String>,
+        revision: String,
+        content_hash: String,
     },
-    Provider(ProviderProvenance),
 }
 
 impl SkillSource {
-    /// Build a provider source entry from its normalized provenance snapshot, pinned to
-    /// `content_hash`.
-    pub fn from_provider_provenance(content_hash: &str, provenance: &ProviderProvenance) -> Self {
-        Self::Provider(ProviderProvenance {
-            content_hash: content_hash.to_string(),
-            ..provenance.clone()
-        })
-    }
-
-    /// Return the normalized provenance snapshot for a provider source.
-    pub fn provider_provenance(&self) -> Option<ProviderProvenance> {
+    pub fn lifecycle(&self) -> ContentLifecycle {
         match self {
-            Self::Provider(provenance) => Some(provenance.clone()),
-            _ => None,
+            SkillSource::Manual { .. } | SkillSource::Editable { .. } => ContentLifecycle::Manual,
+            SkillSource::Source { .. } => ContentLifecycle::External,
+        }
+    }
+}
+
+/// Explicit content lifecycle classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContentLifecycle {
+    Manual,
+    External,
+}
+
+impl ContentLifecycle {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentLifecycle::Manual => "manual",
+            ContentLifecycle::External => "external",
         }
     }
 }
@@ -303,7 +493,7 @@ pub struct SkillEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RuleSource {
-    Store {
+    Manual {
         origin: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_hash: Option<String>,
@@ -311,6 +501,22 @@ pub enum RuleSource {
     Editable {
         path: PathBuf,
     },
+    Source {
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subpath: Option<String>,
+        revision: String,
+        content_hash: String,
+    },
+}
+
+impl RuleSource {
+    pub fn lifecycle(&self) -> ContentLifecycle {
+        match self {
+            RuleSource::Manual { .. } | RuleSource::Editable { .. } => ContentLifecycle::Manual,
+            RuleSource::Source { .. } => ContentLifecycle::External,
+        }
+    }
 }
 
 /// Installed Rule entry in a Reality manifest.
@@ -328,7 +534,7 @@ pub struct RuleEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SubagentSource {
-    Store {
+    Manual {
         origin: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_hash: Option<String>,
@@ -336,6 +542,24 @@ pub enum SubagentSource {
     Editable {
         path: PathBuf,
     },
+    Source {
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subpath: Option<String>,
+        revision: String,
+        content_hash: String,
+    },
+}
+
+impl SubagentSource {
+    pub fn lifecycle(&self) -> ContentLifecycle {
+        match self {
+            SubagentSource::Manual { .. } | SubagentSource::Editable { .. } => {
+                ContentLifecycle::Manual
+            }
+            SubagentSource::Source { .. } => ContentLifecycle::External,
+        }
+    }
 }
 
 /// Installed Subagent entry in a Reality manifest.

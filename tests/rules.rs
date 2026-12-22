@@ -104,7 +104,7 @@ fn rule_add_list_remove_stored_copy_projects_slug_symlinks_and_preserves_repo_fi
     let rules = rules_json.as_array().expect("JSON array");
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0]["slug"], "coding-style");
-    assert_eq!(rules[0]["source"]["kind"], "store");
+    assert_eq!(rules[0]["source"]["kind"], "manual");
 
     // Removing the rule cleans up projected symlinks while preserving team rules.
     env.rlt()

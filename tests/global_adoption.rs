@@ -48,7 +48,7 @@ fn init_snapshots_pre_reality_global_adopts_into_reality_empties_globals_and_pre
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(pkg_names, vec!["review-pr", "rust-helper"]);
+    assert_eq!(pkg_names, vec!["review-pr", "rust-helper", "team-style"]);
 
     let rules = env
         .rlt()
@@ -79,7 +79,10 @@ fn init_snapshots_pre_reality_global_adopts_into_reality_empties_globals_and_pre
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(snap_pkg_names, vec!["review-pr", "rust-helper"]);
+    assert_eq!(
+        snap_pkg_names,
+        vec!["review-pr", "rust-helper", "team-style"]
+    );
 
     // Unmanaged global items were removed.
     assert!(!env.home.join(".agents/skills/rust-helper").exists());
