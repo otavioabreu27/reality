@@ -88,7 +88,20 @@ pub(crate) fn validate_portable_manifest(
         if !source_ids.insert(id.to_string()) {
             bail!("invalid manifest {display}: duplicate source id '{id}'");
         }
-        let descriptor = declaration.descriptor();
+        let mut descriptor = declaration.descriptor();
+        if let SourceDescriptor::Plugin {
+            path: Some(path), ..
+        } = &mut descriptor
+        {
+            if Path::new(path.as_str()).is_relative() {
+                let resolved = manifest_dir.join(path.as_str());
+                *path = resolved.to_str().map(ToString::to_string).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "invalid manifest {display}: plugin source '{id}' path is not valid UTF-8"
+                    )
+                })?;
+            }
+        }
         validate_source_descriptor(&descriptor)
             .with_context(|| format!("invalid manifest {display}: source '{id}'"))?;
         sources.push(ValidatedSource {
@@ -211,6 +224,47 @@ fn validate_source_descriptor(descriptor: &SourceDescriptor) -> Result<()> {
             }
             validate_provider_locator(locator.trim())
                 .with_context(|| format!("invalid provider source locator '{}'", locator))?;
+        }
+        SourceDescriptor::Plugin {
+            url,
+            path,
+            git_ref,
+            subpath,
+            components,
+        } => {
+            match (url, path) {
+                (Some(url), None) => {
+                    if url.trim().is_empty() {
+                        bail!("plugin source url cannot be empty");
+                    }
+                }
+                (None, Some(path)) => {
+                    if path.trim().is_empty() {
+                        bail!("plugin source path cannot be empty");
+                    }
+                }
+                (Some(_), Some(_)) => bail!("plugin source cannot specify both url and path"),
+                (None, None) => bail!("plugin source requires a url or path"),
+            }
+            if let Some(git_ref) = git_ref {
+                if git_ref.trim().is_empty() {
+                    bail!("plugin source ref cannot be empty");
+                }
+            }
+            if let Some(subpath) = subpath {
+                if subpath.trim().is_empty() {
+                    bail!("plugin source subpath cannot be empty");
+                }
+            }
+            for component in components {
+                if component.trim().is_empty() {
+                    bail!("plugin source component filter cannot contain an empty name");
+                }
+                validate_skill_name(component.trim()).with_context(|| {
+                    format!("invalid plugin source component filter name '{component}'")
+                })?;
+            }
+            normalize_descriptor(descriptor, "https://github.com")?;
         }
     }
     Ok(())

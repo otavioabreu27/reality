@@ -305,8 +305,27 @@ fn validate_source_entries(value: &toml::Value, source_label: &str) -> Result<()
                     ],
                 )
             }
+            "plugin" => {
+                let allowed = vec![
+                    "id",
+                    "kind",
+                    "url",
+                    "path",
+                    "git_ref",
+                    "subpath",
+                    "components",
+                ];
+                let has_url = table.contains_key("url");
+                let has_path = table.contains_key("path");
+                if has_url == has_path {
+                    bail!(
+                        "invalid manifest {source_label}: {label} must specify exactly one of url or path"
+                    );
+                }
+                (allowed, Vec::new())
+            }
             other => bail!(
-                "invalid manifest {source_label}: {label} has unknown kind '{other}' (expected git or provider)"
+                "invalid manifest {source_label}: {label} has unknown kind '{other}' (expected git, provider, or plugin)"
             ),
         };
         reject_unknown_fields(table, &allowed, &label, source_label)?;

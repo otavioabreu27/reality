@@ -289,6 +289,18 @@ pub enum SourceDescriptor {
         provider: String,
         locator: String,
     },
+    Plugin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subpath: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        components: Vec<String>,
+    },
 }
 
 impl SourceDescriptor {
@@ -322,6 +334,35 @@ impl SourceDescriptor {
             SourceDescriptor::Provider { provider, locator } => {
                 format!("provider:{}:{}", provider.trim(), locator.trim())
             }
+            SourceDescriptor::Plugin {
+                url,
+                path,
+                git_ref,
+                subpath,
+                components,
+            } => {
+                let mut identity = match (url.as_deref(), path.as_deref()) {
+                    (Some(url), _) => format!("plugin:git:{}", url.trim()),
+                    (_, Some(path)) => format!("plugin:path:{}", path.trim()),
+                    _ => "plugin:invalid".to_string(),
+                };
+                if let Some(git_ref) = git_ref.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    identity.push('#');
+                    identity.push_str(git_ref);
+                }
+                if let Some(subpath) = subpath.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                    identity.push_str("//");
+                    identity.push_str(subpath);
+                }
+                if !components.is_empty() {
+                    let mut sorted = components.clone();
+                    sorted.sort();
+                    sorted.dedup();
+                    identity.push('@');
+                    identity.push_str(&sorted.join(","));
+                }
+                identity
+            }
         }
     }
 }
@@ -347,12 +388,27 @@ pub enum SourceDeclaration {
         provider: String,
         locator: String,
     },
+    Plugin {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subpath: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        components: Vec<String>,
+    },
 }
 
 impl SourceDeclaration {
     pub fn id(&self) -> &str {
         match self {
-            SourceDeclaration::Git { id, .. } | SourceDeclaration::Provider { id, .. } => id,
+            SourceDeclaration::Git { id, .. }
+            | SourceDeclaration::Provider { id, .. }
+            | SourceDeclaration::Plugin { id, .. } => id,
         }
     }
 
@@ -375,6 +431,20 @@ impl SourceDeclaration {
             } => SourceDescriptor::Provider {
                 provider: provider.clone(),
                 locator: locator.clone(),
+            },
+            SourceDeclaration::Plugin {
+                url,
+                path,
+                git_ref,
+                subpath,
+                components,
+                ..
+            } => SourceDescriptor::Plugin {
+                url: url.clone(),
+                path: path.clone(),
+                git_ref: git_ref.clone(),
+                subpath: subpath.clone(),
+                components: components.clone(),
             },
         }
     }
@@ -400,6 +470,20 @@ impl SourceDeclaration {
                 provider,
                 locator,
             },
+            SourceDescriptor::Plugin {
+                url,
+                path,
+                git_ref,
+                subpath,
+                components,
+            } => SourceDeclaration::Plugin {
+                id,
+                url,
+                path,
+                git_ref,
+                subpath,
+                components,
+            },
         }
     }
 
@@ -422,6 +506,20 @@ impl SourceDeclaration {
                 id,
                 provider,
                 locator,
+            },
+            SourceDescriptor::Plugin {
+                url,
+                path,
+                git_ref,
+                subpath,
+                components,
+            } => SourceDeclaration::Plugin {
+                id,
+                url,
+                path,
+                git_ref,
+                subpath,
+                components,
             },
         }
     }

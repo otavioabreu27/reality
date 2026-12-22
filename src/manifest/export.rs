@@ -31,7 +31,26 @@ pub fn export_reality(
     let mut sources = Vec::with_capacity(reality.sources.len());
     for declaration in &reality.sources {
         validate_export_source(declaration)?;
-        sources.push(declaration.clone());
+        let exported = match declaration {
+            SourceDeclaration::Plugin {
+                id,
+                path: Some(path),
+                ..
+            } => {
+                let absolute = absolute_normalized(Path::new(path)).with_context(|| {
+                    format!("cannot export plugin source '{id}': failed to resolve path '{path}'")
+                })?;
+                let relative = relative_path(&base, &absolute)
+                    .with_context(|| format!("cannot export plugin source '{id}'"))?;
+                let mut cloned = declaration.clone();
+                if let SourceDeclaration::Plugin { path, .. } = &mut cloned {
+                    *path = Some(relative);
+                }
+                cloned
+            }
+            _ => declaration.clone(),
+        };
+        sources.push(exported);
     }
     sources.sort_by(|a, b| a.id().cmp(b.id()));
 
@@ -259,6 +278,34 @@ fn validate_export_source(declaration: &SourceDeclaration) -> Result<()> {
             crate::provider::validate_provider_locator(locator).with_context(|| {
                 format!("cannot export source '{id}': invalid provider locator")
             })?;
+        }
+        SourceDeclaration::Plugin {
+            url, path, git_ref, ..
+        } => {
+            match (url, path) {
+                (Some(url), None) => {
+                    if url.trim().is_empty() {
+                        bail!("cannot export source '{id}': plugin url is empty");
+                    }
+                }
+                (None, Some(path)) => {
+                    if path.trim().is_empty() {
+                        bail!("cannot export source '{id}': plugin path is empty");
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    bail!("cannot export source '{id}': plugin source has both url and path")
+                }
+                (None, None) => {
+                    bail!("cannot export source '{id}': plugin source requires a url or path")
+                }
+            }
+            if git_ref
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                bail!("cannot export source '{id}': plugin git_ref cannot be empty");
+            }
         }
     }
     let _ = SourceDescriptor::Provider {

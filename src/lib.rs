@@ -6,6 +6,7 @@ pub mod git_source;
 pub mod global;
 mod http;
 pub mod manifest;
+pub mod plugin;
 pub mod projection;
 pub mod provider;
 pub mod rules;

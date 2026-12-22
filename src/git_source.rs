@@ -735,8 +735,32 @@ pub(crate) fn make_temp_checkout_dir(
     Ok(dir)
 }
 
+/// Materialize an exact commit into a temporary checkout directory and run `f` against it.
+/// The temporary directory is always cleaned up when this function returns.
+pub(crate) fn with_commit_checkout<T, F>(
+    paths: &XdgPaths,
+    bare_repo: &Path,
+    url: &str,
+    commit: &str,
+    txn: Option<&StoreTxn>,
+    f: F,
+) -> Result<T>
+where
+    F: FnOnce(&Path) -> Result<T>,
+{
+    let url_key = url_cache_key(url);
+    let tmp_root = make_temp_checkout_dir(paths, &url_key, commit, txn)?;
+    let guard = TempDirGuard(tmp_root);
+    checkout_commit_to_dir(bare_repo, commit, &guard.0)?;
+    f(&guard.0)
+}
+
 fn checkout_commit_to_dir(bare_repo: &Path, commit: &str, dest: &Path) -> Result<()> {
+    // Use a throwaway index inside the temporary checkout so repeated materializations
+    // never mutate the shared bare repository cache.
+    let index_file = dest.join(".rlt-checkout-index");
     let output = Command::new("git")
+        .env("GIT_INDEX_FILE", &index_file)
         .args([
             "-C",
             &bare_repo.to_string_lossy(),
@@ -751,7 +775,9 @@ fn checkout_commit_to_dir(bare_repo: &Path, commit: &str, dest: &Path) -> Result
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .context("failed to execute git checkout")?;
+        .context("failed to execute git checkout");
+    let _ = fs::remove_file(&index_file);
+    let output = output?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

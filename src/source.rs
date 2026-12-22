@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -11,8 +11,9 @@ use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    utc_now_rfc3339, AgentTarget, BindingsState, ProviderProvenance, RealityManifest, RuleSource,
-    SkillSource, SourceDeclaration, SourceDescriptor, SubagentSource,
+    utc_now_rfc3339, AgentTarget, BindingsState, ProviderProvenance, RealityManifest, RuleEntry,
+    RuleSource, SkillEntry, SkillSource, SourceDeclaration, SourceDescriptor, SubagentEntry,
+    SubagentSource,
 };
 use crate::git_source::{
     ensure_commit_snapshot, git_fetch_repo, resolve_commit_in_bare_repo, short_sha, CommitSnapshot,
@@ -84,6 +85,10 @@ pub struct SourceSnapshot {
     pub descriptor: SourceDescriptor,
     pub revision: String,
     pub snapshot_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<SnapshotSkill>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -99,6 +104,8 @@ impl SourceSnapshot {
             descriptor,
             revision,
             snapshot_hash: String::new(),
+            plugin_name: None,
+            plugin_description: None,
             skills: Vec::new(),
             rules: Vec::new(),
             subagents: Vec::new(),
@@ -230,6 +237,8 @@ pub struct SourceRefreshItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub subpath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
@@ -246,7 +255,7 @@ pub struct SourceRefreshItem {
 
 impl SourceRefreshItem {
     pub fn from_resolved(resolved: &ResolvedSource) -> Self {
-        let (kind, url, git_ref, subpath, provider, locator) = match &resolved.descriptor {
+        let (kind, url, path, git_ref, subpath, provider, locator) = match &resolved.descriptor {
             SourceDescriptor::Git {
                 url,
                 git_ref,
@@ -255,6 +264,7 @@ impl SourceRefreshItem {
             } => (
                 "git".to_string(),
                 Some(url.clone()),
+                None,
                 git_ref.clone(),
                 subpath.clone(),
                 None,
@@ -265,14 +275,31 @@ impl SourceRefreshItem {
                 None,
                 None,
                 None,
+                None,
                 Some(provider.clone()),
                 Some(locator.clone()),
+            ),
+            SourceDescriptor::Plugin {
+                url,
+                path,
+                git_ref,
+                subpath,
+                ..
+            } => (
+                "plugin".to_string(),
+                url.clone(),
+                path.clone(),
+                git_ref.clone(),
+                subpath.clone(),
+                None,
+                None,
             ),
         };
         Self {
             source_id: resolved.descriptor.identity(),
             kind,
             url,
+            path,
             git_ref,
             subpath,
             provider,
@@ -316,6 +343,12 @@ pub struct UpdateItem {
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -399,7 +432,114 @@ pub fn normalize_descriptor(
                 locator: validated.to_string(),
             })
         }
+        SourceDescriptor::Plugin {
+            url,
+            path,
+            git_ref,
+            subpath,
+            components,
+        } => {
+            let (normalized_url, normalized_path) = match (url, path) {
+                (Some(url), None) => {
+                    let normalized = crate::git_source::normalize_git_url(url, base_url)?;
+                    if normalized.trim().is_empty() {
+                        bail!("plugin source url cannot be empty");
+                    }
+                    (Some(normalized), None)
+                }
+                (None, Some(path)) => (None, Some(normalize_local_plugin_path(path)?)),
+                (Some(_), Some(_)) => {
+                    bail!("plugin source cannot specify both url and path")
+                }
+                (None, None) => bail!("plugin source requires a url or path"),
+            };
+            let git_ref = match git_ref {
+                Some(value) => {
+                    let trimmed = value.trim();
+                    if trimmed.is_empty() {
+                        bail!("plugin source ref cannot be empty");
+                    }
+                    Some(trimmed.to_string())
+                }
+                None => None,
+            };
+            let subpath = match subpath {
+                Some(raw) => normalize_source_subpath(raw)?,
+                None => None,
+            };
+            let mut normalized_components = Vec::new();
+            for component in components {
+                let trimmed = component.trim();
+                if trimmed.is_empty() {
+                    bail!("plugin source component filter cannot contain an empty name");
+                }
+                validate_skill_name(trimmed).with_context(|| {
+                    format!("plugin source component filter contains invalid name '{trimmed}'")
+                })?;
+                if !normalized_components.iter().any(|c| c == trimmed) {
+                    normalized_components.push(trimmed.to_string());
+                }
+            }
+            normalized_components.sort();
+            Ok(SourceDescriptor::Plugin {
+                url: normalized_url,
+                path: normalized_path,
+                git_ref,
+                subpath,
+                components: normalized_components,
+            })
+        }
     }
+}
+
+fn normalize_local_plugin_path(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("plugin source path cannot be empty");
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        bail!("invalid plugin source path '{raw}': control characters are not allowed");
+    }
+    if trimmed.contains('\\') {
+        bail!("invalid plugin source path '{raw}': use forward slashes");
+    }
+    let path = Path::new(trimmed);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .context("failed to determine current directory")?
+            .join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let final_path = if normalized.exists() {
+        normalized.canonicalize().with_context(|| {
+            format!(
+                "failed to resolve plugin source path {}",
+                normalized.display()
+            )
+        })?
+    } else {
+        normalized
+    };
+    final_path
+        .to_str()
+        .map(ToString::to_string)
+        .with_context(|| {
+            format!(
+                "plugin source path is not valid UTF-8: {}",
+                final_path.display()
+            )
+        })
 }
 
 pub fn normalize_declaration(
@@ -849,6 +989,101 @@ fn resolve_provider_upstream<U: Ui>(
     Ok((snapshot, stored.reused_cache && snapshot_reused))
 }
 
+fn resolve_plugin_upstream<U: Ui>(
+    paths: &XdgPaths,
+    descriptor: &SourceDescriptor,
+    ctx: &mut ResolverContext,
+    txn: &StoreTxn,
+    ui: &U,
+) -> Result<(SourceSnapshot, bool)> {
+    let SourceDescriptor::Plugin {
+        url, path, git_ref, ..
+    } = descriptor
+    else {
+        bail!("internal error: expected Plugin source descriptor");
+    };
+    match (url, path) {
+        (Some(url), _) => {
+            let bare_repo = git_fetch_repo(paths, url, &mut ctx.git_fetched, Some(txn), ui)?;
+            let commit_key = (url.clone(), git_ref.clone());
+            let commit = if let Some(cached) = ctx.git_ref_commits.get(&commit_key) {
+                cached.clone()
+            } else {
+                let resolved = resolve_commit_in_bare_repo(&bare_repo, url, git_ref.as_deref())?;
+                ctx.git_ref_commits.insert(commit_key, resolved.clone());
+                resolved
+            };
+            let snapshot = crate::git_source::with_commit_checkout(
+                paths,
+                &bare_repo,
+                url,
+                &commit,
+                Some(txn),
+                |root| {
+                    crate::plugin::build_plugin_snapshot(
+                        paths, descriptor, root, root, &commit, txn,
+                    )
+                },
+            )?;
+            let (snapshot, snapshot_reused) = store_source_snapshot(paths, snapshot, txn)?;
+            Ok((snapshot, snapshot_reused))
+        }
+        (None, Some(path)) => {
+            let path_buf = PathBuf::from(path);
+            if !path_buf.exists() {
+                return Err(anyhow::Error::new(UpstreamUnavailableError(format!(
+                    "plugin source path '{}' does not exist",
+                    path
+                ))));
+            }
+            if !path_buf.is_dir() {
+                bail!("plugin source path is not a directory: {}", path);
+            }
+            let canonical = path_buf
+                .canonicalize()
+                .with_context(|| format!("failed to resolve plugin source path '{}'", path))?;
+            let is_git_worktree = canonical.join(".git").exists();
+            let is_bare = canonical.join("HEAD").is_file() && canonical.join("objects").is_dir();
+            if git_ref.is_some() || (is_bare && !is_git_worktree) {
+                if !is_git_worktree && !is_bare {
+                    bail!(
+                        "plugin source '{}' is not a Git repository; ref '{}' cannot be resolved",
+                        path,
+                        git_ref.as_deref().unwrap_or("")
+                    );
+                }
+                let file_url = format!("file://{}", canonical.display());
+                let bare_repo =
+                    git_fetch_repo(paths, &file_url, &mut ctx.git_fetched, Some(txn), ui)?;
+                let commit =
+                    resolve_commit_in_bare_repo(&bare_repo, &file_url, git_ref.as_deref())?;
+                let snapshot = crate::git_source::with_commit_checkout(
+                    paths,
+                    &bare_repo,
+                    &file_url,
+                    &commit,
+                    Some(txn),
+                    |root| {
+                        crate::plugin::build_plugin_snapshot(
+                            paths, descriptor, root, root, &commit, txn,
+                        )
+                    },
+                )?;
+                let (snapshot, snapshot_reused) = store_source_snapshot(paths, snapshot, txn)?;
+                Ok((snapshot, snapshot_reused))
+            } else {
+                let revision = format!("sha256:{}", compute_dir_hash(&canonical)?);
+                let snapshot = crate::plugin::build_plugin_snapshot(
+                    paths, descriptor, &canonical, &canonical, &revision, txn,
+                )?;
+                let (snapshot, snapshot_reused) = store_source_snapshot(paths, snapshot, txn)?;
+                Ok((snapshot, snapshot_reused))
+            }
+        }
+        (None, None) => bail!("plugin source requires a url or path"),
+    }
+}
+
 /// Resolve the latest snapshot for one Source, using the shared registry/snapshot cache and
 /// falling back to the cached latest snapshot only for upstream/network failures.
 pub(crate) fn resolve_source_snapshot<U: Ui>(
@@ -868,6 +1103,7 @@ pub(crate) fn resolve_source_snapshot<U: Ui>(
     let upstream = match descriptor {
         SourceDescriptor::Git { .. } => resolve_git_upstream(paths, descriptor, ctx, txn, ui),
         SourceDescriptor::Provider { .. } => resolve_provider_upstream(paths, descriptor, txn, ui),
+        SourceDescriptor::Plugin { .. } => resolve_plugin_upstream(paths, descriptor, ctx, txn, ui),
     };
 
     match upstream {
@@ -1144,6 +1380,52 @@ fn find_snapshot_subagent<'a>(
     }
 }
 
+fn resolved_is_plugin(resolved: &ResolvedSource) -> bool {
+    matches!(resolved.descriptor, SourceDescriptor::Plugin { .. })
+}
+
+fn find_component_skill<'a>(
+    resolved: &'a ResolvedSource,
+    name: &str,
+    subpath: Option<&str>,
+) -> Option<&'a SnapshotSkill> {
+    find_snapshot_skill(&resolved.snapshot, name, subpath).or_else(|| {
+        if resolved_is_plugin(resolved) {
+            find_snapshot_skill(&resolved.snapshot, name, None)
+        } else {
+            None
+        }
+    })
+}
+
+fn find_component_rule<'a>(
+    resolved: &'a ResolvedSource,
+    slug: &str,
+    subpath: Option<&str>,
+) -> Option<&'a SnapshotRule> {
+    find_snapshot_rule(&resolved.snapshot, slug, subpath).or_else(|| {
+        if resolved_is_plugin(resolved) {
+            find_snapshot_rule(&resolved.snapshot, slug, None)
+        } else {
+            None
+        }
+    })
+}
+
+fn find_component_subagent<'a>(
+    resolved: &'a ResolvedSource,
+    name: &str,
+    subpath: Option<&str>,
+) -> Option<&'a SnapshotSubagent> {
+    find_snapshot_subagent(&resolved.snapshot, name, subpath).or_else(|| {
+        if resolved_is_plugin(resolved) {
+            find_snapshot_subagent(&resolved.snapshot, name, None)
+        } else {
+            None
+        }
+    })
+}
+
 fn description_should_update(
     existing: Option<&str>,
     old_source_description: Option<&str>,
@@ -1165,6 +1447,10 @@ fn apply_source_updates(
     manifest: &mut RealityManifest,
     resolved_by_id: &BTreeMap<String, &ResolvedSource>,
 ) -> Result<()> {
+    let mut stale_skills: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut stale_rules: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut stale_subagents: BTreeSet<(String, String)> = BTreeSet::new();
+
     for skill in &mut manifest.skills {
         let SkillSource::Source {
             source, subpath, ..
@@ -1175,22 +1461,27 @@ fn apply_source_updates(
         let Some(resolved) = resolved_by_id.get(source) else {
             continue;
         };
-        let component = find_snapshot_skill(&resolved.snapshot, &skill.name, subpath.as_deref())
-            .with_context(|| {
-                format!(
-                    "content '{}' no longer exists in source '{}' at revision {} (available: {})",
-                    skill.name,
-                    resolved.descriptor.identity(),
-                    short_revision(&resolved.snapshot.revision),
-                    resolved
-                        .snapshot
-                        .skills
-                        .iter()
-                        .map(|component| component.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })?;
+        let Some(component) = find_component_skill(resolved, &skill.name, subpath.as_deref())
+        else {
+            if resolved_is_plugin(resolved) {
+                stale_skills.insert((source.clone(), skill.name.clone()));
+                continue;
+            }
+            let available = resolved
+                .snapshot
+                .skills
+                .iter()
+                .map(|component| component.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "content '{}' no longer exists in source '{}' at revision {} (available: {})",
+                skill.name,
+                resolved.descriptor.identity(),
+                short_revision(&resolved.snapshot.revision),
+                available
+            );
+        };
         let old_desc = resolved
             .previous_snapshot
             .as_ref()
@@ -1222,22 +1513,26 @@ fn apply_source_updates(
         let Some(resolved) = resolved_by_id.get(source) else {
             continue;
         };
-        let component = find_snapshot_rule(&resolved.snapshot, &rule.slug, subpath.as_deref())
-            .with_context(|| {
-                format!(
-                    "rule '{}' no longer exists in source '{}' at revision {} (available: {})",
-                    rule.slug,
-                    resolved.descriptor.identity(),
-                    short_revision(&resolved.snapshot.revision),
-                    resolved
-                        .snapshot
-                        .rules
-                        .iter()
-                        .map(|component| component.slug.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            })?;
+        let Some(component) = find_component_rule(resolved, &rule.slug, subpath.as_deref()) else {
+            if resolved_is_plugin(resolved) {
+                stale_rules.insert((source.clone(), rule.slug.clone()));
+                continue;
+            }
+            let available = resolved
+                .snapshot
+                .rules
+                .iter()
+                .map(|component| component.slug.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "rule '{}' no longer exists in source '{}' at revision {} (available: {})",
+                rule.slug,
+                resolved.descriptor.identity(),
+                short_revision(&resolved.snapshot.revision),
+                available
+            );
+        };
         let old_desc = resolved
             .previous_snapshot
             .as_ref()
@@ -1268,23 +1563,27 @@ fn apply_source_updates(
         let Some(resolved) = resolved_by_id.get(source) else {
             continue;
         };
-        let component =
-            find_snapshot_subagent(&resolved.snapshot, &subagent.name, subpath.as_deref())
-                .with_context(|| {
-                    format!(
+        let Some(component) = find_component_subagent(resolved, &subagent.name, subpath.as_deref())
+        else {
+            if resolved_is_plugin(resolved) {
+                stale_subagents.insert((source.clone(), subagent.name.clone()));
+                continue;
+            }
+            let available = resolved
+                .snapshot
+                .subagents
+                .iter()
+                .map(|component| component.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
                 "subagent '{}' no longer exists in source '{}' at revision {} (available: {})",
                 subagent.name,
                 resolved.descriptor.identity(),
                 short_revision(&resolved.snapshot.revision),
-                resolved
-                    .snapshot
-                    .subagents
-                    .iter()
-                    .map(|component| component.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-                })?;
+                available
+            );
+        };
         let old_desc = resolved
             .previous_snapshot
             .as_ref()
@@ -1306,6 +1605,149 @@ fn apply_source_updates(
             content_hash: component.content_hash.clone(),
         };
         subagent.resolved_path = Some(component.store_path.clone());
+    }
+
+    if !stale_skills.is_empty() || !stale_rules.is_empty() || !stale_subagents.is_empty() {
+        manifest.skills.retain(|skill| match &skill.source {
+            SkillSource::Source { source, .. } => {
+                !stale_skills.contains(&(source.clone(), skill.name.clone()))
+            }
+            _ => true,
+        });
+        manifest.rules.retain(|rule| match &rule.source {
+            RuleSource::Source { source, .. } => {
+                !stale_rules.contains(&(source.clone(), rule.slug.clone()))
+            }
+            _ => true,
+        });
+        manifest
+            .subagents
+            .retain(|subagent| match &subagent.source {
+                SubagentSource::Source { source, .. } => {
+                    !stale_subagents.contains(&(source.clone(), subagent.name.clone()))
+                }
+                _ => true,
+            });
+    }
+
+    // Plugin bundles are reconciled as a whole: components added upstream are installed
+    // into every Reality that declares the Plugin Source.
+    let mut plugin_added = false;
+    for (source_id, resolved) in resolved_by_id {
+        if !resolved_is_plugin(resolved) {
+            continue;
+        }
+        if !manifest
+            .sources
+            .iter()
+            .any(|declaration| declaration.id() == source_id)
+        {
+            continue;
+        }
+        for component in &resolved.snapshot.skills {
+            if let Some(existing) = manifest
+                .skills
+                .iter()
+                .find(|skill| skill.name == component.name)
+            {
+                if !matches!(
+                    &existing.source,
+                    SkillSource::Source { source, .. } if source == source_id
+                ) {
+                    bail!(
+                        "plugin source '{}' refresh component collision: skill '{}' already exists in Reality '{}'",
+                        resolved.descriptor.identity(),
+                        component.name,
+                        manifest.name
+                    );
+                }
+                continue;
+            }
+            manifest.skills.push(SkillEntry {
+                name: component.name.clone(),
+                description: Some(component.description.clone()),
+                source: SkillSource::Source {
+                    source: source_id.clone(),
+                    subpath: component.subpath.clone(),
+                    revision: resolved.snapshot.revision.clone(),
+                    content_hash: component.content_hash.clone(),
+                },
+                resolved_path: Some(component.store_path.clone()),
+            });
+            plugin_added = true;
+        }
+        for component in &resolved.snapshot.rules {
+            if let Some(existing) = manifest
+                .rules
+                .iter()
+                .find(|rule| rule.slug == component.slug)
+            {
+                if !matches!(
+                    &existing.source,
+                    RuleSource::Source { source, .. } if source == source_id
+                ) {
+                    bail!(
+                        "plugin source '{}' refresh component collision: rule '{}' already exists in Reality '{}'",
+                        resolved.descriptor.identity(),
+                        component.slug,
+                        manifest.name
+                    );
+                }
+                continue;
+            }
+            manifest.rules.push(RuleEntry {
+                slug: component.slug.clone(),
+                description: component.description.clone(),
+                source: RuleSource::Source {
+                    source: source_id.clone(),
+                    subpath: component.subpath.clone(),
+                    revision: resolved.snapshot.revision.clone(),
+                    content_hash: component.content_hash.clone(),
+                },
+                resolved_path: Some(component.store_path.clone()),
+            });
+            plugin_added = true;
+        }
+        for component in &resolved.snapshot.subagents {
+            if let Some(existing) = manifest
+                .subagents
+                .iter()
+                .find(|subagent| subagent.name == component.name)
+            {
+                if !matches!(
+                    &existing.source,
+                    SubagentSource::Source { source, .. } if source == source_id
+                ) {
+                    bail!(
+                        "plugin source '{}' refresh component collision: subagent '{}' already exists in Reality '{}'",
+                        resolved.descriptor.identity(),
+                        component.name,
+                        manifest.name
+                    );
+                }
+                continue;
+            }
+            manifest.subagents.push(SubagentEntry {
+                name: component.name.clone(),
+                description: Some(component.description.clone()),
+                source: SubagentSource::Source {
+                    source: source_id.clone(),
+                    subpath: component.subpath.clone(),
+                    revision: resolved.snapshot.revision.clone(),
+                    content_hash: component.content_hash.clone(),
+                },
+                resolved_path: Some(component.store_path.clone()),
+            });
+            plugin_added = true;
+        }
+    }
+    if plugin_added {
+        manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
+        manifest.rules.sort_by(|a, b| a.slug.cmp(&b.slug));
+        manifest.subagents.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    if !stale_skills.is_empty() || !stale_rules.is_empty() || !stale_subagents.is_empty() {
+        manifest.prune_unused_sources();
     }
     Ok(())
 }
@@ -1616,22 +2058,41 @@ pub(crate) fn refresh_referenced_sources<U: Ui>(
         } else {
             UpdateStatus::UpToDate
         };
-        let (provider, locator, git_ref, old_commit, new_commit) = match descriptor {
-            SourceDescriptor::Git { git_ref, .. } => (
-                None,
-                None,
-                git_ref.clone(),
-                old_rev.clone(),
-                Some(new_rev.to_string()),
-            ),
-            SourceDescriptor::Provider { provider, locator } => (
-                Some(provider.clone()),
-                Some(locator.clone()),
-                None,
-                None,
-                None,
-            ),
-        };
+        let (provider, locator, git_ref, old_commit, new_commit, url, path, source_kind) =
+            match descriptor {
+                SourceDescriptor::Git { git_ref, url, .. } => (
+                    None,
+                    None,
+                    git_ref.clone(),
+                    old_rev.clone(),
+                    Some(new_rev.to_string()),
+                    Some(url.clone()),
+                    None,
+                    "git".to_string(),
+                ),
+                SourceDescriptor::Provider { provider, locator } => (
+                    Some(provider.clone()),
+                    Some(locator.clone()),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    "provider".to_string(),
+                ),
+                SourceDescriptor::Plugin {
+                    url, path, git_ref, ..
+                } => (
+                    None,
+                    None,
+                    git_ref.clone(),
+                    old_rev.clone(),
+                    Some(new_rev.to_string()),
+                    url.clone(),
+                    path.clone(),
+                    "plugin".to_string(),
+                ),
+            };
         items.push(UpdateItem {
             name: name.to_string(),
             content_type: content_type.to_string(),
@@ -1644,6 +2105,9 @@ pub(crate) fn refresh_referenced_sources<U: Ui>(
             new_content_hash: Some(new_hash.to_string()),
             provider,
             locator,
+            source_kind: Some(source_kind),
+            url,
+            path,
             source_id: Some(descriptor.identity()),
             revision: Some(new_rev.to_string()),
             provenance,
@@ -1939,13 +2403,25 @@ pub(crate) fn reconcile_reality_projections_txn<U: Ui>(
 }
 
 /// Status/provenance summary for the Sources declared in a Reality manifest.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SourceComponentCountsJson {
+    pub skills: usize,
+    pub rules: usize,
+    pub subagents: usize,
+    pub total: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceStatusJson {
     pub id: String,
     pub source_id: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1954,6 +2430,15 @@ pub struct SourceStatusJson {
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locator: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub component_filter: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<String>,
+    pub component_counts: SourceComponentCountsJson,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1977,43 +2462,122 @@ pub fn manifest_source_statuses(
         .map(|declaration| {
             let descriptor = declaration.descriptor();
             let identity = descriptor.identity();
-            let (kind, url, git_ref, subpath, provider, locator) = match &descriptor {
+            let source_id = declaration.id();
+            let skills: Vec<String> = manifest
+                .skills
+                .iter()
+                .filter(|skill| match &skill.source {
+                    SkillSource::Source { source, .. } => source == source_id,
+                    _ => false,
+                })
+                .map(|skill| skill.name.clone())
+                .collect();
+            let rules: Vec<String> = manifest
+                .rules
+                .iter()
+                .filter(|rule| match &rule.source {
+                    RuleSource::Source { source, .. } => source == source_id,
+                    _ => false,
+                })
+                .map(|rule| rule.slug.clone())
+                .collect();
+            let subagents: Vec<String> = manifest
+                .subagents
+                .iter()
+                .filter(|subagent| match &subagent.source {
+                    SubagentSource::Source { source, .. } => source == source_id,
+                    _ => false,
+                })
+                .map(|subagent| subagent.name.clone())
+                .collect();
+            let counts = SourceComponentCountsJson {
+                skills: skills.len(),
+                rules: rules.len(),
+                subagents: subagents.len(),
+                total: skills.len() + rules.len() + subagents.len(),
+            };
+            let (
+                kind,
+                plugin_name,
+                url,
+                path,
+                git_ref,
+                subpath,
+                provider,
+                locator,
+                component_filter,
+            ) = match &descriptor {
                 SourceDescriptor::Git {
                     url,
                     git_ref,
                     subpath,
-                    ..
+                    components,
                 } => (
                     "git".to_string(),
+                    None,
                     Some(url.clone()),
+                    None,
                     git_ref.clone(),
                     subpath.clone(),
                     None,
                     None,
+                    components.clone(),
                 ),
                 SourceDescriptor::Provider { provider, locator } => (
                     "provider".to_string(),
                     None,
                     None,
                     None,
+                    None,
+                    None,
                     Some(provider.clone()),
                     Some(locator.clone()),
+                    Vec::new(),
                 ),
+                SourceDescriptor::Plugin {
+                    url,
+                    path,
+                    git_ref,
+                    subpath,
+                    components,
+                } => {
+                    let snapshot_name = latest_snapshot_plugin_metadata(paths, &descriptor)
+                        .and_then(|(name, _)| name);
+                    let display =
+                        crate::plugin::plugin_display_name(&descriptor, snapshot_name.as_deref());
+                    (
+                        "plugin".to_string(),
+                        Some(display),
+                        url.clone(),
+                        path.clone(),
+                        git_ref.clone(),
+                        subpath.clone(),
+                        None,
+                        None,
+                        components.clone(),
+                    )
+                }
             };
             match registry.find(&descriptor) {
                 Some(entry) => {
                     let cached =
-                        snapshot_file_path(paths, &descriptor, &entry.latest.snapshot_hash)
-                            .is_file();
+                        snapshot_cache_exists(paths, &descriptor, &entry.latest.snapshot_hash);
                     SourceStatusJson {
-                        id: declaration.id().to_string(),
+                        id: source_id.to_string(),
                         source_id: identity,
                         kind,
+                        plugin_name,
                         url,
+                        path,
                         git_ref,
                         subpath,
                         provider,
                         locator,
+                        component_filter,
+                        skills,
+                        rules,
+                        subagents,
+                        component_counts: counts,
                         revision: Some(entry.latest.revision.clone()),
                         snapshot_hash: Some(entry.latest.snapshot_hash.clone()),
                         status: entry.latest.status.as_str().to_string(),
@@ -2023,14 +2587,21 @@ pub fn manifest_source_statuses(
                     }
                 }
                 None => SourceStatusJson {
-                    id: declaration.id().to_string(),
+                    id: source_id.to_string(),
                     source_id: identity,
                     kind,
+                    plugin_name,
                     url,
+                    path,
                     git_ref,
                     subpath,
                     provider,
                     locator,
+                    component_filter,
+                    skills,
+                    rules,
+                    subagents,
+                    component_counts: counts,
                     revision: None,
                     snapshot_hash: None,
                     status: "not-cached".to_string(),
@@ -2041,6 +2612,37 @@ pub fn manifest_source_statuses(
             }
         })
         .collect()
+}
+
+/// Lightweight lookup of a cached snapshot's plugin manifest metadata without re-hashing
+/// every component store entry (used for display names in status/list/remove).
+pub fn latest_snapshot_plugin_metadata(
+    paths: &XdgPaths,
+    descriptor: &SourceDescriptor,
+) -> Option<(Option<String>, Option<String>)> {
+    let registry = load_registry(paths).ok()?;
+    let entry = registry.find(descriptor)?;
+    let path = snapshot_file_path(paths, descriptor, &entry.latest.snapshot_hash);
+    let raw = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let name = value
+        .get("plugin_name")
+        .and_then(|value| value.as_str())
+        .map(ToString::to_string);
+    let description = value
+        .get("plugin_description")
+        .and_then(|value| value.as_str())
+        .map(ToString::to_string);
+    Some((name, description))
+}
+
+/// Whether the immutable snapshot JSON for a Source revision exists in the shared cache.
+pub fn snapshot_cache_exists(
+    paths: &XdgPaths,
+    descriptor: &SourceDescriptor,
+    snapshot_hash: &str,
+) -> bool {
+    snapshot_file_path(paths, descriptor, snapshot_hash).is_file()
 }
 
 pub fn source_descriptor_for_id(
