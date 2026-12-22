@@ -15,6 +15,8 @@ pub struct PortableManifest {
     pub skills: Vec<PortableSkill>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<PortableRule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<PortableSubagent>,
 }
 
 /// One portable Skill entry, tagged by its source `kind`.
@@ -115,9 +117,45 @@ impl PortableRule {
     }
 }
 
-const TOP_LEVEL_FIELDS: [&str; 4] = ["name", "description", "skills", "rules"];
+/// One portable Subagent entry, tagged by its source `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PortableSubagent {
+    Store {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_hash: Option<String>,
+    },
+    Editable {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        path: String,
+    },
+}
+
+impl PortableSubagent {
+    pub fn name(&self) -> &str {
+        match self {
+            PortableSubagent::Store { name, .. } | PortableSubagent::Editable { name, .. } => name,
+        }
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            PortableSubagent::Store { description, .. }
+            | PortableSubagent::Editable { description, .. } => description.as_deref(),
+        }
+    }
+}
+
+const TOP_LEVEL_FIELDS: [&str; 5] = ["name", "description", "skills", "rules", "subagents"];
 const SKILL_COMMON_FIELDS: [&str; 3] = ["name", "description", "kind"];
 const RULE_COMMON_FIELDS: [&str; 3] = ["slug", "description", "kind"];
+const SUBAGENT_COMMON_FIELDS: [&str; 3] = ["name", "description", "kind"];
 
 impl PortableManifest {
     pub fn parse_str(raw: &str, source_label: &str) -> Result<Self> {
@@ -143,6 +181,9 @@ impl PortableManifest {
         }
         if let Some(rules) = table.get("rules") {
             validate_rule_entries(rules, source_label)?;
+        }
+        if let Some(subagents) = table.get("subagents") {
+            validate_subagent_entries(subagents, source_label)?;
         }
 
         value
@@ -271,6 +312,45 @@ fn validate_rule_entries(value: &toml::Value, source_label: &str) -> Result<()> 
             }
             "editable" => {
                 let mut fields = RULE_COMMON_FIELDS.to_vec();
+                fields.push("path");
+                (fields, vec![("path", "requires path")])
+            }
+            other => bail!(
+                "invalid manifest {source_label}: {label} has unknown kind '{other}' (expected store or editable)"
+            ),
+        };
+        reject_unknown_fields(table, &allowed, &label, source_label)?;
+        for (field, message) in required {
+            if !table.contains_key(field) {
+                bail!("invalid manifest {source_label}: {label} {message}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_subagent_entries(value: &toml::Value, source_label: &str) -> Result<()> {
+    for entry in entry_table_entries(value, source_label, "subagents")? {
+        let Some(table) = entry.as_table() else {
+            bail!(
+                "failed to parse manifest {source_label}: expected subagents entries to be tables"
+            );
+        };
+        let name = entry_identifier(table, "name", "subagent", source_label)?;
+        let label = if name.trim().is_empty() {
+            "subagent entry".to_string()
+        } else {
+            format!("subagent '{name}'")
+        };
+        let kind = entry_kind(table, &label, "store or editable", source_label)?;
+        let (allowed, required): (Vec<&str>, Vec<(&str, &str)>) = match kind.as_str() {
+            "store" => {
+                let mut fields = SUBAGENT_COMMON_FIELDS.to_vec();
+                fields.extend(["content", "content_hash"]);
+                (fields, vec![("content", "is missing inline content")])
+            }
+            "editable" => {
+                let mut fields = SUBAGENT_COMMON_FIELDS.to_vec();
                 fields.push("path");
                 (fields, vec![("path", "requires path")])
             }

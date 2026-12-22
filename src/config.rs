@@ -85,6 +85,11 @@ impl XdgPaths {
         self.reality_dir(name).join("rules")
     }
 
+    /// Directory for stored Subagent definitions belonging to a Reality.
+    pub fn reality_subagents_dir(&self, name: &str) -> PathBuf {
+        self.reality_dir(name).join("subagents")
+    }
+
     /// Central skill/rule content store (`$XDG_DATA_HOME/reality/store`).
     pub fn store_dir(&self) -> PathBuf {
         self.data_dir.join("store")

@@ -4,12 +4,13 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
-use crate::domain::{RealityManifest, RuleSource, SkillSource};
+use crate::domain::{RealityManifest, RuleSource, SkillSource, SubagentSource};
 use crate::manifest::paths::{
     absolute_normalized, canonical_local_source, relative_path, LocalSourceKind,
 };
-use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill};
+use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill, PortableSubagent};
 use crate::rules::resolve_rule_path;
+use crate::subagents::{parse_subagent, render_canonical_subagent, resolve_subagent_path};
 
 /// Build a portable Reality Manifest from internal runtime state.
 ///
@@ -168,10 +169,85 @@ pub fn export_reality(
         rules.push(portable);
     }
 
+    let mut subagents = Vec::with_capacity(reality.subagents.len());
+    for subagent in &reality.subagents {
+        let portable = match &subagent.source {
+            SubagentSource::Store { content_hash, .. } => {
+                let source = resolve_subagent_path(paths, &reality.name, subagent);
+                if !source.is_file() {
+                    bail!(
+                        "cannot export stored subagent '{}': content file does not exist: {}",
+                        subagent.name,
+                        source.display()
+                    );
+                }
+                let raw = fs::read_to_string(&source).with_context(|| {
+                    format!(
+                        "cannot export stored subagent '{}': failed to read {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                let parsed = parse_subagent(&raw).with_context(|| {
+                    format!(
+                        "cannot export stored subagent '{}': invalid canonical definition at {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                if parsed.name != subagent.name {
+                    bail!(
+                        "cannot export stored subagent '{}': frontmatter name '{}' does not match entry",
+                        subagent.name,
+                        parsed.name
+                    );
+                }
+                let content = render_canonical_subagent(
+                    &subagent.name,
+                    &parsed.description,
+                    &parsed.instructions,
+                );
+                PortableSubagent::Store {
+                    name: subagent.name.clone(),
+                    description: Some(parsed.description),
+                    content,
+                    content_hash: content_hash.clone(),
+                }
+            }
+            SubagentSource::Editable { path } => {
+                let label = format!("editable subagent '{}' source path", subagent.name);
+                let source = canonical_local_source(path, LocalSourceKind::File, &label)?;
+                let raw = fs::read_to_string(&source).with_context(|| {
+                    format!(
+                        "cannot export editable subagent '{}': failed to read {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                let parsed = parse_subagent(&raw).with_context(|| {
+                    format!(
+                        "cannot export editable subagent '{}': invalid definition at {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                let relative = relative_path(&base, &source)
+                    .with_context(|| format!("cannot export subagent '{}'", subagent.name))?;
+                PortableSubagent::Editable {
+                    name: subagent.name.clone(),
+                    description: Some(parsed.description),
+                    path: relative,
+                }
+            }
+        };
+        subagents.push(portable);
+    }
+
     Ok(PortableManifest {
         name: reality.name.clone(),
         description: reality.description.clone(),
         skills,
         rules,
+        subagents,
     })
 }

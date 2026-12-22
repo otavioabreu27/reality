@@ -102,6 +102,8 @@ pub struct RealityManifest {
     pub skills: Vec<SkillEntry>,
     #[serde(default)]
     pub rules: Vec<RuleEntry>,
+    #[serde(default)]
+    pub subagents: Vec<SubagentEntry>,
 }
 
 impl RealityManifest {
@@ -112,6 +114,7 @@ impl RealityManifest {
             created_at: utc_now_rfc3339(),
             skills: Vec::new(),
             rules: Vec::new(),
+            subagents: Vec::new(),
         }
     }
 
@@ -317,6 +320,31 @@ pub struct RuleEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub source: RuleSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<PathBuf>,
+}
+
+/// Source descriptor for an installed Subagent definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SubagentSource {
+    Store {
+        origin: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_hash: Option<String>,
+    },
+    Editable {
+        path: PathBuf,
+    },
+}
+
+/// Installed Subagent entry in a Reality manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub source: SubagentSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_path: Option<PathBuf>,
 }

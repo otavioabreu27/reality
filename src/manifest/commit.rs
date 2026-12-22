@@ -51,11 +51,16 @@ fn write_reality_tree(
     temp_dir: &Path,
     manifest: &RealityManifest,
     stored_rule_contents: &[(String, Vec<u8>)],
+    stored_subagent_contents: &[(String, Vec<u8>)],
 ) -> Result<()> {
     let manifest_toml = manifest.to_toml_string()?;
     for (slug, content) in stored_rule_contents {
         let rule_path = temp_dir.join("rules").join(format!("{slug}.md"));
         write_atomic(&rule_path, content)?;
+    }
+    for (name, content) in stored_subagent_contents {
+        let subagent_path = temp_dir.join("subagents").join(format!("{name}.md"));
+        write_atomic(&subagent_path, content)?;
     }
     write_atomic(&temp_dir.join("reality.toml"), manifest_toml.as_bytes())?;
     Ok(())
@@ -73,7 +78,9 @@ pub(crate) fn finalize_prepared_reality(
     let PreparedReality {
         skills,
         rules,
+        subagents,
         stored_rule_contents,
+        stored_subagent_contents,
     } = prepared;
     let manifest = RealityManifest {
         name: target_name.to_string(),
@@ -81,9 +88,15 @@ pub(crate) fn finalize_prepared_reality(
         created_at,
         skills,
         rules,
+        subagents,
     };
     let (temp_dir, mut guard) = temporary_reality_dir(paths, target_name)?;
-    write_reality_tree(&temp_dir, &manifest, &stored_rule_contents)?;
+    write_reality_tree(
+        &temp_dir,
+        &manifest,
+        &stored_rule_contents,
+        &stored_subagent_contents,
+    )?;
 
     let final_dir = paths.reality_dir(target_name);
     if !replace_existing {

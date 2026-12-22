@@ -19,6 +19,7 @@ use crate::projection::{
 };
 use crate::rules::{add_rule, normalize_slug};
 use crate::store::{store_skill_dir, validate_skill_dir, SkillMetadata};
+use crate::subagents::{subagent_status_list, SubagentStatus};
 use crate::targets::ProjectionScope;
 use crate::ui::Prompter;
 
@@ -149,6 +150,7 @@ pub struct GlobalShiftReport {
     pub targets: Vec<String>,
     pub projected_paths: Vec<String>,
     pub collisions: Vec<String>,
+    pub subagents: Vec<SubagentStatus>,
     pub warning: String,
 }
 
@@ -570,6 +572,7 @@ pub fn global_shift(
     let targets = resolve_global_targets(&config, target_overrides)?;
     let (projected_paths, collisions) =
         project_global_reality(paths, &config, &reality, &targets, &mut state)?;
+    let subagents = subagent_status_list(Some(&reality), &targets);
     state.save(paths)?;
 
     Ok(GlobalShiftReport {
@@ -578,6 +581,7 @@ pub fn global_shift(
         targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
         projected_paths,
         collisions,
+        subagents,
         warning: GLOBAL_LEAKAGE_WARNING.to_string(),
     })
 }

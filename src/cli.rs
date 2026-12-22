@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::doctor::{run_doctor, CheckStatus};
+use crate::domain::SubagentSource;
 use crate::domain::{
     canonicalize_workspace, resolve_target_reality, short_hash, write_atomic, AgentTarget,
     BindingsState, DomainError, RealityManifest, RealityTarget, RuleSource, SkillSource,
@@ -36,13 +37,17 @@ use crate::provider::{
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
 use crate::store::{install_local_skill, uninstall_skill};
+use crate::subagents::{
+    add_subagent, list_subagents, remove_subagent, subagent_status_list, subagent_target_paths,
+    SubagentStatus,
+};
 use crate::ui::{TerminalPrompter, Ui};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "rlt",
     version,
-    about = "Manage isolated Realities of skills and rules for AI workspaces"
+    about = "Manage isolated Realities of skills, rules, and subagents for AI workspaces"
 )]
 pub struct Cli {
     /// Suppress non-essential output.
@@ -67,12 +72,12 @@ pub enum Commands {
         /// Optional description stored in the Reality manifest.
         #[arg(short, long)]
         description: Option<String>,
-        /// Clone skills and rules from an existing Reality into a new independent copy.
+        /// Clone skills, rules, and subagents from an existing Reality into a new independent copy.
         /// Provider sources are re-resolved and verified against their pinned content_hash;
         /// risky provider packages require --allow-untrusted.
         #[arg(long, conflicts_with = "from_file")]
         from: Option<String>,
-        /// Import skills and rules from a portable Reality Manifest file.
+        /// Import skills, rules, and subagents from a portable Reality Manifest file.
         #[arg(long = "from-file", alias = "file", conflicts_with = "from")]
         from_file: Option<PathBuf>,
         /// Override the Reality name when importing a Reality Manifest (`--from-file` or `.`).
@@ -133,7 +138,7 @@ pub enum Commands {
         global: bool,
     },
 
-    /// Audit Realities, skill store references, workspace bindings, and local Git exclusions.
+    /// Audit Realities, content sources, workspace bindings, and local Git exclusions.
     Doctor {
         /// Automatically prune stale bindings, repair missing/broken symlinks, and restore Git exclusions.
         #[arg(long)]
@@ -153,6 +158,12 @@ pub enum Commands {
     Rule {
         #[command(subcommand)]
         command: RuleCommands,
+    },
+
+    /// Manage Subagent definitions inside a Reality.
+    Subagent {
+        #[command(subcommand)]
+        command: SubagentCommands,
     },
 
     /// Print the Current Reality name for shell prompts (Workspace Current Reality first,
@@ -213,7 +224,7 @@ pub enum Commands {
         global: bool,
     },
 
-    /// List all skills installed in a Reality.
+    /// List all skills and subagents installed in a Reality.
     Packages {
         /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
@@ -256,6 +267,49 @@ pub enum Commands {
     Global {
         #[command(subcommand)]
         command: GlobalCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SubagentCommands {
+    /// Add a canonical Subagent markdown definition to a Reality (stored copy by default, or editable with -e).
+    Add {
+        /// Path to the Subagent markdown file with `name` and `description` frontmatter.
+        path: PathBuf,
+        /// Override the canonical Subagent name (safe slug: letters, digits, '-', '_').
+        #[arg(long)]
+        name: Option<String>,
+        /// Link the source file directly so edits take effect immediately.
+        #[arg(short, long)]
+        editable: bool,
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
+        #[arg(long, conflicts_with = "global")]
+        reality: Option<String>,
+        /// Target the Global Scope's Current Reality instead of the Workspace.
+        #[arg(long, conflicts_with = "reality")]
+        global: bool,
+    },
+
+    /// List Subagents configured in a Reality.
+    List {
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
+        #[arg(long, conflicts_with = "global")]
+        reality: Option<String>,
+        /// Target the Global Scope's Current Reality instead of the Workspace.
+        #[arg(long, conflicts_with = "reality")]
+        global: bool,
+    },
+
+    /// Remove a Subagent from a Reality and unproject it from bound workspaces.
+    Remove {
+        /// Subagent name to remove.
+        name: String,
+        /// Target Reality (defaults to the Current Reality of the current Workspace).
+        #[arg(long, conflicts_with = "global")]
+        reality: Option<String>,
+        /// Target the Global Scope's Current Reality instead of the Workspace.
+        #[arg(long, conflicts_with = "reality")]
+        global: bool,
     },
 }
 
@@ -318,6 +372,7 @@ struct RealitySummaryJson {
     description: Option<String>,
     skills: usize,
     rules: usize,
+    subagents: usize,
     bound_workspaces: usize,
 }
 
@@ -376,6 +431,7 @@ struct StatusJson {
     reality: Option<String>,
     #[serde(flatten)]
     projection: ProjectionJson,
+    subagents: Vec<SubagentStatus>,
 }
 
 #[derive(Debug, Serialize)]
@@ -386,10 +442,30 @@ struct GlobalStatusJson {
     reality: Option<String>,
     #[serde(flatten)]
     projection: ProjectionJson,
+    subagents: Vec<SubagentStatus>,
+}
+
+fn render_subagents<U: Ui>(subagents: &[SubagentStatus], ui: &U) {
+    if subagents.is_empty() {
+        return;
+    }
+    ui.println("Subagents:");
+    for subagent in subagents {
+        let targets = if subagent.target_paths.is_empty() {
+            "(none)".to_string()
+        } else {
+            subagent.target_paths.join(", ")
+        };
+        ui.println(&format!(
+            "  - {}  [{}]  {}",
+            subagent.name, subagent.source_kind, targets
+        ));
+    }
 }
 
 #[derive(Debug, Serialize)]
 struct PackageJson {
+    content_type: String,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
@@ -408,6 +484,8 @@ struct PackageJson {
     locator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provenance: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    target_paths: Vec<String>,
     #[serde(skip)]
     provenance_snapshot: Option<crate::domain::ProviderProvenance>,
 }
@@ -489,6 +567,30 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
                 reality,
                 global,
             } => cmd_rule_remove(paths, ui, &slug, RealityTarget::from_cli(reality, global)),
+        },
+        Commands::Subagent { command } => match command {
+            SubagentCommands::Add {
+                path,
+                name,
+                editable,
+                reality,
+                global,
+            } => cmd_subagent_add(
+                paths,
+                ui,
+                path,
+                name,
+                editable,
+                RealityTarget::from_cli(reality, global),
+            ),
+            SubagentCommands::List { reality, global } => {
+                cmd_subagent_list(paths, ui, RealityTarget::from_cli(reality, global))
+            }
+            SubagentCommands::Remove {
+                name,
+                reality,
+                global,
+            } => cmd_subagent_remove(paths, ui, &name, RealityTarget::from_cli(reality, global)),
         },
         Commands::Prompt { format, bare } => emit_prompt(paths, &format, bare),
         Commands::Completions { shell } => {
@@ -785,6 +887,7 @@ fn cmd_list<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
                 description: reality.description,
                 skills: reality.skills.len(),
                 rules: reality.rules.len(),
+                subagents: reality.subagents.len(),
                 bound_workspaces,
             }
         })
@@ -807,8 +910,8 @@ fn cmd_list<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             "workspaces"
         };
         ui.println(&format!(
-            "{}  {} skills  {} rules  {} {}",
-            s.name, s.skills, s.rules, s.bound_workspaces, ws_word
+            "{}  {} skills  {} rules  {} subagents  {} {}",
+            s.name, s.skills, s.rules, s.subagents, s.bound_workspaces, ws_word
         ));
     }
     Ok(())
@@ -924,6 +1027,7 @@ struct WorkspaceShiftOutcome {
     reality: String,
     targets: Vec<AgentTarget>,
     report: ReconcileReport,
+    subagents: Vec<SubagentStatus>,
 }
 
 impl WorkspaceShiftOutcome {
@@ -943,6 +1047,7 @@ impl WorkspaceShiftOutcome {
                 &self.report.projected_paths,
                 &collision_labels,
             ),
+            subagents: self.subagents.clone(),
         }
     }
 }
@@ -963,6 +1068,7 @@ fn perform_workspace_shift<U: Ui>(
     } else {
         target_overrides
     };
+    let subagents = subagent_status_list(Some(&reality), &targets);
 
     let mut state = BindingsState::load(paths)?;
     state.prune_orphans();
@@ -992,6 +1098,7 @@ fn perform_workspace_shift<U: Ui>(
         reality: reality.name,
         targets,
         report,
+        subagents,
     })
 }
 
@@ -1150,21 +1257,26 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
 
     if ui.is_json() {
         let status = match matched {
-            Some((root, binding)) => StatusJson {
-                workspace: root.display().to_string(),
-                bound: true,
-                reality: Some(binding.reality.clone()),
-                projection: ProjectionJson::from_slices(
-                    &binding.targets,
-                    &binding.projected_paths,
-                    &binding.collisions,
-                ),
-            },
+            Some((root, binding)) => {
+                let reality = RealityManifest::load(paths, &binding.reality).ok();
+                StatusJson {
+                    workspace: root.display().to_string(),
+                    bound: true,
+                    reality: Some(binding.reality.clone()),
+                    projection: ProjectionJson::from_slices(
+                        &binding.targets,
+                        &binding.projected_paths,
+                        &binding.collisions,
+                    ),
+                    subagents: subagent_status_list(reality.as_ref(), &binding.targets),
+                }
+            }
             None => StatusJson {
                 workspace: workspace.display().to_string(),
                 bound: false,
                 reality: None,
                 projection: ProjectionJson::default(),
+                subagents: Vec::new(),
             },
         };
         ui.emit_json(&serde_json::to_string_pretty(&status)?);
@@ -1181,6 +1293,9 @@ fn cmd_status<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
                 &binding.collisions,
             )
             .render(ui);
+            let reality = RealityManifest::load(paths, &binding.reality).ok();
+            let subagents = subagent_status_list(reality.as_ref(), &binding.targets);
+            render_subagents(&subagents, ui);
         }
         None => {
             ui.println(&format!("Workspace:   {}", workspace.display()));
@@ -1203,6 +1318,13 @@ fn cmd_status_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             )
         })
         .unwrap_or_default();
+    let subagents = binding
+        .as_ref()
+        .map(|binding| {
+            let reality = RealityManifest::load(paths, &binding.reality).ok();
+            subagent_status_list(reality.as_ref(), &binding.targets)
+        })
+        .unwrap_or_default();
 
     if ui.is_json() {
         let status = GlobalStatusJson {
@@ -1210,6 +1332,7 @@ fn cmd_status_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             active: binding.is_some(),
             reality: binding.as_ref().map(|binding| binding.reality.clone()),
             projection,
+            subagents,
         };
         ui.emit_json(&serde_json::to_string_pretty(&status)?);
         return Ok(());
@@ -1221,6 +1344,7 @@ fn cmd_status_global<U: Ui>(paths: &XdgPaths, ui: &U) -> Result<()> {
             ui.println("Status:      active");
             ui.println(&format!("Reality:     {}", binding.reality));
             projection.render(ui);
+            render_subagents(&subagents, ui);
         }
         None => {
             ui.println("Status:      unset");
@@ -1476,6 +1600,114 @@ fn cmd_rule_remove<U: Ui>(
             &format!(
                 "Removed rule '{}' from '{}' ({} workspace(s) reconciled)",
                 result.entry.slug, reality_name, result.reconciled_workspaces
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_subagent_add<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    path: PathBuf,
+    name: Option<String>,
+    editable: bool,
+    target: RealityTarget,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let result = ui.with_spinner(&format!("Adding subagent to '{reality_name}'"), || {
+        add_subagent(paths, &reality_name, &path, name.as_deref(), editable)
+    })?;
+    for collision in &result.global_collisions {
+        warn_global_collision(ui, collision);
+    }
+
+    if ui.is_json() {
+        let payload = serde_json::json!({
+            "reality": reality_name,
+            "subagent": result.entry,
+            "reconciled_workspaces": result.reconciled_workspaces,
+            "reconciled_global": result.reconciled_global,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let mode = if editable { "editable" } else { "store" };
+        ui.success(
+            &format!(
+                "Added subagent '{}' ({mode}) in '{}' ({} workspace(s) reconciled)",
+                result.entry.name, reality_name, result.reconciled_workspaces
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_subagent_list<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Result<()> {
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let subagents = list_subagents(paths, &reality_name)?;
+
+    if ui.is_json() {
+        ui.emit_json(&serde_json::to_string_pretty(&subagents)?);
+        return Ok(());
+    }
+
+    if subagents.is_empty() {
+        ui.println(&format!(
+            "No subagents in reality '{reality_name}'. Add one with `rlt subagent add <path>`."
+        ));
+        return Ok(());
+    }
+
+    for subagent in subagents {
+        let mode = match &subagent.source {
+            SubagentSource::Store { .. } => "store",
+            SubagentSource::Editable { .. } => "editable",
+        };
+        let desc = subagent
+            .description
+            .as_deref()
+            .map(|d| format!("  {d}"))
+            .unwrap_or_default();
+        ui.println(&format!("{}  [{mode}]{desc}", subagent.name));
+    }
+    Ok(())
+}
+
+fn cmd_subagent_remove<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    name: &str,
+    target: RealityTarget,
+) -> Result<()> {
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let result = ui.with_spinner(
+        &format!("Removing subagent '{name}' from '{reality_name}'"),
+        || remove_subagent(paths, &reality_name, name),
+    )?;
+    for collision in &result.global_collisions {
+        warn_global_collision(ui, collision);
+    }
+
+    if ui.is_json() {
+        let payload = serde_json::json!({
+            "reality": reality_name,
+            "removed": result.entry.name,
+            "reconciled_workspaces": result.reconciled_workspaces,
+            "reconciled_global": result.reconciled_global,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        ui.success(
+            &format!(
+                "Removed subagent '{}' from '{}' ({} workspace(s) reconciled)",
+                result.entry.name, reality_name, result.reconciled_workspaces
             ),
             Some(started.elapsed()),
         );
@@ -1886,9 +2118,9 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
     let manifest = RealityManifest::load(paths, &reality_name)?;
 
-    let packages: Vec<PackageJson> = manifest
+    let mut packages: Vec<PackageJson> = manifest
         .skills
-        .into_iter()
+        .iter()
         .map(|s| {
             let (source_kind, source_path, content_hash) = describe_skill_source(&s.source);
             let (git_ref, commit) = match &s.source {
@@ -1902,8 +2134,9 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             let locator = provenance_snapshot.as_ref().map(|p| p.locator.clone());
             let provenance = provenance_snapshot.as_ref().map(provider_provenance_json);
             PackageJson {
-                name: s.name,
-                description: s.description,
+                content_type: "skill".to_string(),
+                name: s.name.clone(),
+                description: s.description.clone(),
                 source_kind,
                 source_path,
                 content_hash,
@@ -1912,10 +2145,31 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 provider,
                 locator,
                 provenance,
+                target_paths: Vec::new(),
                 provenance_snapshot,
             }
         })
         .collect();
+
+    for subagent in &manifest.subagents {
+        let (source_kind, source_path, content_hash) =
+            crate::subagents::describe_subagent_source(&subagent.source);
+        packages.push(PackageJson {
+            content_type: "subagent".to_string(),
+            name: subagent.name.clone(),
+            description: subagent.description.clone(),
+            source_kind,
+            source_path,
+            content_hash,
+            git_ref: None,
+            commit: None,
+            provider: None,
+            locator: None,
+            provenance: Some(subagent_provenance_json(&subagent.source)),
+            target_paths: subagent_target_paths(&subagent.name, AgentTarget::all()),
+            provenance_snapshot: None,
+        });
+    }
 
     if ui.is_json() {
         ui.emit_json(&serde_json::to_string_pretty(&packages)?);
@@ -1923,11 +2177,30 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
     }
 
     if packages.is_empty() {
-        ui.println(&format!("No skills installed in '{reality_name}'."));
+        ui.println(&format!(
+            "No skills or subagents installed in '{reality_name}'."
+        ));
         return Ok(());
     }
 
     for pkg in packages {
+        let desc = pkg.description.clone().unwrap_or_default();
+        if pkg.content_type == "subagent" {
+            let kind_label = format!("subagent:{}", pkg.source_kind);
+            if desc.is_empty() {
+                ui.println(&format!("{}  [{}]", pkg.name, kind_label));
+            } else {
+                ui.println(&format!("{}  [{}]  {}", pkg.name, kind_label, desc));
+            }
+            if let Some(path) = &pkg.source_path {
+                match &pkg.content_hash {
+                    Some(hash) => ui.println(&format!("  source: {path} ({hash})")),
+                    None => ui.println(&format!("  source: {path}")),
+                }
+            }
+            ui.println(&format!("  targets: {}", pkg.target_paths.join(", ")));
+            continue;
+        }
         let kind_label = match pkg.source_kind.as_str() {
             "editable" => "editable".to_string(),
             "local-store" => "store".to_string(),
@@ -1941,7 +2214,6 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
             },
             other => other.to_string(),
         };
-        let desc = pkg.description.clone().unwrap_or_default();
         if desc.is_empty() {
             ui.println(&format!("{}  [{}]", pkg.name, kind_label));
         } else {
@@ -1952,6 +2224,23 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
         }
     }
     Ok(())
+}
+
+fn subagent_provenance_json(source: &SubagentSource) -> serde_json::Value {
+    match source {
+        SubagentSource::Store {
+            origin,
+            content_hash,
+        } => serde_json::json!({
+            "kind": "store",
+            "origin": origin.display().to_string(),
+            "content_hash": content_hash,
+        }),
+        SubagentSource::Editable { path } => serde_json::json!({
+            "kind": "editable",
+            "path": path.display().to_string(),
+        }),
+    }
 }
 
 fn cmd_uninstall<U: Ui>(

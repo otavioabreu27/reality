@@ -175,12 +175,29 @@ pub trait TargetAdapter: Send + Sync {
     }
 }
 
+/// Render a YAML scalar, quoting only when the plain form would be ambiguous.
+fn yaml_scalar(value: &str) -> String {
+    let needs_quote = value.is_empty()
+        || value.chars().any(|c| {
+            matches!(
+                c,
+                ':' | '#' | '\n' | '\r' | '"' | '\'' | '\\' | '\t' | '[' | ']' | '{' | '}' | ','
+            )
+        })
+        || value.starts_with(['-', '?', '&', '*', '!', '|', '>', '%', '@', '`', ' ']);
+    if needs_quote {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        value.to_string()
+    }
+}
+
 /// Render a canonical Subagent as Markdown with `name` and `description` frontmatter.
-fn render_markdown_subagent(doc: &SubagentDocument<'_>) -> String {
+pub(crate) fn render_markdown_subagent(doc: &SubagentDocument<'_>) -> String {
     format!(
         "---\nname: {}\ndescription: {}\n---\n\n{}\n",
         doc.name.trim(),
-        doc.description.trim(),
+        yaml_scalar(doc.description.trim()),
         doc.instructions.trim_end()
     )
 }

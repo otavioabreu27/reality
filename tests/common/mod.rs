@@ -175,6 +175,19 @@ pub fn write_rule(path: &Path, content: &str) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Write a Subagent markdown definition with canonical `name`/`description` frontmatter.
+pub fn write_subagent(path: &Path, name: &str, description: &str, body: &str) -> PathBuf {
+    write_rule(
+        path,
+        &format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"),
+    )
+}
+
+/// Write raw Markdown bytes to `path` (creating parent directories) and return `path`.
+pub fn write_text_file(path: &Path, content: &str) -> PathBuf {
+    write_rule(path, content)
+}
+
 /// Return true when `path` itself is a symbolic link.
 pub fn is_symlink(path: &Path) -> bool {
     path.symlink_metadata()

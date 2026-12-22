@@ -6,7 +6,9 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::config::XdgPaths;
-use crate::domain::{BindingsState, RealityManifest, RuleSource, SkillSource, WorkspaceBinding};
+use crate::domain::{
+    BindingsState, RealityManifest, RuleSource, SkillSource, SubagentSource, WorkspaceBinding,
+};
 use crate::projection::{
     compute_desired_entries, compute_desired_rendered_files, find_git_info_exclude, is_git_tracked,
     reconcile_workspace, GIT_EXCLUDE_END, GIT_EXCLUDE_START,
@@ -302,13 +304,32 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
         }
 
         // Check adapter-generated managed files (for example Codex's AGENTS.override.md).
-        let rendered = compute_desired_rendered_files(
+        let rendered = match compute_desired_rendered_files(
             paths,
             reality,
             &binding.targets,
             ProjectionScope::Workspace,
             &ws_path,
-        )?;
+        ) {
+            Ok(rendered) => rendered,
+            Err(err) => {
+                findings.push(DiagnosticFinding {
+                    code: "render_error".to_string(),
+                    status: CheckStatus::Error,
+                    scope: scope.clone(),
+                    message: format!(
+                        "Failed to render managed projections for Reality '{}': {err:#}",
+                        binding.reality
+                    ),
+                    path: None,
+                    hint: Some(
+                        "Fix the invalid or missing content source and re-run `rlt doctor`."
+                            .to_string(),
+                    ),
+                });
+                Vec::new()
+            }
+        };
         for rendered_file in &rendered {
             let abs = ws_path.join(&rendered_file.rel_path);
             let path_str = abs.display().to_string();
@@ -549,6 +570,67 @@ fn check_reality_sources(
                 status: CheckStatus::Error,
                 scope: scope.clone(),
                 message: format!("Rule '{}' source path does not exist", rule.slug),
+                path: Some(source_path.display().to_string()),
+                hint: Some(hint.to_string()),
+            });
+        }
+    }
+
+    for subagent in &reality.subagents {
+        let (code_missing, source_path, hint) = match &subagent.source {
+            SubagentSource::Editable { path } => (
+                "missing_editable_subagent",
+                subagent
+                    .resolved_path
+                    .clone()
+                    .unwrap_or_else(|| path.clone()),
+                "Restore the editable subagent file or remove it from the reality.",
+            ),
+            SubagentSource::Store { .. } => (
+                "missing_store_subagent",
+                subagent.resolved_path.clone().unwrap_or_else(|| {
+                    paths
+                        .reality_subagents_dir(&reality.name)
+                        .join(format!("{}.md", subagent.name))
+                }),
+                "Re-add the subagent to the reality to restore its store entry.",
+            ),
+        };
+
+        if source_path.exists() {
+            let parsed = fs::read_to_string(&source_path)
+                .map_err(anyhow::Error::from)
+                .and_then(|raw| crate::subagents::parse_subagent(&raw));
+            match parsed {
+                Ok(_) => findings.push(DiagnosticFinding {
+                    code: "subagent_source_ok".to_string(),
+                    status: CheckStatus::Ok,
+                    scope: scope.clone(),
+                    message: format!("Subagent '{}' source path is present", subagent.name),
+                    path: Some(source_path.display().to_string()),
+                    hint: None,
+                }),
+                Err(err) => findings.push(DiagnosticFinding {
+                    code: "invalid_subagent_source".to_string(),
+                    status: CheckStatus::Error,
+                    scope: scope.clone(),
+                    message: format!(
+                        "Subagent '{}' definition is invalid: {err:#}",
+                        subagent.name
+                    ),
+                    path: Some(source_path.display().to_string()),
+                    hint: Some(
+                        "Restore a valid canonical Subagent markdown definition with name, description, and body."
+                            .to_string(),
+                    ),
+                }),
+            }
+        } else {
+            findings.push(DiagnosticFinding {
+                code: code_missing.to_string(),
+                status: CheckStatus::Error,
+                scope: scope.clone(),
+                message: format!("Subagent '{}' source path does not exist", subagent.name),
                 path: Some(source_path.display().to_string()),
                 hint: Some(hint.to_string()),
             });
