@@ -64,6 +64,7 @@
             <li><a href="#install-skills">Install Skills</a></li>
             <li><a href="#skill-provider">Skill Provider</a></li>
             <li><a href="#update-remove">Update and remove</a></li>
+            <li><a href="#auto-update">Auto-Update</a></li>
             <li><a href="#editable">Editable Skills</a></li>
             <li><a href="#manifest">Reality Manifest</a></li>
             <li><a href="#global-scope">Global Scope</a></li>
@@ -432,8 +433,45 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
           <p>Reality removes the Skill from the Current Reality (<code>work</code>) and cleans up its projected symlinks in every bound Workspace. Cached revisions in the Skill Store remain available to other Realities.</p>
         </section>
 
-        <section class="docs-section" id="editable" aria-labelledby="editable-title">
+        <section class="docs-section" id="auto-update" aria-labelledby="auto-update-title">
           <p class="docs-kicker">07</p>
+          <h2 id="auto-update-title">Keep rlt up to date</h2>
+          <p>In interactive terminals, <code>rlt</code> uses <strong>Auto-Update</strong> to stay current: at most once every 24 hours it checks for a newer stable release; when one exists for Linux x86_64/aarch64 or macOS arm64/x86_64, it downloads the matching release archive, verifies its SHA-256 checksum, extracts and atomically replaces the running binary while preserving permissions, then re-executes once with the same arguments. The check runs after CLI parsing and before your command, so <code>rlt prompt</code>, <code>--help</code>, <code>--version</code>, and usage errors skip it and stay fast and side-effect-free.</p>
+          <p>Auto-Update is silent and best-effort: network, checksum, extraction, or replacement failures are ignored and your command runs with the current binary. It is interactive-only and skipped in CI, non-interactive shells (stderr not a TTY), debug builds, <code>--quiet</code>, and <code>--json</code>. The check state is cached in <code>$XDG_DATA_HOME/reality/update-check.json</code>, so most invocations make no network request, and a best-effort lock prevents concurrent replacement races. Release archives are verified with SHA-256 checksums published with the release (a <code>.sha256</code> sidecar, then <code>sha256.sum</code> fallback), not cryptographic signatures. Extraction uses the host <code>tar -xJf</code> like the installer, and the updater sends no authentication token or telemetry and never issues <code>POST</code> requests; it only issues read-only <code>GET</code> requests.</p>
+
+          <h3>Disable Auto-Update</h3>
+          <p>Pin an exact <code>rlt</code> version for benchmarks, CI, or reproducible scripts by opting out. Set <code>RLT_NO_AUTO_UPDATE=1</code> in the shell, or set <code>auto_update = false</code> in the global config file (<code>$XDG_CONFIG_HOME/reality/config.toml</code>, default <code>~/.config/reality/config.toml</code>); new and existing config files default to <code>auto_update = true</code>.</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Shell — disable Auto-Update</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-auto-update-env" data-copy-text="export RLT_NO_AUTO_UPDATE=1" aria-label="Copy Auto-Update opt-out command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-auto-update-env"><span class="prompt" aria-hidden="true">$</span> export RLT_NO_AUTO_UPDATE=1</code></pre>
+          </figure>
+
+          <p>Alternatively, edit the global config file:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Config — $XDG_CONFIG_HOME/reality/config.toml</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-auto-update-config" data-copy-text="auto_update = false" aria-label="Copy Auto-Update config setting">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-auto-update-config">auto_update = false</code></pre>
+          </figure>
+
+          <p>For tests and development, <code>RLT_AUTO_UPDATE_FORCE=1</code> bypasses only the debug-build and CI gates while still honoring TTY, <code>--quiet</code>/<code>--json</code>, config, and <code>RLT_NO_AUTO_UPDATE</code> opt-outs; <code>RLT_RELEASE_BASE_URL</code> overrides the release host (default <code>https://github.com/otavioabreu27/reality</code>) for mirrors or hermetic tests. Auto-Update supports only the four prebuilt Linux and macOS targets and never changes your Reality data; the already-released v0.1.0 predates it, so a newer release is required for Auto-Update to be present.</p>
+        </section>
+
+        <section class="docs-section" id="editable" aria-labelledby="editable-title">
+          <p class="docs-kicker">08</p>
           <h2 id="editable-title">Author an Editable Skill</h2>
           <p>When you are authoring or iterating on a Skill, install it as an <strong>Editable Skill</strong>. Reality links directly to your authoring directory instead of copying it into the Skill Store:</p>
 
@@ -454,7 +492,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
         </section>
 
         <section class="docs-section" id="manifest" aria-labelledby="manifest-title">
-          <p class="docs-kicker">08</p>
+          <p class="docs-kicker">09</p>
           <h2 id="manifest-title">Share a Reality Manifest</h2>
           <p>A <strong>Reality Manifest</strong> is a portable, declarative <code>reality.toml</code> file you can commit to a project. It describes a <strong>Reality</strong>&rsquo;s <strong>Skills</strong>, <strong>Rules</strong>, and their sources so teammates or another machine can recreate or reconcile the same Reality. It contains only portable source descriptors: no machine-local <strong>Skill Store</strong> or cache paths, no <code>resolved_path</code>, and no <code>created_at</code>.</p>
 
@@ -564,7 +602,7 @@ path = "rules/authoring.md"</code></pre>
         </section>
 
         <section class="docs-section" id="global-scope" aria-labelledby="global-scope-title">
-          <p class="docs-kicker">09</p>
+          <p class="docs-kicker">10</p>
           <h2 id="global-scope-title">Use the Global Scope</h2>
           <p>The <strong>Global Scope</strong> is the explicit machine-global scope for one Reality. It starts unset, and global <strong>Agent Target</strong> directories (<code>~/.agents/</code> and <code>~/.claude/</code>) stay empty by default, so Reality never leaks Skills or Rules into every Workspace on its own.</p>
           <p>Opt in deliberately from any directory with <code>rlt shift &lt;reality&gt; --global</code>. For example, to project <code>work</code> into the global Agent Target directories:</p>
@@ -654,7 +692,7 @@ Projected:
         </section>
 
         <section class="docs-section" id="next-steps" aria-labelledby="next-steps-title">
-          <p class="docs-kicker">10</p>
+          <p class="docs-kicker">11</p>
           <h2 id="next-steps-title">Next steps</h2>
           <p>You now have a project-specific Reality with its own Skills. From here:</p>
 

@@ -75,6 +75,26 @@ rlt install owner/repo
 
 Check what is active with `rlt status`, and detach the Workspace with `rlt off`. If your project already has a `reality.toml`, `rlt create . --shift` discovers it, imports it, and shifts the Workspace in one command. For a complete walkthrough — local, Git/GitHub, and Skill Provider Skills, Editable Skills, Rules, Reality Manifests, updating, removing, and shifting between Realities — read the [Getting started guide](https://otavioabreu27.github.io/reality/getting-started/).
 
+## Auto-Update
+
+`rlt` keeps itself current in interactive terminals. On an eligible invocation it checks at most once every 24 hours for a newer stable GitHub Release, and when one exists it downloads the matching `reality-<target>.tar.xz` archive, verifies its SHA-256 checksum, extracts and validates `rlt`, atomically replaces the running binary while preserving its permissions, and re-executes once with the same arguments. The check runs after CLI parsing and before command dispatch, so `rlt prompt`, `--help`, `--version`, and usage errors stay fast and side-effect-free.
+
+Auto-Update is silent and best-effort: any network, cache, checksum, extraction, permission, replacement, or re-exec failure is ignored, and the original command runs with the current binary. It is interactive-only (stderr must be a TTY) and skipped in CI, non-interactive scripts, `--quiet`, `--json`, and debug builds. It supports only the four prebuilt Linux and macOS targets listed in [Install](#install), reuses the release-hosted `dist-manifest.json` and `reality-<target>.tar.xz` archive with its `.sha256` sidecar (or `sha256.sum` fallback), extracts with the host `tar -xJf` like the installer, and requires no release workflow or raw binary asset changes. Check state is cached atomically in `$XDG_DATA_HOME/reality/update-check.json`, and a best-effort `update.lock` prevents concurrent replacement races.
+
+Pin a version for benchmarks, CI, or reproducible scripts by opting out:
+
+- Set `RLT_NO_AUTO_UPDATE=1` in the shell.
+- Or set `auto_update = false` in `$XDG_CONFIG_HOME/reality/config.toml` (default `~/.config/reality/config.toml`); new and existing config files default to `auto_update = true`.
+
+```toml
+auto_update = false
+```
+
+For tests and developers, `RLT_AUTO_UPDATE_FORCE=1` bypasses only the debug-build and `CI` gates while still honoring TTY, `--quiet`/`--json`, config, and `RLT_NO_AUTO_UPDATE` opt-outs; `RLT_RELEASE_BASE_URL` overrides the release host (default `https://github.com/otavioabreu27/reality`) for mirrors or hermetic tests. The updater sends no authentication token, telemetry, or `POST` request.
+
+> [!WARNING]
+> Release archives are verified with SHA-256 checksums published with the release, not cryptographic signatures or a transparency log. The already-released v0.1.0 predates Auto-Update, so a newer release is required to receive the updater itself.
+
 ## Skill Providers
 
 A **Skill Provider** is an external service or protocol from which Reality acquires Skill packages on explicit request, recording pinned provenance. SkillMD is the first supported Skill Provider. Provider installs use an explicit `<provider>:<owner>/<name>` scheme, so they stay unambiguous next to GitHub shorthand (`owner/repo`), full Git URLs, and local paths:
@@ -187,6 +207,7 @@ rlt off --global
 - **Portability** — export a portable Reality Manifest with `rlt export <reality> --output reality.toml` (or pure TOML on stdout), clone a Reality into an independent copy with `--from` (provider sources re-resolved and verified against their pinned `content_hash`), import or reconcile a manifest with `rlt create .`/`--from-file`, and reproduce Git sources at their pinned `commit` and Skill Provider sources at their pinned `content_hash`.
 - **Adoption and Global Scope** — `rlt init` snapshots and adopts unmanaged global Skills and Rules into a managed Reality (`pre-reality-global` snapshot); `rlt adopt` sweeps newly added unmanaged global items; the explicit, reversible **Global Scope** starts unset and is managed with `rlt shift <reality> --global`, content commands with `--global`, `rlt status --global`, and `rlt off --global`, while `rlt global restore` restores the snapshot.
 - **Auditing and shell integration** — `rlt doctor --fix` audits Realities, Skill Store references, Workspace bindings, and Git exclusions; `rlt prompt` renders the Current Reality quickly with `{reality}` in its format string; `rlt completions bash|zsh|fish` generates completions with dynamic Reality names. `--json` and `--quiet` support scripting.
+- **Auto-Update** — interactive invocations check at most once every 24 hours for a newer stable release, verify its SHA-256 checksum, atomically replace `rlt`, and re-execute once with the same arguments; silent and best-effort, with opt-outs via `RLT_NO_AUTO_UPDATE=1` or `auto_update = false` and automatic skips in CI, non-interactive, `--quiet`, `--json`, and debug builds.
 
 ## Documentation
 
@@ -194,7 +215,7 @@ rlt off --global
 - **[CHANGELOG.md](CHANGELOG.md)** — release notes for v0.1.0 and unreleased changes.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — build, test, and contribution workflow.
 - **[GLOSSARY.md](GLOSSARY.md)** — the vocabulary used throughout Reality: **Reality**, **Reality Manifest**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Skill Provider**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**.
-- **[docs/adr/](docs/adr/)** — architecture decisions 0001–0007, including the portable Reality Manifest, the Skill Provider strategy and SkillMD adapter (ADR-0007), the two-scope Current Reality model, brand, closed-reality model, and distribution strategy.
+- **[docs/adr/](docs/adr/)** — architecture decisions 0001–0008, including the portable Reality Manifest, the Skill Provider strategy and SkillMD adapter (ADR-0007), Auto-Update (ADR-0008), the two-scope Current Reality model, brand, closed-reality model, and distribution strategy.
 - **[docs/deploy.md](docs/deploy.md)** — maintainer deploy runbook for the deferred public launch steps.
 
 ## License

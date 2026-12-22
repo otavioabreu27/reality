@@ -6,6 +6,7 @@ Thank you for helping improve Reality (`rlt`). This guide covers how to build, t
 
 - A stable Rust toolchain (`rustup` is recommended) with Cargo.
 - Git, used both for source control and by the integration tests.
+- `tar` with xz support, used by the installer and Auto-Update extraction.
 - A POSIX shell for running the project's build and test commands.
 
 ## Build and verify
@@ -27,6 +28,7 @@ The test suite is deterministic, offline, and hermetic. Tests live in `tests/` a
 
 - **Black-box CLI seam**: lifecycle, Skills, Rules, cloning, portable Reality Manifest export/import/discovery/reconciliation, Skill Provider (`skillmd:`) installs and manifest sources, update, Adoption, global scope, doctor, prompt, and completion tests drive the compiled `rlt` binary through `TestEnv` and `assert_cmd`. `TestEnv` creates a temporary `HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME`, plus temporary Git and non-Git Workspaces, so tests never read or modify your real configuration, data, or agent directories.
 - **Fake SkillMD server seam**: provider tests start the local loopback HTTP server in `tests/common/fake_skillmd.rs` and point the compiled CLI at it with `RLT_SKILLMD_API_BASE`, so tests never contact the real SkillMD network. The fixture serves metadata, bundle JSON, and file routes, records requests so tests assert read-only `GET` requests only, no authentication headers, and no `POST` telemetry or unexpected endpoints, and provides shared route, metadata, bundle, and Skill Store helpers used across provider test files.
+- **Auto-update seam**: `tests/auto_update.rs` copies the compiled `rlt` test binary into a temporary directory (never replacing the test runner binary), serves fake `dist-manifest.json`, archives, checksums, and redirects from the loopback fake release server in `tests/common/fake_release.rs` (with deterministic archive fixtures in `tests/common/archive.rs`), and drives interactive eligibility through the pseudo-terminal helper (`tests/common/pty.rs`). Tests point the copied binary at the fake server with `RLT_RELEASE_BASE_URL`, use `RLT_AUTO_UPDATE_FORCE=1` only to bypass the debug-build/CI gates (TTY, quiet/JSON, config, and `RLT_NO_AUTO_UPDATE` gates stay enforced), and assert read-only `GET` requests with no authentication headers or `POST` telemetry; they never contact GitHub or the real network.
 - **Installer process seam**: `tests/installer.rs` runs `site/install.sh` as a subprocess against a local fixture release tree with a controlled `PATH` and stubbed platform tools, so installation tests require no network access.
 - **Distribution and landing contract checks**: `tests/distribution.rs`, `tests/public_docs.rs`, and `tests/landing_page.rs` are static contract checks that validate the cargo-dist configuration, workflow structure and permissions, documentation, licensing, and landing-page contracts without a browser or deployment. All landing page, motion, and Reality Shift demo checks live in `tests/landing_page.rs`, with shared readers, helpers, assertions, the landing palette allowlist, and landing script constants/size budget in `tests/common/mod.rs`.
 
@@ -42,7 +44,7 @@ When adding behavior:
 Before changing behavior or user-facing text, read the project's domain documentation:
 
 - [`GLOSSARY.md`](GLOSSARY.md) defines the canonical vocabulary — **Reality**, **Reality Manifest**, **Current Reality**, **Global Scope**, **Reality Shift**, **Skill**, **Rule**, **Workspace**, **Agent Target**, **Skill Store**, **Skill Provider**, **Editable Skill**, **Projection**, **Binding**, and **Adoption**. Use these terms in code, tests, help output, and documentation, and respect each term's `_Avoid_` list.
-- [`docs/adr/`](docs/adr/) records architecture decisions 0001–0007, covering per-Workspace projection, closed Realities, the Reality/`rlt` brand, the distribution strategy, the two-scope Current Reality model, the portable Reality Manifest (ADR-0006), and the Skill Provider strategy and SkillMD integration (ADR-0007).
+- [`docs/adr/`](docs/adr/) records architecture decisions 0001–0008, covering per-Workspace projection, closed Realities, the Reality/`rlt` brand, the distribution strategy, the two-scope Current Reality model, the portable Reality Manifest (ADR-0006), the Skill Provider strategy and SkillMD integration (ADR-0007), and Auto-Update (ADR-0008).
 - [`AGENTS.md`](AGENTS.md) and [`docs/agents/domain.md`](docs/agents/domain.md) describe how to consume the domain docs.
 
 If a change would contradict an existing ADR, surface that conflict in the issue or pull request instead of silently overriding it.
