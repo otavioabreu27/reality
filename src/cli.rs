@@ -11,21 +11,27 @@ use serde::Serialize;
 use crate::config::XdgPaths;
 use crate::doctor::{run_doctor, CheckStatus};
 use crate::domain::{
-    canonicalize_workspace, resolve_target_reality, write_atomic, AgentTarget, BindingsState,
-    DomainError, RealityManifest, RealityTarget, RuleSource, SkillSource, WorkspaceBinding,
-    GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
+    canonicalize_workspace, resolve_target_reality, short_hash, write_atomic, AgentTarget,
+    BindingsState, DomainError, RealityManifest, RealityTarget, RuleSource, SkillSource,
+    WorkspaceBinding, GLOBAL_SCOPE_JSON_ID, GLOBAL_SCOPE_LABEL,
 };
 use crate::git_source::{
     classify_install_target, install_git_skills, resolve_git_skills, select_skills, short_sha,
-    update_reality_git_skills, InstallTarget, UpdateStatus,
+    update_reality_skills, InstallTarget, UpdateStatus,
 };
 use crate::global::{
     adopt_global, clear_global_scope_binding, global_off, global_restore, global_shift,
     init_global, reconcile_global_projection, GlobalRefreshReport,
 };
-use crate::manifest::{create_from_manifest, discover_manifest_path, export_reality};
+use crate::manifest::{
+    clone_reality, create_from_manifest, discover_manifest_path, export_reality,
+};
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
+};
+use crate::provider::{
+    install_provider_skill, print_provider_provenance, provider_provenance_json,
+    ProviderInstallSpec,
 };
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
@@ -62,6 +68,8 @@ pub enum Commands {
         #[arg(short, long)]
         description: Option<String>,
         /// Clone skills and rules from an existing Reality into a new independent copy.
+        /// Provider sources are re-resolved and verified against their pinned content_hash;
+        /// risky provider packages require --allow-untrusted.
         #[arg(long, conflicts_with = "from_file")]
         from: Option<String>,
         /// Import skills and rules from a portable Reality Manifest file.
@@ -78,6 +86,12 @@ pub enum Commands {
         /// (creates it when missing; requires --from-file or positional `.`).
         #[arg(long)]
         replace: bool,
+        /// Allow risky Skill Provider packages without interactive confirmation.
+        /// Valid for Reality Manifest imports (`--from-file` or positional `.`) and for
+        /// `--from` cloning of a Reality that contains provider sources; rejected when
+        /// creating an empty Reality.
+        #[arg(long)]
+        allow_untrusted: bool,
     },
 
     /// List all managed Realities with package and bound workspace counts.
@@ -159,16 +173,21 @@ pub enum Commands {
         shell: CompletionShell,
     },
 
-    /// Install a skill package from a local directory or Git/GitHub repository.
+    /// Install a skill package from a local directory, Git/GitHub repository, or Skill Provider.
     Install {
-        /// Local skill path or Git spec (`owner/repo[@skill1,skill2][#ref]` or full Git URL).
+        /// Local skill path, Git spec (`owner/repo[@skill1,skill2][#ref]` or full Git URL),
+        /// or Skill Provider locator (`<provider>:<owner>/<name>`, e.g. `skillmd:owner/name`).
         source: String,
         /// Link directly to the authoring directory as an Editable Skill (local paths only).
         #[arg(short, long)]
         editable: bool,
-        /// Install all discovered skills from a multi-skill Git repository without prompting.
+        /// Install all discovered skills from a multi-skill Git repository without prompting
+        /// (Git sources only).
         #[arg(long)]
         all: bool,
+        /// Allow installing a risky Skill Provider package without interactive confirmation.
+        #[arg(long)]
+        allow_untrusted: bool,
         /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
         reality: Option<String>,
@@ -177,10 +196,15 @@ pub enum Commands {
         global: bool,
     },
 
-    /// Update Git-backed skills from upstream repositories and refresh bound workspaces.
+    /// Update Git-backed and Skill Provider skills from upstream sources and refresh bound workspaces.
     Update {
-        /// Optional skill name to update (defaults to all Git-backed skills in the Reality).
+        /// Optional skill name to update (defaults to all Git-backed and Skill Provider skills
+        /// in the Reality).
         skill: Option<String>,
+        /// Allow updating to a risky Skill Provider package without confirmation.
+        /// Updates never prompt; risky provider packages fail without this flag.
+        #[arg(long)]
+        allow_untrusted: bool,
         /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
         reality: Option<String>,
@@ -378,6 +402,14 @@ struct PackageJson {
     git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance: Option<serde_json::Value>,
+    #[serde(skip)]
+    provenance_snapshot: Option<crate::domain::ProviderProvenance>,
 }
 
 pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
@@ -390,6 +422,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             name_override,
             shift,
             replace,
+            allow_untrusted,
         } => cmd_create(
             paths,
             ui,
@@ -401,6 +434,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
                 name_override: name_override.as_deref(),
                 shift,
                 replace,
+                allow_untrusted,
             },
         ),
         Commands::List => cmd_list(paths, ui),
@@ -466,6 +500,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             source,
             editable,
             all,
+            allow_untrusted,
             reality,
             global,
         } => cmd_install(
@@ -474,16 +509,19 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             &source,
             editable,
             all,
+            allow_untrusted,
             RealityTarget::from_cli(reality, global),
         ),
         Commands::Update {
             skill,
+            allow_untrusted,
             reality,
             global,
         } => cmd_update(
             paths,
             ui,
             skill.as_deref(),
+            allow_untrusted,
             RealityTarget::from_cli(reality, global),
         ),
         Commands::Packages { reality, global } => {
@@ -512,6 +550,7 @@ struct CreateOptions<'a> {
     name_override: Option<&'a str>,
     shift: bool,
     replace: bool,
+    allow_untrusted: bool,
 }
 
 /// Positional `create` name input; `.` is a discovery marker rather than a Reality name.
@@ -575,6 +614,7 @@ impl CreatePlan {
         paths: &XdgPaths,
         description: Option<String>,
         replace: bool,
+        allow_untrusted: bool,
         ui: &U,
     ) -> Result<CreateOutcome> {
         match self {
@@ -586,7 +626,8 @@ impl CreatePlan {
                 })
             }
             Self::Clone { name, source } => {
-                let manifest = RealityManifest::clone_from(paths, name, source, description)?;
+                let manifest =
+                    clone_reality(paths, name, source, description, allow_untrusted, ui)?;
                 Ok(CreateOutcome {
                     message: format!("Cloned reality '{source}' into '{}'", manifest.name),
                     manifest,
@@ -599,6 +640,7 @@ impl CreatePlan {
                     path,
                     description,
                     replace,
+                    allow_untrusted,
                     ui,
                 )?;
                 Ok(CreateOutcome {
@@ -639,6 +681,15 @@ fn plan_create(options: &CreateOptions<'_>) -> Result<CreatePlan> {
     if options.name_override.is_some() && !positional.is_discover() && options.from_file.is_none() {
         anyhow::bail!(
             "--name can only be used with a Reality Manifest source (--from-file or positional '.')"
+        );
+    }
+    if options.allow_untrusted
+        && !positional.is_discover()
+        && options.from_file.is_none()
+        && options.from.is_none()
+    {
+        anyhow::bail!(
+            "--allow-untrusted can only be used with a Reality Manifest source (--from-file or positional '.') or --from cloning"
         );
     }
 
@@ -688,8 +739,9 @@ fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Re
     let shift = options.shift;
     let replace = options.replace;
     let plan = plan_create(&options)?;
+    let allow_untrusted = options.allow_untrusted;
     let outcome = ui.with_spinner(&plan.label(), || {
-        plan.execute(paths, options.description, replace, ui)
+        plan.execute(paths, options.description, replace, allow_untrusted, ui)
     })?;
 
     let shift_outcome = if shift {
@@ -1437,6 +1489,7 @@ fn cmd_install<U: Ui>(
     source: &str,
     editable: bool,
     install_all: bool,
+    allow_untrusted: bool,
     target: RealityTarget,
 ) -> Result<()> {
     let config = paths.load_config()?;
@@ -1447,6 +1500,15 @@ fn cmd_install<U: Ui>(
             cmd_install_local(paths, ui, &local_path, editable, target)
         }
         InstallTarget::Git(spec) => cmd_install_git(paths, ui, spec, editable, install_all, target),
+        InstallTarget::Provider(spec) => cmd_install_provider(
+            paths,
+            ui,
+            spec,
+            editable,
+            install_all,
+            allow_untrusted,
+            target,
+        ),
     }
 }
 
@@ -1645,17 +1707,103 @@ fn cmd_install_git<U: Ui>(
     Ok(())
 }
 
+fn cmd_install_provider<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    spec: ProviderInstallSpec,
+    editable: bool,
+    install_all: bool,
+    allow_untrusted: bool,
+    target: RealityTarget,
+) -> Result<()> {
+    if editable {
+        anyhow::bail!(
+            "--editable is only supported for local skill paths, not Skill Provider installs"
+        );
+    }
+    if install_all {
+        anyhow::bail!(
+            "--all is only supported for Git repository installs, not Skill Provider installs"
+        );
+    }
+
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let prompter = TerminalPrompter;
+    let outcome = install_provider_skill(
+        paths,
+        &reality_name,
+        &spec,
+        allow_untrusted,
+        ui.is_interactive(),
+        &prompter,
+        ui,
+    )?;
+
+    let refresh = refresh_after_mutation(paths, ui, &reality_name)?;
+    let reports = refresh.workspace_reports;
+    let collisions_out = refresh.collisions_out;
+    let refreshed_global = refresh.global.refreshed;
+
+    if ui.is_json() {
+        let (source_kind, source_path, content_hash) = describe_skill_source(&outcome.entry.source);
+        let payload = serde_json::json!({
+            "reality": reality_name,
+            "name": outcome.entry.name,
+            "description": outcome.entry.description,
+            "source_kind": source_kind,
+            "source_path": source_path,
+            "provider": outcome.provenance.provider,
+            "locator": outcome.provenance.locator,
+            "content_hash": content_hash,
+            "provenance": provider_provenance_json(&outcome.provenance),
+            "risky": outcome.provenance.is_risky(),
+            "reused_cache": outcome.reused_cache,
+            "refreshed_workspaces": reports.len(),
+            "refreshed_global": refreshed_global,
+            "collisions": collisions_out,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let ws_note = if reports.is_empty() {
+            String::new()
+        } else {
+            format!(" across {} workspace(s)", reports.len())
+        };
+        let cache_note = if outcome.reused_cache {
+            "provider, cached"
+        } else {
+            "provider"
+        };
+        ui.success(
+            &format!(
+                "Installed '{}' into '{}' ({}: {} {}){ws_note}",
+                outcome.entry.name,
+                reality_name,
+                cache_note,
+                outcome.provenance.provider,
+                outcome.provenance.locator
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
 fn cmd_update<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
     skill_filter: Option<&str>,
+    allow_untrusted: bool,
     target: RealityTarget,
 ) -> Result<()> {
     let started = Instant::now();
     let cwd = env::current_dir().context("failed to determine current directory")?;
     let reality_name = resolve_target_reality(paths, &cwd, &target)?;
 
-    let mut report = update_reality_git_skills(paths, &reality_name, skill_filter, ui)?;
+    let mut report =
+        update_reality_skills(paths, &reality_name, skill_filter, allow_untrusted, ui)?;
 
     if report.updated_count > 0 {
         let refresh = refresh_after_mutation(paths, ui, &reality_name)?;
@@ -1670,28 +1818,50 @@ fn cmd_update<U: Ui>(
 
     if report.items.is_empty() {
         ui.println(&format!(
-            "No Git-backed skills installed in '{reality_name}'."
+            "No Git-backed or Skill Provider skills installed in '{reality_name}'."
         ));
         return Ok(());
     }
 
     for item in &report.items {
+        let is_provider = item.provider.is_some();
         match item.status {
-            UpdateStatus::Updated => ui.println(&format!(
-                "{}  updated {} -> {}",
-                item.name,
-                short_sha(&item.old_commit),
-                short_sha(&item.new_commit)
-            )),
-            UpdateStatus::UpToDate => ui.println(&format!(
-                "{}  up to date ({})",
-                item.name,
-                short_sha(&item.old_commit)
-            )),
+            UpdateStatus::Updated => {
+                if is_provider {
+                    ui.println(&format!(
+                        "{}  updated {} -> {}",
+                        item.name,
+                        short_content_hash(item.old_content_hash.as_deref().unwrap_or("")),
+                        short_content_hash(item.new_content_hash.as_deref().unwrap_or(""))
+                    ));
+                } else {
+                    ui.println(&format!(
+                        "{}  updated {} -> {}",
+                        item.name,
+                        short_sha(item.old_commit.as_deref().unwrap_or("")),
+                        short_sha(item.new_commit.as_deref().unwrap_or(""))
+                    ));
+                }
+            }
+            UpdateStatus::UpToDate => {
+                if is_provider {
+                    ui.println(&format!(
+                        "{}  up to date ({})",
+                        item.name,
+                        short_content_hash(item.content_hash.as_deref().unwrap_or(""))
+                    ));
+                } else {
+                    ui.println(&format!(
+                        "{}  up to date ({})",
+                        item.name,
+                        short_sha(item.old_commit.as_deref().unwrap_or(""))
+                    ));
+                }
+            }
             UpdateStatus::Pinned => ui.println(&format!(
                 "{}  pinned at {} (unchanged)",
                 item.name,
-                short_sha(&item.old_commit)
+                short_sha(item.old_commit.as_deref().unwrap_or(""))
             )),
         }
     }
@@ -1727,6 +1897,10 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 } => (git_ref.clone(), Some(commit.clone())),
                 _ => (None, None),
             };
+            let provenance_snapshot = s.source.provider_provenance();
+            let provider = provenance_snapshot.as_ref().map(|p| p.provider.clone());
+            let locator = provenance_snapshot.as_ref().map(|p| p.locator.clone());
+            let provenance = provenance_snapshot.as_ref().map(provider_provenance_json);
             PackageJson {
                 name: s.name,
                 description: s.description,
@@ -1735,6 +1909,10 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 content_hash,
                 git_ref,
                 commit,
+                provider,
+                locator,
+                provenance,
+                provenance_snapshot,
             }
         })
         .collect();
@@ -1757,13 +1935,20 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 Some(sha) => format!("git@{}", short_sha(sha)),
                 None => "git".to_string(),
             },
+            "provider" => match &pkg.provider {
+                Some(provider) => format!("provider:{provider}"),
+                None => "provider".to_string(),
+            },
             other => other.to_string(),
         };
-        let desc = pkg.description.unwrap_or_default();
+        let desc = pkg.description.clone().unwrap_or_default();
         if desc.is_empty() {
             ui.println(&format!("{}  [{}]", pkg.name, kind_label));
         } else {
             ui.println(&format!("{}  [{}]  {}", pkg.name, kind_label, desc));
+        }
+        if let Some(provenance) = &pkg.provenance_snapshot {
+            print_provider_provenance(ui, provenance);
         }
     }
     Ok(())
@@ -1904,6 +2089,13 @@ fn cmd_global_restore<U: Ui>(paths: &XdgPaths, ui: &U, snapshot: Option<&str>) -
     Ok(())
 }
 
+fn short_content_hash(hash: &str) -> String {
+    match hash.strip_prefix("sha256:") {
+        Some(hex) => format!("sha256:{}", short_hash(hex)),
+        None => short_hash(hash).to_string(),
+    }
+}
+
 fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Option<String>) {
     match source {
         SkillSource::LocalStore {
@@ -1922,5 +2114,10 @@ fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Optio
         SkillSource::Git {
             url, content_hash, ..
         } => ("git".to_string(), Some(url.clone()), content_hash.clone()),
+        SkillSource::Provider(provenance) => (
+            "provider".to_string(),
+            Some(format!("{}:{}", provenance.provider, provenance.locator)),
+            Some(provenance.content_hash.clone()),
+        ),
     }
 }

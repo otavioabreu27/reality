@@ -8,6 +8,10 @@ use crate::git_source::{
     normalize_git_url, short_sha, CommitSnapshot, DiscoveredSkill, GitResolver,
 };
 use crate::manifest::validation::{ValidatedManifest, ValidatedRuleSource, ValidatedSkillSource};
+use crate::provider::{
+    display_provider_metadata, ensure_provider_consent, resolve_provider_package,
+    store_provider_package, ProviderConsentContext, ProviderPackage,
+};
 use crate::rules::sha256_hex;
 use crate::store::store_skill_dir_txn;
 use crate::store_txn::StoreTxn;
@@ -28,6 +32,7 @@ pub(crate) fn prepare_reality<U: Ui>(
     manifest: &ValidatedManifest,
     target_name: &str,
     txn: &StoreTxn,
+    allow_untrusted: bool,
     ui: &U,
 ) -> Result<PreparedReality> {
     let config = paths.load_config()?;
@@ -35,11 +40,16 @@ pub(crate) fn prepare_reality<U: Ui>(
     let mut resolver = GitResolver::new();
 
     enum PendingSkill {
-        Ready(SkillEntry),
+        Ready(Box<SkillEntry>),
         LocalStore {
             name: String,
             description: Option<String>,
             source: PathBuf,
+        },
+        Provider {
+            name: String,
+            description: Option<String>,
+            package: Box<ProviderPackage>,
         },
     }
 
@@ -64,7 +74,7 @@ pub(crate) fn prepare_reality<U: Ui>(
                 let snapshot = resolved.snapshot;
                 let discovered =
                     select_discovered_skill(&snapshot, &skill.name, subpath.as_deref(), &url)?;
-                PendingSkill::Ready(SkillEntry {
+                PendingSkill::Ready(Box::new(SkillEntry {
                     name: skill.name.clone(),
                     description: skill
                         .description
@@ -78,21 +88,53 @@ pub(crate) fn prepare_reality<U: Ui>(
                         content_hash: Some(discovered.content_hash.clone()),
                     },
                     resolved_path: Some(discovered.store_path.clone()),
-                })
+                }))
             }
             ValidatedSkillSource::LocalStore { source } => PendingSkill::LocalStore {
                 name: skill.name.clone(),
                 description: skill.description.clone(),
                 source: source.clone(),
             },
-            ValidatedSkillSource::Editable { source } => PendingSkill::Ready(SkillEntry {
-                name: skill.name.clone(),
-                description: skill.description.clone(),
-                source: SkillSource::Editable {
-                    path: source.clone(),
-                },
-                resolved_path: Some(source.clone()),
-            }),
+            ValidatedSkillSource::Editable { source } => {
+                PendingSkill::Ready(Box::new(SkillEntry {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    source: SkillSource::Editable {
+                        path: source.clone(),
+                    },
+                    resolved_path: Some(source.clone()),
+                }))
+            }
+            ValidatedSkillSource::Provider {
+                provider,
+                locator,
+                content_hash,
+            } => {
+                let package = resolve_provider_package(provider, locator, content_hash.as_deref())?;
+                display_provider_metadata(ui, &package.provenance);
+                if package.name != skill.name {
+                    bail!(
+                        "skill '{}' does not match SKILL.md name '{}' from Skill Provider '{}:{}'",
+                        skill.name,
+                        package.name,
+                        provider,
+                        locator
+                    );
+                }
+                ensure_provider_consent(
+                    &package.provenance,
+                    allow_untrusted,
+                    ProviderConsentContext::ManifestImport,
+                )?;
+                PendingSkill::Provider {
+                    name: skill.name.clone(),
+                    description: skill
+                        .description
+                        .clone()
+                        .or_else(|| Some(package.description.clone())),
+                    package: Box::new(package),
+                }
+            }
         };
         pending_skills.push(pending);
     }
@@ -136,7 +178,7 @@ pub(crate) fn prepare_reality<U: Ui>(
     let mut skills = Vec::with_capacity(pending_skills.len());
     for pending in pending_skills {
         match pending {
-            PendingSkill::Ready(entry) => skills.push(entry),
+            PendingSkill::Ready(entry) => skills.push(*entry),
             PendingSkill::LocalStore {
                 name,
                 description,
@@ -152,6 +194,14 @@ pub(crate) fn prepare_reality<U: Ui>(
                     },
                     resolved_path: Some(stored.store_path),
                 });
+            }
+            PendingSkill::Provider {
+                name,
+                description,
+                package,
+            } => {
+                let stored = store_provider_package(paths, &package, txn)?;
+                skills.push(stored.into_entry(name, description));
             }
         }
     }

@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod archive;
+pub mod fake_skillmd;
+pub mod pty;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -45,7 +47,12 @@ impl TestEnv {
 
     /// Return an `rlt` command configured with hermetic HOME/XDG variables.
     pub fn rlt(&self) -> Command {
-        let mut cmd = Command::cargo_bin("rlt").expect("locate rlt binary");
+        Command::from_std(self.rlt_std())
+    }
+
+    /// Return a standard-library `rlt` command for PTY and other custom-stdio tests.
+    pub fn rlt_std(&self) -> StdCommand {
+        let mut cmd = StdCommand::new(env!("CARGO_BIN_EXE_rlt"));
         cmd.env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env("XDG_DATA_HOME", &self.data_home)
@@ -296,6 +303,15 @@ pub const MANIFEST_REPLACE_COMMAND: &str = "rlt create . --replace";
 pub const MANIFEST_SHIFT_COMMAND: &str = "rlt create . --shift";
 pub const MANIFEST_REPLACE_SHIFT_COMMAND: &str = "rlt create . --replace --shift";
 pub const MANIFEST_ALIAS_FLAG: &str = "--file";
+pub const SKILLMD_INSTALL_COMMAND: &str = "rlt install skillmd:owner/name";
+pub const SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND: &str =
+    "rlt install skillmd:owner/name --allow-untrusted";
+pub const ALLOW_UNTRUSTED_FLAG: &str = "--allow-untrusted";
+pub const SKILL_PROVIDER_TERM: &str = "Skill Provider";
+pub const SKILLMD_PROVIDER_ID: &str = "skillmd";
+pub const SKILLMD_API_BASE: &str = "https://api.skillmd.com";
+pub const SKILLMD_API_BASE_ENV: &str = "RLT_SKILLMD_API_BASE";
+pub const ADR_0007_PATH: &str = "docs/adr/0007-skill-provider-strategy-and-skillmd.md";
 pub const LEGACY_MANIFEST_IMPORT_PHRASES: [&str; 2] = ["rlt create --file", "--file reality.toml"];
 pub const REMOVED_GLOBAL_COMMANDS: [&str; 2] = ["rlt global use", "rlt global off"];
 pub const TARGETS: [&str; 4] = [

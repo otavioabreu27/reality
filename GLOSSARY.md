@@ -44,6 +44,10 @@ _Avoid_: Client, IDE, model provider
 The local catalog of cached **Skill** revisions fetched from upstream repositories or imported locally, from which **Realities** install packages without re-downloading.
 _Avoid_: Registry, marketplace, global skills
 
+**Skill Provider**:
+An external service or protocol from which a **Reality** acquires **Skill** packages on explicit request, recording pinned provenance so installed content can be audited and reproduced. SkillMD is the first Skill Provider.
+_Avoid_: Registry, marketplace, Skill Store, vendor-specific names as generic term
+
 **Editable Skill**:
 A **Skill** linked directly from its local authoring directory into a **Reality** so changes to its source immediately take effect without reinstallation.
 _Avoid_: Dev dependency, live skill

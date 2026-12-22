@@ -74,6 +74,55 @@ pub fn export_reality(
                     path: relative,
                 }
             }
+            SkillSource::Provider(provenance) => {
+                if provenance.provider.trim().is_empty() {
+                    bail!(
+                        "cannot export skill '{}': provider id cannot be empty",
+                        skill.name
+                    );
+                }
+                crate::provider::validate_provider_id(&provenance.provider).with_context(|| {
+                    format!(
+                        "cannot export skill '{}': invalid provider id '{}'",
+                        skill.name, provenance.provider
+                    )
+                })?;
+                if provenance.locator.trim().is_empty() {
+                    bail!(
+                        "cannot export skill '{}': provider locator cannot be empty",
+                        skill.name
+                    );
+                }
+                crate::provider::validate_provider_locator(&provenance.locator).with_context(
+                    || {
+                        format!(
+                            "cannot export skill '{}': invalid provider locator for '{}'",
+                            skill.name, provenance.provider
+                        )
+                    },
+                )?;
+                if provenance.content_hash.trim().is_empty() {
+                    bail!(
+                        "cannot export skill '{}': provider content_hash cannot be empty",
+                        skill.name
+                    );
+                }
+                crate::provider::validate_content_hash(&provenance.content_hash).with_context(
+                    || {
+                        format!(
+                            "cannot export skill '{}': invalid provider content_hash",
+                            skill.name
+                        )
+                    },
+                )?;
+                PortableSkill::Provider {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    provider: provenance.provider.clone(),
+                    locator: provenance.locator.clone(),
+                    content_hash: Some(provenance.content_hash.clone()),
+                }
+            }
         };
         skills.push(portable);
     }

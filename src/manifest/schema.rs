@@ -49,6 +49,15 @@ pub enum PortableSkill {
         description: Option<String>,
         path: String,
     },
+    Provider {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        provider: String,
+        locator: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_hash: Option<String>,
+    },
 }
 
 impl PortableSkill {
@@ -56,7 +65,8 @@ impl PortableSkill {
         match self {
             PortableSkill::Git { name, .. }
             | PortableSkill::LocalStore { name, .. }
-            | PortableSkill::Editable { name, .. } => name,
+            | PortableSkill::Editable { name, .. }
+            | PortableSkill::Provider { name, .. } => name,
         }
     }
 
@@ -64,7 +74,8 @@ impl PortableSkill {
         match self {
             PortableSkill::Git { description, .. }
             | PortableSkill::LocalStore { description, .. }
-            | PortableSkill::Editable { description, .. } => description.as_deref(),
+            | PortableSkill::Editable { description, .. }
+            | PortableSkill::Provider { description, .. } => description.as_deref(),
         }
     }
 }
@@ -184,32 +195,54 @@ fn validate_skill_entries(value: &toml::Value, source_label: &str) -> Result<()>
         } else {
             format!("skill '{name}'")
         };
-        let kind = entry_kind(table, &label, "git, local-store, or editable", source_label)?;
-        let (allowed, required): (Vec<&str>, Option<(&str, &str)>) = match kind.as_str() {
+        let kind = entry_kind(
+            table,
+            &label,
+            "git, local-store, editable, or provider",
+            source_label,
+        )?;
+        let (allowed, required): (Vec<&str>, Vec<(&str, &str)>) = match kind.as_str() {
             "git" => {
                 let mut fields = SKILL_COMMON_FIELDS.to_vec();
                 fields.extend(["url", "subpath", "git_ref", "commit", "content_hash"]);
                 (
                     fields,
-                    Some(("url", "has incomplete git source: url is required")),
+                    vec![("url", "has incomplete git source: url is required")],
                 )
             }
             "local-store" => {
                 let mut fields = SKILL_COMMON_FIELDS.to_vec();
                 fields.extend(["origin", "content_hash"]);
-                (fields, Some(("origin", "requires origin")))
+                (fields, vec![("origin", "requires origin")])
             }
             "editable" => {
                 let mut fields = SKILL_COMMON_FIELDS.to_vec();
                 fields.push("path");
-                (fields, Some(("path", "requires path")))
+                (fields, vec![("path", "requires path")])
+            }
+            "provider" => {
+                let mut fields = SKILL_COMMON_FIELDS.to_vec();
+                fields.extend(["provider", "locator", "content_hash"]);
+                (
+                    fields,
+                    vec![
+                        (
+                            "provider",
+                            "has incomplete provider source: provider is required",
+                        ),
+                        (
+                            "locator",
+                            "has incomplete provider source: locator is required",
+                        ),
+                    ],
+                )
             }
             other => bail!(
-                "invalid manifest {source_label}: {label} has unknown kind '{other}' (expected git, local-store, or editable)"
+                "invalid manifest {source_label}: {label} has unknown kind '{other}' (expected git, local-store, editable, or provider)"
             ),
         };
         reject_unknown_fields(table, &allowed, &label, source_label)?;
-        if let Some((field, message)) = required {
+        for (field, message) in required {
             if !table.contains_key(field) {
                 bail!("invalid manifest {source_label}: {label} {message}");
             }
@@ -230,23 +263,23 @@ fn validate_rule_entries(value: &toml::Value, source_label: &str) -> Result<()> 
             format!("rule '{slug}'")
         };
         let kind = entry_kind(table, &label, "store or editable", source_label)?;
-        let (allowed, required): (Vec<&str>, Option<(&str, &str)>) = match kind.as_str() {
+        let (allowed, required): (Vec<&str>, Vec<(&str, &str)>) = match kind.as_str() {
             "store" => {
                 let mut fields = RULE_COMMON_FIELDS.to_vec();
                 fields.extend(["content", "content_hash"]);
-                (fields, Some(("content", "is missing inline content")))
+                (fields, vec![("content", "is missing inline content")])
             }
             "editable" => {
                 let mut fields = RULE_COMMON_FIELDS.to_vec();
                 fields.push("path");
-                (fields, Some(("path", "requires path")))
+                (fields, vec![("path", "requires path")])
             }
             other => bail!(
                 "invalid manifest {source_label}: {label} has unknown kind '{other}' (expected store or editable)"
             ),
         };
         reject_unknown_fields(table, &allowed, &label, source_label)?;
-        if let Some((field, message)) = required {
+        for (field, message) in required {
             if !table.contains_key(field) {
                 bail!("invalid manifest {source_label}: {label} {message}");
             }

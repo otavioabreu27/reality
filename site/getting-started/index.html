@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Getting started — Reality (rlt)</title>
-  <meta name="description" content="A step-by-step guide to managing a project's Skills and Rules with Reality (rlt): install rlt, create a Reality, shift your Workspace into it, install Skills into the Current Reality, update, remove, or author Skills, share a portable Reality Manifest, and opt into the Global Scope.">
+  <meta name="description" content="A step-by-step guide to managing a project's Skills and Rules with Reality (rlt): install rlt, create a Reality, shift your Workspace into it, install Skills from local paths, Git/GitHub, or a Skill Provider such as SkillMD, update, remove, or author Skills, share a portable Reality Manifest, and opt into the Global Scope.">
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="../assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
@@ -62,6 +62,7 @@
             <li><a href="#create-reality">Create a Reality</a></li>
             <li><a href="#shift">Shift and inspect</a></li>
             <li><a href="#install-skills">Install Skills</a></li>
+            <li><a href="#skill-provider">Skill Provider</a></li>
             <li><a href="#update-remove">Update and remove</a></li>
             <li><a href="#editable">Editable Skills</a></li>
             <li><a href="#manifest">Reality Manifest</a></li>
@@ -319,7 +320,7 @@ Instructions the agent should follow.</code></pre>
             <pre class="code-card__pre"><code id="cmd-install-multi"><span class="prompt" aria-hidden="true">$</span> rlt install owner/repo@skill-one,skill-two#v1.2.0</code></pre>
           </figure>
 
-          <p>These commands install into <code>work</code>, the Current Reality, and project the new Skills into your Workspace immediately.</p>
+          <p>These commands install into <code>work</code>, the Current Reality, and project the new Skills into your Workspace immediately. Skills can also come from a <strong>Skill Provider</strong> such as SkillMD; see <a href="#skill-provider">Install from a Skill Provider</a> below.</p>
 
           <h3>Check installed Skills</h3>
           <p>List the Skills in the Current Reality (<code>work</code>):</p>
@@ -341,15 +342,65 @@ Instructions the agent should follow.</code></pre>
 frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual design when building new UI</code></pre>
           </figure>
 
-          <p>The source tag is <code>[store]</code> for a cached copy, <code>[git@&lt;commit&gt;]</code> for a Git-backed Skill, and <code>[editable]</code> for an Editable Skill.</p>
+          <p>The source tag is <code>[store]</code> for a cached copy, <code>[git@&lt;commit&gt;]</code> for a Git-backed Skill, <code>[provider:&lt;id&gt;]</code> for a Skill Provider Skill, and <code>[editable]</code> for an Editable Skill. Provider-sourced Skills print their provider metadata below the entry.</p>
+        </section>
+
+        <section class="docs-section" id="skill-provider" aria-labelledby="skill-provider-title">
+          <p class="docs-kicker">05</p>
+          <h2 id="skill-provider-title">Install from a Skill Provider</h2>
+          <p>A <strong>Skill Provider</strong> is an external service or protocol from which Reality acquires complete Skill packages on explicit request and records pinned provenance. SkillMD is the first supported Skill Provider. Provider sources use an explicit <code>skillmd:owner/name</code> scheme, so they remain distinct from GitHub shorthand <code>owner/repo</code>, full Git URLs, and local paths. In this release <code>skillmd</code> is the only supported provider id; an unknown provider fails with a clear error listing supported providers. Provider installs reject <code>--editable</code> and <code>--all</code>.</p>
+
+          <h3>Install from SkillMD</h3>
+          <p>Install a Skill directly from SkillMD into the Current Reality (<code>work</code>):</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — install a SkillMD Skill</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-provider" data-copy-text="rlt install skillmd:owner/name" aria-label="Copy Skill Provider install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-install-provider"><span class="prompt" aria-hidden="true">$</span> rlt install skillmd:owner/name</code></pre>
+          </figure>
+          <p>The provider fetches the full package — either a single-file Skill or a multi-file pack with its scripts, assets, and companion files — validates it, and stores the complete copy in the shared <strong>Skill Store</strong> pinned by an immutable <code>content_hash</code>.</p>
+
+          <h3>Full packages and validation</h3>
+          <p>Validation runs before anything is written to the Skill Store or a Reality:</p>
+          <ul>
+            <li><code>SKILL.md</code> must exist at the package root with valid <code>name</code> and <code>description</code> frontmatter, and the frontmatter name must match the Skill identity. Invalid names fail clearly instead of renaming the Skill.</li>
+            <li>Package paths must be safe relative paths: absolute paths, traversal segments, backslashes, control characters, reserved <code>.git</code> components, and symlinks are rejected; safe relative names may contain <code>:</code>.</li>
+            <li>Packages are capped at 200 files and 20 MB total decoded size; provided per-file <code>SHA-256</code> values and declared sizes are verified, ordinary binary assets such as fonts, images, archives, and PDFs are allowed, and native executable or program payloads are rejected.</li>
+            <li>The canonical Skill identity is the <code>SKILL.md</code> name, while the provider locator <code>owner/name</code> is recorded as provenance. A same-name collision inside one Reality fails; different Realities may bind the same Skill name from different providers or content.</li>
+          </ul>
+
+          <h3>Safety metadata and consent</h3>
+          <p>Before installing, Reality prints the provider metadata: provider id, locator, pinned <code>content_hash</code>, publisher <code>verified</code> status, <code>license</code>, audit verdict, capability and security flags, optional upstream source repository and commit, and any declared <code>dependencies</code>. A package is risky when any security flag is present or its audit verdict is not exactly <code>pass</code>, including a missing or unknown verdict; publisher verification is shown but does not by itself block installation.</p>
+          <p>Interactive installs ask for explicit confirmation before installing a risky package (default no). Non-interactive installs, manifest imports/replace/clone, and <code>rlt update</code> never prompt and require <code>--allow-untrusted</code> for risky packages:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — allow a risky Skill Provider package</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-install-provider-untrusted" data-copy-text="rlt install skillmd:owner/name --allow-untrusted" aria-label="Copy allow-untrusted Skill Provider install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-install-provider-untrusted"><span class="prompt" aria-hidden="true">$</span> rlt install skillmd:owner/name --allow-untrusted</code></pre>
+          </figure>
+          <p><code>--allow-untrusted</code> is available on <code>install</code>, on <code>create</code> for manifest imports and <code>--from</code> cloning, and on <code>update</code>; creating an empty Reality rejects it. Declining or failing leaves no partial Reality, Skill Store entry, binding, or Projection change, and updates use atomic rollback. Downloaded scripts are never executed during install or update.</p>
+
+          <h3>Closed Realities, offline use, and read-only access</h3>
+          <p>SkillMD-declared <code>dependencies</code> are never auto-installed; Reality prints a warning when dependencies are reported so Realities stay closed. After installation, the immutable local store copy lets <code>rlt shift</code>, <code>rlt off</code>, <code>rlt status</code>, Projection, and <code>rlt packages</code> operations work offline; only install, manifest provider resolution, <code>--from</code> cloning of provider sources, and <code>rlt update</code> contact the provider.</p>
+          <p>The SkillMD adapter uses SkillMD's unversioned public API with default base <code>https://api.skillmd.com</code>; set <code>RLT_SKILLMD_API_BASE</code> to point it at a compatible test server or proxy. It sends only read-only <code>GET</code> requests, never sends telemetry or install counts, excludes <code>POST</code> install endpoints and authentication tokens, and supports no private Skills. <code>rlt search</code>, <code>rlt info</code>, and publishing to SkillMD are out of scope for this release.</p>
         </section>
 
         <section class="docs-section" id="update-remove" aria-labelledby="update-remove-title">
-          <p class="docs-kicker">05</p>
+          <p class="docs-kicker">06</p>
           <h2 id="update-remove-title">Update and remove Skills</h2>
 
-          <h3>Refresh Git-backed Skills</h3>
-          <p>Git-backed Skills can be refreshed from their upstream repository:</p>
+          <h3>Refresh Git-backed and Skill Provider Skills</h3>
+          <p>Git-backed and Skill Provider Skills can be refreshed from their upstream sources:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — update Git-backed Skills</span>
@@ -362,7 +413,8 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             <pre class="code-card__pre"><code id="cmd-update"><span class="prompt" aria-hidden="true">$</span> rlt update
 <span class="prompt" aria-hidden="true">$</span> rlt update my-skill</code></pre>
           </figure>
-          <p>The first command refreshes every Git-backed Skill in the Current Reality (<code>work</code>); the second refreshes only <code>my-skill</code>. Both refresh every Workspace bound to the Reality. Stored local copies and Editable Skills are not fetched from upstream; when no Git-backed Skills are installed, <code>rlt update</code> reports that and exits successfully.</p>
+          <p>The first command refreshes every Git-backed and Skill Provider Skill in the Current Reality (<code>work</code>); the second refreshes only <code>my-skill</code>. Both refresh every Workspace bound to the Reality. Stored local copies and Editable Skills are not fetched from upstream; when no Git-backed or Skill Provider Skills are installed, <code>rlt update</code> reports that and exits successfully.</p>
+          <p>For a provider Skill, <code>rlt update</code> re-resolves the package, displays metadata and dependency warnings, and requires <code>--allow-untrusted</code> if the newly resolved package is risky; updates never prompt. Changed content atomically updates the immutable Skill Store revision, Reality manifest, provenance snapshot, and every bound Projection; unchanged content reports <code>up to date</code> with no store or projection mutation (only a metadata snapshot refresh is a no-op change). A package whose <code>SKILL.md</code> name changed is rejected instead of renaming the Skill, an explicit description override is preserved across updates, and failures use atomic rollback. Old immutable store revisions may remain after an update because Reality does not run automatic garbage collection. After installation, shift, off, status, and Projection operations use the local store copy and work offline.</p>
 
           <h3>Remove a Skill</h3>
           <p>Uninstall a Skill from a Reality when it no longer belongs in the project&rsquo;s context:</p>
@@ -381,7 +433,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
         </section>
 
         <section class="docs-section" id="editable" aria-labelledby="editable-title">
-          <p class="docs-kicker">06</p>
+          <p class="docs-kicker">07</p>
           <h2 id="editable-title">Author an Editable Skill</h2>
           <p>When you are authoring or iterating on a Skill, install it as an <strong>Editable Skill</strong>. Reality links directly to your authoring directory instead of copying it into the Skill Store:</p>
 
@@ -402,7 +454,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
         </section>
 
         <section class="docs-section" id="manifest" aria-labelledby="manifest-title">
-          <p class="docs-kicker">07</p>
+          <p class="docs-kicker">08</p>
           <h2 id="manifest-title">Share a Reality Manifest</h2>
           <p>A <strong>Reality Manifest</strong> is a portable, declarative <code>reality.toml</code> file you can commit to a project. It describes a <strong>Reality</strong>&rsquo;s <strong>Skills</strong>, <strong>Rules</strong>, and their sources so teammates or another machine can recreate or reconcile the same Reality. It contains only portable source descriptors: no machine-local <strong>Skill Store</strong> or cache paths, no <code>resolved_path</code>, and no <code>created_at</code>.</p>
 
@@ -419,7 +471,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             </div>
             <pre class="code-card__pre"><code id="cmd-manifest-export"><span class="prompt" aria-hidden="true">$</span> rlt export work --output reality.toml</code></pre>
           </figure>
-          <p>Without <code>--output</code>, <code>rlt export work</code> writes pure TOML to standard output, suitable for piping. Relative <code>local-store</code> and <code>editable</code> paths are computed relative to the output file&rsquo;s directory (or the current directory for standard output), stored Rules are written inline as Markdown <code>content</code>, and Git entries include their <code>url</code>, <code>subpath</code>, <code>git_ref</code>, resolved <code>commit</code>, and available hashes such as <code>content_hash</code>. Export fails clearly when a local or Editable source path no longer exists.</p>
+          <p>Without <code>--output</code>, <code>rlt export work</code> writes pure TOML to standard output, suitable for piping. Relative <code>local-store</code> and <code>editable</code> paths are computed relative to the output file&rsquo;s directory (or the current directory for standard output), stored Rules are written inline as Markdown <code>content</code>, Git entries include their <code>url</code>, <code>subpath</code>, <code>git_ref</code>, resolved <code>commit</code>, and available hashes such as <code>content_hash</code>, and provider entries include their resolved <code>provider</code> id, <code>locator</code>, and pinned <code>content_hash</code>. Export fails clearly when a local or Editable source path no longer exists.</p>
 
           <h3>Create or reconcile from a manifest</h3>
           <p>Commit <code>reality.toml</code> and run one command from the project root or any subdirectory:</p>
@@ -436,7 +488,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
 <span class="prompt" aria-hidden="true">$</span> rlt create --from-file=&lt;path&gt;</code></pre>
           </figure>
           <p><code>rlt create .</code> discovers the nearest regular <code>reality.toml</code> starting in the current directory and walking ancestors up to the nearest Git repository root (or the filesystem root outside Git). The nearest manifest wins, and finding none within that boundary fails with a clear error. Relative <code>local-store</code> and <code>editable</code> paths resolve against the manifest&rsquo;s directory, regardless of the subdirectory you invoke it from. <code>rlt create --from-file=&lt;path&gt;</code> reads an explicit manifest path instead; <code>--file</code> remains a silent alias for <code>--from-file</code> and is hidden from help.</p>
-          <p>The manifest&rsquo;s required <code>name</code> is the default Reality name. Pass <code>--name &lt;reality&gt;</code> to override it, or a positional name, which takes precedence over the manifest name while <code>--name</code> wins over both. Creating from a manifest does not shift the Workspace by default and never modifies the Global Scope. Importing validates and fetches every source before mutating installed state, so a failed import leaves no partial Reality; without <code>--replace</code>, an existing Reality with the resolved name fails with <code>already exists</code>.</p>
+          <p>The manifest&rsquo;s required <code>name</code> is the default Reality name. Pass <code>--name &lt;reality&gt;</code> to override it, or a positional name, which takes precedence over the manifest name while <code>--name</code> wins over both. Creating from a manifest does not shift the Workspace by default and never modifies the Global Scope. Importing validates and fetches every source before mutating installed state, so a failed import leaves no partial Reality; without <code>--replace</code>, an existing Reality with the resolved name fails with <code>already exists</code>. Manifest imports never prompt: importing a risky provider package requires <code>--allow-untrusted</code>, which is accepted for manifest sources and <code>--from</code> cloning and rejected when creating an empty Reality.</p>
           <p>Use <code>--replace</code> when you want the Reality to match the manifest as exact desired state. It creates the Reality when missing, and otherwise adds missing entries, updates changed entries, and removes entries absent from the manifest, refreshing every bound Workspace Projection and the Global Scope Projection when the Reality is active there. Reconciliation preserves <code>created_at</code> and preserves the existing description when the manifest omits it. <code>--replace</code> is valid only with a manifest source, has no <code>--force</code> alias, and leaves existing state untouched when validation or fetching fails. Add <code>--shift</code> to perform a Workspace Reality Shift after success; it is opt-in, never runs on failure, and never affects the Global Scope. Combine them as <code>rlt create . --replace --shift</code>.</p>
           <figure class="code-card">
             <div class="code-card__bar">
@@ -453,7 +505,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
           </figure>
 
           <h3>Manifest sources and inline Rules</h3>
-          <p>A manifest has a required <code>name</code>, an optional <code>description</code>, and optional <code>skills</code> and <code>rules</code> arrays. Here is a short example with local, Editable, and Git Skills plus stored and Editable Rules:</p>
+          <p>A manifest has a required <code>name</code>, an optional <code>description</code>, and optional <code>skills</code> and <code>rules</code> arrays. Here is a short example with local, Editable, Git, and Skill Provider Skills plus stored and Editable Rules:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">reality.toml</span>
@@ -482,6 +534,13 @@ subpath = "skills/frontend-design"
 git_ref = "main"
 commit = "c82f95bc9d46"
 
+[[skills]]
+name = "skillmd-skill"
+kind = "provider"
+provider = "skillmd"
+locator = "owner/name"
+content_hash = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 [[rules]]
 slug = "style"
 description = "Project style rule"
@@ -496,15 +555,16 @@ path = "rules/authoring.md"</code></pre>
           </figure>
           <ul>
             <li><strong>Git sources</strong> (<code>kind = "git"</code>) are fetched from <code>url</code> at the pinned <code>commit</code> when present, otherwise <code>git_ref</code>, otherwise the repository&rsquo;s default branch, and cached in the Skill Store. Multiple Skills from one repository share the fetch and cache. Missing or unresolvable upstream sources fail clearly.</li>
+            <li><strong>Skill Provider sources</strong> (<code>kind = "provider"</code>) acquire complete packages through the named provider (currently <code>skillmd</code>) from <code>locator</code> and validate them like direct provider installs. An optional pinned <code>content_hash</code> is verified against the fetched package before any change and a mismatch fails; when omitted, Reality resolves current content and records the hash. Exports always emit the resolved provider id, locator, and pinned <code>content_hash</code>. Importing a risky provider package requires <code>--allow-untrusted</code>. <code>--from</code> cloning re-resolves provider sources through their provider, verifies the source Reality&rsquo;s pinned <code>content_hash</code>, validates the full package, requires <code>--allow-untrusted</code> for risky packages without prompting, and stores the re-verified immutable copy with rollback so clones never dangle.</li>
             <li><strong>Local store Skills</strong> (<code>kind = "local-store"</code>) copy the directory at <code>origin</code> into the Skill Store and Reality like a normal stored install; relative paths resolve from the manifest directory and absolute paths are accepted. A missing path fails validation.</li>
             <li><strong>Editable Skills and Rules</strong> (<code>kind = "editable"</code>, with <code>path</code> for rules) link directly to the local authoring source; relative paths resolve from the manifest directory and absolute paths are accepted. Local-store and Editable Skills are validated as Skill packages: <code>SKILL.md</code> frontmatter must provide <code>name</code> and <code>description</code>, the frontmatter name must match the manifest entry name, and an omitted manifest description is derived from <code>SKILL.md</code>. A missing path fails validation, and Git sources are never Editable.</li>
             <li><strong>Stored Rules</strong> travel inline as Markdown <code>content</code> with <code>kind = "store"</code> and are written into the Reality as stored Rules. Every Skill and Rule entry requires an explicit <code>kind</code>; unknown fields, absent or unknown kinds, legacy nested <code>source</code> tables, duplicate slugs or names, malformed TOML, and unknown <code>extends</code> inheritance are rejected.</li>
           </ul>
-          <p>Exported manifests pin resolved Git commits and hashes directly in the single file, so there is no separate lockfile to commit. Relative path dependencies are portable when the manifest and referenced folders travel together; Git sources are portable across machines because import fetches missing Skills into the Skill Store.</p>
+          <p>Exported manifests pin resolved Git commits and hashes and provider locators and <code>content_hash</code> values directly in the single file, so there is no separate lockfile to commit. Relative path dependencies are portable when the manifest and referenced folders travel together; Git and Skill Provider sources are portable across machines because import fetches missing Skills into the Skill Store.</p>
         </section>
 
         <section class="docs-section" id="global-scope" aria-labelledby="global-scope-title">
-          <p class="docs-kicker">08</p>
+          <p class="docs-kicker">09</p>
           <h2 id="global-scope-title">Use the Global Scope</h2>
           <p>The <strong>Global Scope</strong> is the explicit machine-global scope for one Reality. It starts unset, and global <strong>Agent Target</strong> directories (<code>~/.agents/</code> and <code>~/.claude/</code>) stay empty by default, so Reality never leaks Skills or Rules into every Workspace on its own.</p>
           <p>Opt in deliberately from any directory with <code>rlt shift &lt;reality&gt; --global</code>. For example, to project <code>work</code> into the global Agent Target directories:</p>
@@ -594,7 +654,7 @@ Projected:
         </section>
 
         <section class="docs-section" id="next-steps" aria-labelledby="next-steps-title">
-          <p class="docs-kicker">09</p>
+          <p class="docs-kicker">10</p>
           <h2 id="next-steps-title">Next steps</h2>
           <p>You now have a project-specific Reality with its own Skills. From here:</p>
 
@@ -605,7 +665,7 @@ Projected:
             </article>
             <article class="docs-next-card">
               <h3>Share a Reality</h3>
-              <p>Export a portable Reality Manifest with <code>rlt export work --output reality.toml</code>, then recreate or reconcile it anywhere with <code>rlt create .</code> or <code>rlt create --from-file=&lt;path&gt;</code>, using <code>--replace</code> for desired-state reconciliation and <code>--shift</code> to shift the Workspace. You can also clone a Reality with <code>rlt create work-copy --from work</code>.</p>
+              <p>Export a portable Reality Manifest with <code>rlt export work --output reality.toml</code>, then recreate or reconcile it anywhere with <code>rlt create .</code> or <code>rlt create --from-file=&lt;path&gt;</code>, using <code>--replace</code> for desired-state reconciliation and <code>--shift</code> to shift the Workspace. Provider Skills travel with <code>kind = "provider"</code>, their locator, and a pinned <code>content_hash</code>. You can also clone a Reality with <code>rlt create work-copy --from work</code>, which re-resolves any provider Skills and verifies their pinned <code>content_hash</code>.</p>
             </article>
             <article class="docs-next-card">
               <h3>Onboard existing Skills</h3>
