@@ -74,6 +74,16 @@ pub fn export_reality(
                     path: relative,
                 }
             }
+            SkillSource::Provider {
+                provider, locator, ..
+            } => {
+                bail!(
+                    "cannot export provider Skill '{}' ({}:{}): portable provider source export is not implemented yet",
+                    skill.name,
+                    provider,
+                    locator
+                );
+            }
         };
         skills.push(portable);
     }

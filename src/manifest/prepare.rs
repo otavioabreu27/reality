@@ -35,7 +35,7 @@ pub(crate) fn prepare_reality<U: Ui>(
     let mut resolver = GitResolver::new();
 
     enum PendingSkill {
-        Ready(SkillEntry),
+        Ready(Box<SkillEntry>),
         LocalStore {
             name: String,
             description: Option<String>,
@@ -64,7 +64,7 @@ pub(crate) fn prepare_reality<U: Ui>(
                 let snapshot = resolved.snapshot;
                 let discovered =
                     select_discovered_skill(&snapshot, &skill.name, subpath.as_deref(), &url)?;
-                PendingSkill::Ready(SkillEntry {
+                PendingSkill::Ready(Box::new(SkillEntry {
                     name: skill.name.clone(),
                     description: skill
                         .description
@@ -78,21 +78,23 @@ pub(crate) fn prepare_reality<U: Ui>(
                         content_hash: Some(discovered.content_hash.clone()),
                     },
                     resolved_path: Some(discovered.store_path.clone()),
-                })
+                }))
             }
             ValidatedSkillSource::LocalStore { source } => PendingSkill::LocalStore {
                 name: skill.name.clone(),
                 description: skill.description.clone(),
                 source: source.clone(),
             },
-            ValidatedSkillSource::Editable { source } => PendingSkill::Ready(SkillEntry {
-                name: skill.name.clone(),
-                description: skill.description.clone(),
-                source: SkillSource::Editable {
-                    path: source.clone(),
-                },
-                resolved_path: Some(source.clone()),
-            }),
+            ValidatedSkillSource::Editable { source } => {
+                PendingSkill::Ready(Box::new(SkillEntry {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    source: SkillSource::Editable {
+                        path: source.clone(),
+                    },
+                    resolved_path: Some(source.clone()),
+                }))
+            }
         };
         pending_skills.push(pending);
     }
@@ -136,7 +138,7 @@ pub(crate) fn prepare_reality<U: Ui>(
     let mut skills = Vec::with_capacity(pending_skills.len());
     for pending in pending_skills {
         match pending {
-            PendingSkill::Ready(entry) => skills.push(entry),
+            PendingSkill::Ready(entry) => skills.push(*entry),
             PendingSkill::LocalStore {
                 name,
                 description,

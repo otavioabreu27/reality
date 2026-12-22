@@ -248,7 +248,9 @@ impl RealityManifest {
                 }
             } else if matches!(
                 skill.source,
-                SkillSource::LocalStore { .. } | SkillSource::Git { .. }
+                SkillSource::LocalStore { .. }
+                    | SkillSource::Git { .. }
+                    | SkillSource::Provider { .. }
             ) {
                 let src = paths.reality_skills_dir(source_name).join(&skill.name);
                 if src.exists() || is_symlink(&src) {
@@ -296,6 +298,57 @@ impl RealityManifest {
     }
 }
 
+/// Provider-neutral provenance/metadata snapshot for a provider-sourced Skill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderProvenance {
+    pub provider: String,
+    pub locator: String,
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_audit_verdict: Option<String>,
+    #[serde(default)]
+    pub security_flags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+}
+
+impl ProviderProvenance {
+    /// A provider package is risky when it declares any capability/security flag or its
+    /// audit verdict is not exactly `pass` (including missing/unknown verdicts).
+    pub fn is_risky(&self) -> bool {
+        !self.security_flags.is_empty() || self.ai_audit_verdict.as_deref() != Some("pass")
+    }
+
+    /// Human-readable summary of why this provider package is considered risky.
+    pub fn risk_summary(&self) -> String {
+        let mut parts = Vec::new();
+        match self.ai_audit_verdict.as_deref() {
+            Some("pass") => {}
+            Some(verdict) => parts.push(format!("audit verdict '{verdict}'")),
+            None => parts.push("missing audit verdict".to_string()),
+        }
+        if !self.security_flags.is_empty() {
+            parts.push(format!(
+                "security flags: {}",
+                self.security_flags.join(", ")
+            ));
+        }
+        if parts.is_empty() {
+            "unknown risk".to_string()
+        } else {
+            parts.join("; ")
+        }
+    }
+}
+
 /// Source descriptor for an installed Skill package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -318,6 +371,73 @@ pub enum SkillSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_hash: Option<String>,
     },
+    Provider {
+        provider: String,
+        locator: String,
+        content_hash: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        license: Option<String>,
+        #[serde(default)]
+        verified: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ai_audit_verdict: Option<String>,
+        #[serde(default)]
+        security_flags: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_repo: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit_sha: Option<String>,
+        #[serde(default)]
+        dependencies: Vec<String>,
+    },
+}
+
+impl SkillSource {
+    /// Build a provider source entry from its normalized provenance snapshot.
+    pub fn from_provider_provenance(content_hash: &str, provenance: &ProviderProvenance) -> Self {
+        Self::Provider {
+            provider: provenance.provider.clone(),
+            locator: provenance.locator.clone(),
+            content_hash: content_hash.to_string(),
+            license: provenance.license.clone(),
+            verified: provenance.verified,
+            ai_audit_verdict: provenance.ai_audit_verdict.clone(),
+            security_flags: provenance.security_flags.clone(),
+            source_repo: provenance.source_repo.clone(),
+            commit_sha: provenance.commit_sha.clone(),
+            dependencies: provenance.dependencies.clone(),
+        }
+    }
+
+    /// Return the normalized provenance snapshot for a provider source.
+    pub fn provider_provenance(&self) -> Option<ProviderProvenance> {
+        match self {
+            Self::Provider {
+                provider,
+                locator,
+                content_hash,
+                license,
+                verified,
+                ai_audit_verdict,
+                security_flags,
+                source_repo,
+                commit_sha,
+                dependencies,
+            } => Some(ProviderProvenance {
+                provider: provider.clone(),
+                locator: locator.clone(),
+                content_hash: content_hash.clone(),
+                license: license.clone(),
+                verified: *verified,
+                ai_audit_verdict: ai_audit_verdict.clone(),
+                security_flags: security_flags.clone(),
+                source_repo: source_repo.clone(),
+                commit_sha: commit_sha.clone(),
+                dependencies: dependencies.clone(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// Installed Skill entry in a Reality manifest.
