@@ -411,6 +411,25 @@ pub fn ensure_provider_manifest_consent(
     );
 }
 
+/// Enforce risk consent for provider packages resolved during `rlt update`.
+///
+/// Updates never prompt or hang: risky newly resolved packages require `--allow-untrusted`
+/// and otherwise fail before any mutation.
+pub fn ensure_provider_update_consent(
+    provenance: &ProviderProvenance,
+    allow_untrusted: bool,
+) -> Result<()> {
+    if !provenance.is_risky() || allow_untrusted {
+        return Ok(());
+    }
+    bail!(
+        "Skill Provider package '{}:{}' is risky ({}); re-run `rlt update` with --allow-untrusted to allow risky Skill Provider updates",
+        provenance.provider,
+        provenance.locator,
+        provenance.risk_summary()
+    );
+}
+
 /// Enforce risk consent for risky provider packages.
 ///
 /// Safe packages or packages with `--allow-untrusted` need no prompt. Risky packages prompt
