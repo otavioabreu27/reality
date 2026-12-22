@@ -7,17 +7,19 @@ use common::{
     assert_landing_script_clean, assert_local_asset_exists, assert_reduced_motion_disables,
     attribute_values, between, demo_slice, demo_workspaces, hex_colors, job_block, job_permissions,
     read_at_root, read_site, reduced_motion_block, site_dir, top_level_permissions, trigger_block,
-    ALLOW_UNTRUSTED_FLAG, CANONICAL_INSTALL_COMMAND, DEMO_MOTION_SCOPE_MARKERS,
+    AGENT_TARGETS, CANONICAL_INSTALL_COMMAND, DEMO_MOTION_SCOPE_MARKERS,
     DEMO_REDUCED_MOTION_SELECTORS, DEMO_SECTION_OPEN, DEMO_SHIFT_REDUCED_MOTION_SELECTORS,
     DEMO_STATUS_ID, FEATURES_OPEN, GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND,
     GLOBAL_SCOPE_STATUS_COMMAND, LANDING_ALLOWED_HEX_COLORS, LANDING_DEMO_SCRIPT,
     LANDING_MOTION_SCRIPT, LEGACY_MANIFEST_IMPORT_PHRASES, LEGACY_OR_UNSUPPORTED_TERMS,
     MANIFEST_ALIAS_FLAG, MANIFEST_CREATE_DISCOVERY_COMMAND, MANIFEST_CREATE_FROM_FILE_COMMAND_HTML,
     MANIFEST_EXPORT_WORK_COMMAND, MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND,
-    MANIFEST_SHIFT_COMMAND, MAX_LANDING_SCRIPT_BYTES, PAGES_WORKFLOW, PLANNED_REPO_URL,
-    QUICKSTART_COMMANDS, REMOVED_GLOBAL_COMMANDS, SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND,
-    SKILLMD_API_BASE, SKILLMD_API_BASE_ENV, SKILLMD_INSTALL_COMMAND, SKILLMD_PROVIDER_ID,
-    SKILL_PROVIDER_TERM,
+    MANIFEST_SHIFT_COMMAND, MAX_LANDING_SCRIPT_BYTES, OBSOLETE_DOC_TERMS, PAGES_WORKFLOW,
+    PLANNED_REPO_URL, PLUGIN_LIST_COMMAND, PLUGIN_LOCAL_COMMAND, PLUGIN_PSTACK_COMMAND,
+    PLUGIN_REMOVE_COMMAND, PLUGIN_UPDATE_COMMAND, PSTACK_MODELS_RULE_COMMAND, QUICKSTART_COMMANDS,
+    REMOVED_GLOBAL_COMMANDS, SKILLMD_API_BASE, SKILLMD_API_BASE_ENV, SKILLMD_INSTALL_COMMAND,
+    SKILLMD_PROVIDER_ID, SKILL_PROVIDER_TERM, SUBAGENT_ADD_COMMAND, SUBAGENT_LIST_COMMAND,
+    SUBAGENT_REMOVE_COMMAND,
 };
 
 #[test]
@@ -71,20 +73,25 @@ fn landing_page_uses_reality_vocabulary_and_real_commands() {
         "homebrew",
     ]);
     forbidden.extend(REMOVED_GLOBAL_COMMANDS);
+    forbidden.extend(OBSOLETE_DOC_TERMS);
     assert_forbidden_terms_absent("site/index.html", &html, &forbidden);
 
     for required in [
         "Every project,<br>its own Reality.",
-        "Reality (<code>rlt</code>) is a command-line tool for AI coding agent Skills and Rules.",
+        "Reality (<code>rlt</code>) is a command-line tool for AI coding agent Skills, Rules, and Subagents.",
         "Reality",
         "Reality Shift",
         "Workspace",
         "Skill",
         "Rule",
+        "Subagent",
         "Projection",
         "Adoption",
         "Current Reality",
         "Global Scope",
+        "AGENTS.override.md",
+        "release-checklist.md",
+        "writing-voice.md",
         QUICKSTART_COMMANDS[0],
         QUICKSTART_COMMANDS[1],
         QUICKSTART_COMMANDS[2],
@@ -301,7 +308,7 @@ fn getting_started_guide_is_hosted_linked_and_self_contained() {
 }
 
 #[test]
-fn getting_started_guide_covers_project_skill_management_and_anchors() {
+fn getting_started_guide_covers_cross_vendor_content_and_anchors() {
     let html = read_site("getting-started/index.html");
     let mut forbidden: Vec<&str> = LEGACY_OR_UNSUPPORTED_TERMS.to_vec();
     forbidden.extend([
@@ -314,7 +321,19 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
     ]);
     forbidden.extend(REMOVED_GLOBAL_COMMANDS);
     forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
+    forbidden.extend(OBSOLETE_DOC_TERMS);
     assert_forbidden_terms_absent("site/getting-started/index.html", &html, &forbidden);
+    for legacy_name in [
+        "rlt-&lt;slug&gt;.md",
+        "rlt-release-checklist",
+        "rlt-writing-voice",
+        "rlt-pstack-models",
+    ] {
+        assert!(
+            !html.contains(legacy_name),
+            "the getting-started guide must not keep legacy prefixed Rule filename '{legacy_name}'"
+        );
+    }
     assert!(
         !html.contains("--reality work"),
         "the getting-started guide should omit --reality from normal examples once shifted"
@@ -329,10 +348,16 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "Skill Store",
         "Editable Skill",
         "Rule",
+        "Subagent",
+        "Source",
+        "Plugin Source",
+        "Manual",
+        "External",
         "Projection",
         "Binding",
         "Current Reality",
         "Global Scope",
+        "Agent Target",
         "rlt --version",
         "rlt create work",
         "rlt shift work",
@@ -349,8 +374,25 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "rlt install --editable ./skills/my-skill",
         "rlt rule add",
         "rlt rule list",
+        "rlt subagent add",
+        "rlt subagent list",
+        "rlt subagent remove",
+        SUBAGENT_ADD_COMMAND,
+        SUBAGENT_LIST_COMMAND,
+        SUBAGENT_REMOVE_COMMAND,
+        "frontmatter",
+        "developer_instructions",
         "rlt packages --reality personal",
         "--reality",
+        "--target",
+        "--name",
+        "--editable",
+        "--global",
+        "--subpath",
+        "--ref",
+        "--component",
+        "--from",
+        "--from-file",
         MANIFEST_EXPORT_WORK_COMMAND,
         MANIFEST_CREATE_DISCOVERY_COMMAND,
         MANIFEST_CREATE_FROM_FILE_COMMAND_HTML,
@@ -363,31 +405,53 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "filesystem root",
         "created_at",
         "resolved_path",
-        "local-store",
-        "editable",
-        "git_ref",
-        "commit",
-        "content_hash",
-        "inline",
         "already exists",
         "desired state",
-        "rlt shift work --global",
-        "rlt packages --global",
-        "codex-override",
+        "rollback",
+        "schema_version = 2",
+        "[[sources]]",
+        "[[skills]]",
+        "[[rules]]",
+        "[[subagents]]",
+        "kind = \"manual\"",
+        "kind = \"editable\"",
+        "kind = \"source\"",
+        "kind = \"git\"",
+        "kind = \"provider\"",
+        "kind = \"plugin\"",
+        "origin",
+        "path",
+        "content",
+        "source = \"",
+        "git_ref",
+        "subpath",
+        "components",
+        "provider = \"skillmd\"",
+        "locator = \"owner/name\"",
+        ".agents/skills/&lt;name&gt;/",
+        ".agents/rules/&lt;slug&gt;.md",
+        ".agents/agents/&lt;name&gt;.md",
+        ".claude/skills/&lt;name&gt;/",
+        ".claude/rules/&lt;slug&gt;.md",
+        ".claude/agents/&lt;name&gt;.md",
+        ".codex/agents/&lt;name&gt;.toml",
+        ".gemini/agents/&lt;name&gt;.md",
+        ".deepseek/agents/&lt;name&gt;.md",
+        ".cursor/agents/&lt;name&gt;.md",
+        "AGENTS.override.md",
+        "shared-path deduplication",
+        ".git/info/exclude",
+        "&lt;slug&gt;.md",
+        "non-destructive",
+        "collision",
+        "vendor-specific",
+        "normalized",
+        "dropped",
         "Workspace-only",
-        GLOBAL_SCOPE_STATUS_COMMAND,
-        GLOBAL_SCOPE_OFF_COMMAND,
-        GLOBAL_SCOPE_RESTORE_COMMAND,
         "SKILL.md",
         SKILL_PROVIDER_TERM,
         SKILLMD_PROVIDER_ID,
         SKILLMD_INSTALL_COMMAND,
-        SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND,
-        ALLOW_UNTRUSTED_FLAG,
-        "kind = \"provider\"",
-        "provider = \"skillmd\"",
-        "locator = \"owner/name\"",
-        "content_hash = \"sha256:",
         "verified",
         "license",
         "audit",
@@ -400,18 +464,68 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "unversioned",
         SKILLMD_API_BASE,
         SKILLMD_API_BASE_ENV,
+        "no separate trust prompt",
         "200 files",
         "20 MB",
         "traversal",
         "symlink",
         "binary",
         "ordinary binary assets",
-        "re-resolves provider sources",
+        "preserved without network access",
         "up to date",
         "description override",
         "renaming",
-        "rollback",
         "garbage collection",
+        "immutable snapshot",
+        "shared latest",
+        "registry",
+        "$XDG_DATA_HOME/reality/sources/registry.json",
+        "$XDG_DATA_HOME/reality/store",
+        "offline",
+        "cached snapshot",
+        "no cached snapshot",
+        "offline-fallback",
+        "atomic",
+        "reconciles",
+        "provenance",
+        "revision",
+        "snapshot_hash",
+        "lifecycle",
+        "rlt plugin add",
+        "rlt plugin list",
+        "rlt plugin remove",
+        "rlt plugin update",
+        PLUGIN_PSTACK_COMMAND,
+        PLUGIN_LOCAL_COMMAND,
+        PLUGIN_LIST_COMMAND,
+        PLUGIN_UPDATE_COMMAND,
+        PLUGIN_REMOVE_COMMAND,
+        PSTACK_MODELS_RULE_COMMAND,
+        "plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+        "skills/",
+        "agents/",
+        "rules/",
+        "pstack",
+        "60 Skills",
+        "poteto-agent",
+        "comment-sicko",
+        "pstack-models.md",
+        "pstack-target-adapters.md",
+        "marketplace",
+        "uninstall",
+        "refresh",
+        "rlt shift work --global",
+        "rlt install ./skills/my-skill --global",
+        "rlt update --global",
+        "rlt packages --global",
+        "rlt rule list --global",
+        "rlt subagent list --global",
+        "rlt plugin list --global",
+        GLOBAL_SCOPE_STATUS_COMMAND,
+        GLOBAL_SCOPE_OFF_COMMAND,
+        GLOBAL_SCOPE_RESTORE_COMMAND,
         "Auto-Update",
         "24 hours",
         "RLT_NO_AUTO_UPDATE=1",
@@ -445,11 +559,16 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "v0.2.0",
         "v0.1.0",
         "no authentication",
-        "telemetry",
     ] {
         assert!(
             html.contains(required),
             "site/getting-started/index.html must contain '{required}'"
+        );
+    }
+    for target in AGENT_TARGETS {
+        assert!(
+            html.contains(target),
+            "getting-started should document Agent Target '{target}'"
         );
     }
     assert_in_order(
@@ -473,27 +592,38 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
             MANIFEST_REPLACE_SHIFT_COMMAND,
         ],
     );
-    assert!(
-        !html
-            .contains("copies the local store copy and provenance without contacting the provider"),
-        "getting-started must not claim provider cloning copies the local store offline"
-    );
     assert_in_order(
         "site/getting-started/index.html",
         &html,
         &[
-            SKILLMD_INSTALL_COMMAND,
-            SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND,
+            "schema_version = 2",
+            "[[sources]]",
+            "kind = \"provider\"",
+            "provider = \"skillmd\"",
+            "locator = \"owner/name\"",
+            "kind = \"plugin\"",
+            "subpath = \"pstack\"",
+            "[[skills]]",
+            "kind = \"manual\"",
+            "origin = \"skills/manual-skill\"",
+            "kind = \"editable\"",
+            "path = \"skills/editable-skill\"",
+            "kind = \"source\"",
+            "source = \"skillmd-src\"",
+            "[[rules]]",
+            "kind = \"manual\"",
+            "content =",
+            "[[subagents]]",
         ],
     );
     assert_in_order(
         "site/getting-started/index.html",
         &html,
         &[
-            "kind = \"provider\"",
-            "provider = \"skillmd\"",
-            "locator = \"owner/name\"",
-            "content_hash = \"sha256:",
+            PLUGIN_PSTACK_COMMAND,
+            PSTACK_MODELS_RULE_COMMAND,
+            "pstack-models.md",
+            "pstack-target-adapters.md",
         ],
     );
 
@@ -501,8 +631,12 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "install",
         "create-reality",
         "shift",
+        "targets",
         "install-skills",
         "skill-provider",
+        "subagents",
+        "plugins",
+        "sources",
         "update-remove",
         "auto-update",
         "editable",
@@ -537,6 +671,11 @@ fn getting_started_guide_covers_project_skill_management_and_anchors() {
         "site/getting-started/index.html",
         &html,
         &section_order.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert!(
+        !html
+            .contains("copies the local store copy and provenance without contacting the provider"),
+        "getting-started must not claim source cloning copies the local store offline"
     );
 }
 
@@ -1121,10 +1260,10 @@ fn demo_section_sits_between_hero_and_features_with_benefit_led_copy() {
         "class=\"shift-demo\"",
     );
     for required in [
-        "id=\"reality-shift-title\">Your agent sees only this project&rsquo;s Skills and Rules.</h2>",
+        "id=\"reality-shift-title\">Your agent sees only this project&rsquo;s Skills, Rules, and Subagents.</h2>",
         "Every Workspace has its own Reality",
         "shifting one project changes only what its agent knows",
-        "No Skills or Rules leak in from other projects",
+        "No Skills, Rules, or Subagents leak in from other projects",
         "no Git changes",
         "other Workspaces stay untouched",
     ] {
@@ -1153,9 +1292,15 @@ fn demo_section_sits_between_hero_and_features_with_benefit_led_copy() {
         "Workspace",
         "Skill",
         "Rule",
+        "Subagent",
         "Projection",
         ".agents/",
         ".claude/",
+        "AGENTS.override.md",
+        ".codex/agents/",
+        ".gemini/agents/",
+        ".deepseek/agents/",
+        ".cursor/agents/",
     ] {
         assert!(
             demo.contains(term),
@@ -1251,14 +1396,16 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
         );
         assert_eq!(
             slice.matches("class=\"target-badge\"").count(),
-            2,
-            "{name} must show .agents and .claude target badges once each"
+            6,
+            "{name} must show all six built-in Agent Target directory badges once each"
         );
-        assert!(
-            slice.contains("<li class=\"target-badge\"><code>.agents</code></li>")
-                && slice.contains("<li class=\"target-badge\"><code>.claude</code></li>"),
-            "{name} must render .agents and .claude target badges as text"
-        );
+        for target in AGENT_TARGETS {
+            let badge = format!("<li class=\"target-badge\"><code>.{target}</code></li>");
+            assert!(
+                slice.contains(&badge),
+                "{name} must render .{target} target badge as text"
+            );
+        }
         assert_eq!(
             slice.matches("<details").count(),
             1,
@@ -1283,6 +1430,12 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
         "Acme Web on work should render one Rule chip"
     );
     assert_eq!(
+        acme.matches("class=\"agent-chip agent-chip--subagent\"")
+            .count(),
+        1,
+        "Acme Web on work should render one Subagent chip"
+    );
+    assert_eq!(
         acme.matches("agent-chip__kind\">Skill</span>").count(),
         2,
         "Acme Web chips must visibly distinguish Skill with text"
@@ -1292,10 +1445,15 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
         1,
         "Acme Web chips must visibly distinguish Rule with text"
     );
+    assert_eq!(
+        acme.matches("agent-chip__kind\">Subagent</span>").count(),
+        1,
+        "Acme Web chips must visibly distinguish Subagent with text"
+    );
     assert_in_order(
         "Acme Web Agent sees chips",
         acme,
-        &["code-review", "deploy", "release-checklist"],
+        &["code-review", "deploy", "release-checklist", "reviewer"],
     );
     assert!(
         !acme.contains("frontend-design") && !acme.contains("writing-voice"),
@@ -1315,6 +1473,12 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
         "Side Project on personal should render one Rule chip"
     );
     assert_eq!(
+        side.matches("class=\"agent-chip agent-chip--subagent\"")
+            .count(),
+        1,
+        "Side Project on personal should render one Subagent chip"
+    );
+    assert_eq!(
         side.matches("agent-chip__kind\">Skill</span>").count(),
         1,
         "Side Project chips must visibly distinguish Skill with text"
@@ -1324,10 +1488,15 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
         1,
         "Side Project chips must visibly distinguish Rule with text"
     );
+    assert_eq!(
+        side.matches("agent-chip__kind\">Subagent</span>").count(),
+        1,
+        "Side Project chips must visibly distinguish Subagent with text"
+    );
     assert_in_order(
         "Side Project Agent sees chips",
         side,
-        &["frontend-design", "writing-voice"],
+        &["frontend-design", "writing-voice", "editor"],
     );
     assert!(
         !side.contains("code-review")
@@ -1368,6 +1537,11 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
             1,
             "each Workspace should project into .claude/ once for its initial Reality"
         );
+        assert_eq!(
+            workspace.matches("<code>codex</code>").count(),
+            1,
+            "each Workspace should show Codex's generated rule/subagent projection once"
+        );
     }
 
     let work_acme = between(acme, "data-projection=\"work\">", "</article>");
@@ -1376,14 +1550,20 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
     for path in [
         ".agents/skills/code-review",
         ".agents/skills/deploy",
-        ".agents/rules/rlt-release-checklist.md",
+        ".agents/rules/release-checklist.md",
+        ".agents/agents/reviewer.md",
         ".claude/skills/code-review",
         ".claude/skills/deploy",
-        ".claude/rules/rlt-release-checklist.md",
+        ".claude/rules/release-checklist.md",
+        ".claude/agents/reviewer.md",
+        ".codex/agents/reviewer.toml",
+        ".gemini/agents/reviewer.md",
+        ".deepseek/agents/reviewer.md",
+        ".cursor/agents/reviewer.md",
     ] {
         assert!(
             work_acme.contains(path),
-            "the initial work Projection must render Skill/Rule path '{path}' as DOM text"
+            "the initial work Projection must render path '{path}' as DOM text"
         );
         assert_eq!(
             demo.matches(path).count(),
@@ -1392,25 +1572,41 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
         );
     }
     assert_eq!(
+        demo.matches("AGENTS.override.md").count(),
+        2,
+        "each Workspace's Codex projection should render AGENTS.override.md once"
+    );
+    assert_eq!(
         work_acme.matches("projection-kind\">Skill").count(),
         4,
-        "the work Projection should label two Skills under each Agent Target"
+        "the work Projection should label two Skills under each rule-capable target block"
     );
     assert_eq!(
         work_acme.matches("projection-kind\">Rule").count(),
-        2,
-        "the work Projection should label one Rule under each Agent Target"
+        3,
+        "the work Projection should label the shared Rules and Codex override Rule"
+    );
+    assert_eq!(
+        work_acme.matches("projection-kind\">Subagent").count(),
+        6,
+        "the work Projection should label the native Subagent path for every built-in target"
     );
 
     for path in [
         ".agents/skills/frontend-design",
-        ".agents/rules/rlt-writing-voice.md",
+        ".agents/rules/writing-voice.md",
+        ".agents/agents/editor.md",
         ".claude/skills/frontend-design",
-        ".claude/rules/rlt-writing-voice.md",
+        ".claude/rules/writing-voice.md",
+        ".claude/agents/editor.md",
+        ".codex/agents/editor.toml",
+        ".gemini/agents/editor.md",
+        ".deepseek/agents/editor.md",
+        ".cursor/agents/editor.md",
     ] {
         assert!(
             personal_side.contains(path),
-            "the initial personal Projection must render Skill/Rule path '{path}' as DOM text"
+            "the initial personal Projection must render path '{path}' as DOM text"
         );
         assert_eq!(
             demo.matches(path).count(),
@@ -1421,12 +1617,17 @@ fn demo_workspaces_start_in_work_and_personal_with_agent_sees_panels() {
     assert_eq!(
         personal_side.matches("projection-kind\">Skill").count(),
         2,
-        "the personal Projection should label one Skill under each Agent Target"
+        "the personal Projection should label one Skill under each rule-capable target block"
     );
     assert_eq!(
         personal_side.matches("projection-kind\">Rule").count(),
-        2,
-        "the personal Projection should label one Rule under each Agent Target"
+        3,
+        "the personal Projection should label the shared Rule and Codex override Rule"
+    );
+    assert_eq!(
+        personal_side.matches("projection-kind\">Subagent").count(),
+        6,
+        "the personal Projection should label the native Subagent path for every built-in target"
     );
 }
 
@@ -1524,9 +1725,9 @@ fn demo_controls_terminal_and_live_status_are_accessible() {
         demo,
         &[
             "rlt shift work",
-            "Shifted to 'work' (targets: agents, claude)",
+            "Shifted to 'work' (targets: agents, claude, codex, gemini, deepseek, cursor)",
             "rlt shift personal",
-            "Shifted to 'personal' (targets: agents, claude)",
+            "Shifted to 'personal' (targets: agents, claude, codex, gemini, deepseek, cursor)",
         ],
     );
 }
@@ -1556,7 +1757,7 @@ fn demo_shows_isolation_cue_and_benefit_strip() {
             "role=\"note\"",
             "href=\"#icon-lock\"",
             "Separate Workspaces",
-            "No shared Skills or Rules",
+            "No shared Skills, Rules, or Subagents",
         ],
     );
 
@@ -1574,7 +1775,7 @@ fn demo_shows_isolation_cue_and_benefit_strip() {
         "Focused context",
         "Other Workspaces untouched",
         "Clean repo &amp; global folders",
-        "Skills and Rules",
+        "Skills, Rules, and Subagents",
         "Current Reality",
         "Shifting one project changes only that Workspace",
         ".git/info/exclude",
@@ -1744,6 +1945,12 @@ fn demo_script_owns_shared_data_and_handles_shift_clicks() {
             "(targets: ",
             "/skills/",
             "/rules/",
+            "/agents/",
+            ".codex/agents/",
+            ".gemini/agents/",
+            ".deepseek/agents/",
+            ".cursor/agents/",
+            "AGENTS.override.md",
             "\"Acme Web\"",
             "\"Side Project\"",
             "\"work\"",
@@ -1751,14 +1958,17 @@ fn demo_script_owns_shared_data_and_handles_shift_clicks() {
             "\"code-review\"",
             "\"deploy\"",
             "\"release-checklist\"",
-            "\"rlt-release-checklist.md\"",
+            "\"release-checklist.md\"",
             "\"frontend-design\"",
             "\"writing-voice\"",
-            "\"rlt-writing-voice.md\"",
+            "\"writing-voice.md\"",
+            "\"reviewer\"",
+            "\"editor\"",
             "\"icon-briefcase\"",
             "\"icon-moon\"",
             "\"Skill\"",
             "\"Rule\"",
+            "\"Subagent\"",
             "stays ",
             "(unchanged)",
         ],
@@ -1767,9 +1977,15 @@ fn demo_script_owns_shared_data_and_handles_shift_clicks() {
         !landing.contains("data-demo-targets") && !js.contains("data-demo-targets"),
         "the Agent Target list must live in landing-demo.js rather than a markup data attribute"
     );
+    for target in AGENT_TARGETS {
+        assert!(
+            js.contains(&format!("\"{target}\"")),
+            "the demo script must own the shared Agent Target '{target}'"
+        );
+    }
     assert!(
-        js.contains("\"agents\"") && js.contains("\"claude\""),
-        "the demo script must own the shared Agent Target list"
+        !js.contains("rlt-"),
+        "the demo script must not carry legacy prefixed Rule filenames"
     );
     assert!(
         js.matches("initialReality").count() >= 3,
@@ -1831,6 +2047,8 @@ fn demo_styles_are_responsive_branded_and_reduced_motion_aware() {
             ".landing .agent-sees__chips",
             ".landing .agent-chip",
             ".landing .agent-chip__kind",
+            ".landing .agent-chip--subagent",
+            ".landing .agent-chip--subagent .agent-chip__kind",
             ".landing .target-badges",
             ".landing .target-badge",
             ".landing .projection-details",
