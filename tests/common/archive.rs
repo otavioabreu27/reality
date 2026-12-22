@@ -5,7 +5,12 @@
 //! host `tar`/`xz` binaries to build fixtures.
 
 pub fn tar_xz_binary(path: &str, content: &[u8]) -> Vec<u8> {
-    xz_stored(&tar_single_file(path, content, 0o755))
+    tar_xz_binary_with_mode(path, content, 0o755)
+}
+
+/// Build a deterministic `.tar.xz` archive with an explicit file mode.
+pub fn tar_xz_binary_with_mode(path: &str, content: &[u8], mode: u32) -> Vec<u8> {
+    xz_stored(&tar_single_file(path, content, mode))
 }
 
 fn tar_single_file(name: &str, content: &[u8], mode: u32) -> Vec<u8> {

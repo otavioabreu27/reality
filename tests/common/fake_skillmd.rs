@@ -38,6 +38,7 @@ pub struct FakeResponse {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 impl FakeResponse {
@@ -50,6 +51,7 @@ impl FakeResponse {
             status,
             content_type: "application/json".to_string(),
             body: serde_json::to_vec(&value).expect("serialize fake JSON response"),
+            headers: Vec::new(),
         }
     }
 
@@ -62,11 +64,26 @@ impl FakeResponse {
             status,
             content_type: "application/octet-stream".to_string(),
             body: body.into(),
+            headers: Vec::new(),
         }
     }
 
     pub fn not_found() -> Self {
         Self::json_status(404, serde_json::json!({"error": "not_found"}))
+    }
+
+    pub fn redirect(status: u16, location: impl Into<String>) -> Self {
+        Self {
+            status,
+            content_type: "text/plain".to_string(),
+            body: Vec::new(),
+            headers: vec![("Location".to_string(), location.into())],
+        }
+    }
+
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
     }
 }
 
@@ -216,18 +233,29 @@ fn write_response(stream: &mut TcpStream, response: &FakeResponse) -> std::io::R
     let reason = match response.status {
         200 => "OK",
         201 => "Created",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         500 => "Internal Server Error",
         _ => "Response",
     };
-    let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
         reason,
         response.content_type,
         response.body.len()
     );
+    for (name, value) in &response.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     stream.write_all(&response.body)?;
     stream.flush()?;

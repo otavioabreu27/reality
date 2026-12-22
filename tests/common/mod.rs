@@ -1,13 +1,18 @@
 #![allow(dead_code)]
 
 pub mod archive;
+pub mod fake_release;
 pub mod fake_skillmd;
+pub mod host_tools;
 pub mod pty;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
+use std::thread;
+use std::time::Duration;
 
 use assert_cmd::Command;
 use tempfile::TempDir;
@@ -129,6 +134,28 @@ impl Default for TestEnv {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Retry a process spawn/output operation briefly when another parallel test
+/// temporarily holds a just-written executable open (Linux `ETXTBSY`).
+pub fn retry_etxtbsy<T>(mut attempt: impl FnMut() -> io::Result<T>, context: &str) -> T {
+    let mut last_error = None;
+    for _ in 0..50 {
+        match attempt() {
+            Ok(value) => return value,
+            Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
+                last_error = Some(err);
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("{context}: {err}"),
+        }
+    }
+    panic!(
+        "{context}: failed after retrying ETXTBSY: {}",
+        last_error
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| "unknown error".to_string())
+    );
 }
 
 /// Write a minimal valid Skill directory under `dir` and return its path.
@@ -312,6 +339,14 @@ pub const SKILLMD_PROVIDER_ID: &str = "skillmd";
 pub const SKILLMD_API_BASE: &str = "https://api.skillmd.com";
 pub const SKILLMD_API_BASE_ENV: &str = "RLT_SKILLMD_API_BASE";
 pub const ADR_0007_PATH: &str = "docs/adr/0007-skill-provider-strategy-and-skillmd.md";
+pub const ADR_0008_PATH: &str = "docs/adr/0008-auto-update.md";
+pub const NO_AUTO_UPDATE_ENV: &str = "RLT_NO_AUTO_UPDATE";
+pub const AUTO_UPDATE_FORCE_ENV: &str = "RLT_AUTO_UPDATE_FORCE";
+pub const RELEASE_BASE_URL_ENV: &str = "RLT_RELEASE_BASE_URL";
+pub const AUTO_UPDATE_CONFIG_FILE: &str = "$XDG_CONFIG_HOME/reality/config.toml";
+pub const AUTO_UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+pub const AUTO_UPDATE_STATE_FILE: &str = "reality/update-check.json";
+pub const AUTO_UPDATE_LOCK_FILE: &str = "reality/update.lock";
 pub const LEGACY_MANIFEST_IMPORT_PHRASES: [&str; 2] = ["rlt create --file", "--file reality.toml"];
 pub const REMOVED_GLOBAL_COMMANDS: [&str; 2] = ["rlt global use", "rlt global off"];
 pub const TARGETS: [&str; 4] = [

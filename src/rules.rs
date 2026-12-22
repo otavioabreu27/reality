@@ -222,7 +222,7 @@ pub fn add_rule(
         (
             RuleSource::Store {
                 origin: canonical_source,
-                content_hash: Some(sha256_hex(&raw_bytes)),
+                content_hash: Some(sha256_content_hash(&raw_bytes)),
             },
             resolved,
         )
@@ -346,14 +346,19 @@ fn extract_rule_description(content: &str) -> Option<String> {
     None
 }
 
+/// Compute the lowercase 64-character hexadecimal SHA-256 digest of `bytes`.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(digest.len() * 2 + 7);
-    s.push_str("sha256:");
+    let mut s = String::with_capacity(digest.len() * 2);
     for &b in &digest {
         s.push(HEX[(b >> 4) as usize] as char);
         s.push(HEX[(b & 0x0f) as usize] as char);
     }
     s
+}
+
+/// Canonical content hash string (`sha256:<64 hex>`) used by manifests and store entries.
+pub(crate) fn sha256_content_hash(bytes: &[u8]) -> String {
+    format!("sha256:{}", sha256_hex(bytes))
 }
