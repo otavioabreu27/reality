@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
-use crate::domain::ProviderProvenance;
+use crate::domain::{ContentHash, ProviderProvenance};
 use crate::store::store_skill_dir_txn;
 use crate::store_txn::StoreTxn;
 use crate::ui::Ui;
@@ -120,10 +120,9 @@ pub fn validate_provider_id(provider: &str) -> Result<()> {
 
 /// Validate the canonical immutable package content hash format `sha256:<64 hex>`.
 pub fn validate_content_hash(value: &str) -> Result<()> {
-    let Some(hex) = value.strip_prefix("sha256:") else {
-        bail!("invalid content hash '{value}': expected 'sha256:' followed by 64 hex characters");
-    };
-    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    let hash = ContentHash::new(value);
+    let hex = hash.hex();
+    if !hash.is_prefixed() || hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("invalid content hash '{value}': expected 'sha256:' followed by 64 hex characters");
     }
     Ok(())

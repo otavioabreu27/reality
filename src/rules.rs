@@ -5,7 +5,7 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{write_atomic, RealityManifest, RuleEntry, RuleSource};
+use crate::domain::{write_atomic, ContentHash, RealityManifest, RuleEntry, RuleSource};
 use crate::global::reconcile_global_projection;
 use crate::projection::reconcile_all_bound_workspaces;
 
@@ -79,7 +79,7 @@ pub fn resolve_rule_path(paths: &XdgPaths, reality_name: &str, rule: &RuleEntry)
             .reality_rules_dir(reality_name)
             .join(format!("{}.md", rule.slug)),
         RuleSource::Source { content_hash, .. } => {
-            let hex = content_hash.strip_prefix("sha256:").unwrap_or(content_hash);
+            let hex = ContentHash::new(content_hash).path_component();
             paths
                 .store_dir()
                 .join("rules")
@@ -87,6 +87,22 @@ pub fn resolve_rule_path(paths: &XdgPaths, reality_name: &str, rule: &RuleEntry)
                 .join(format!("{hex}.md"))
         }
     }
+}
+
+/// Read the canonical Rule body for rendered projections (for example Codex override).
+pub(crate) fn load_rule_body(
+    paths: &XdgPaths,
+    reality_name: &str,
+    rule: &RuleEntry,
+) -> Result<String> {
+    let rule_path = resolve_rule_path(paths, reality_name, rule);
+    fs::read_to_string(&rule_path).with_context(|| {
+        format!(
+            "failed to read rule '{}' from {}",
+            rule.slug,
+            rule_path.display()
+        )
+    })
 }
 
 /// Add or update a rule in `reality_name`, save the manifest, and refresh all bound workspaces.
@@ -289,5 +305,5 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Canonical content hash string (`sha256:<64 hex>`) used by manifests and store entries.
 pub(crate) fn sha256_content_hash(bytes: &[u8]) -> String {
-    format!("sha256:{}", sha256_hex(bytes))
+    ContentHash::prefixed_hex(&sha256_hex(bytes))
 }

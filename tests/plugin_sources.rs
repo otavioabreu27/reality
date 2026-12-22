@@ -994,6 +994,316 @@ fn pstack_plugin_shared_refresh_updates_adds_removes_components_and_handles_offl
 }
 
 #[test]
+fn plugin_add_propagates_newer_shared_snapshot_to_existing_realities() {
+    let env = TestEnv::new();
+    let bundle = env.workspaces_root.join("fixtures/propagate-plugin");
+    write_skill(
+        &bundle.join("skills/prop-skill"),
+        "prop-skill",
+        "Propagated skill v1",
+        "PROP_PLUGIN=1",
+    );
+    write_subagent(
+        &bundle.join("agents/prop-agent.md"),
+        "prop-agent",
+        "Propagated agent v1",
+        "Propagated agent body v1.",
+    );
+
+    env.rlt().args(["create", "alpha"]).assert().success();
+    env.rlt().args(["create", "beta"]).assert().success();
+    let ws_alpha = env.create_git_workspace("ws-prop-plugin-a");
+    let ws_beta = env.create_git_workspace("ws-prop-plugin-b");
+    env.rlt()
+        .current_dir(&ws_alpha)
+        .args(["shift", "alpha"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws_beta)
+        .args(["shift", "beta"])
+        .assert()
+        .success();
+
+    // Beta installs the plugin at v1.
+    env.rlt()
+        .args(["plugin", "add"])
+        .arg(&bundle)
+        .args(["--reality", "beta"])
+        .assert()
+        .success();
+    assert!(
+        fs::read_to_string(ws_beta.join(".agents/skills/prop-skill/SKILL.md"))
+            .unwrap()
+            .contains("PROP_PLUGIN=1")
+    );
+
+    // Advance the plugin bundle and add the same Plugin Source to alpha. Alpha's fetch
+    // must reconcile beta's manifest and bound projection to the newer shared snapshot.
+    write_skill(
+        &bundle.join("skills/prop-skill"),
+        "prop-skill",
+        "Propagated skill v2",
+        "PROP_PLUGIN=2",
+    );
+    write_subagent(
+        &bundle.join("agents/prop-agent.md"),
+        "prop-agent",
+        "Propagated agent v2",
+        "Propagated agent body v2.",
+    );
+    let add = env
+        .rlt()
+        .args(["plugin", "add"])
+        .arg(&bundle)
+        .args(["--reality", "alpha", "--json"])
+        .assert()
+        .success();
+    let payload: Value = parse_json(&add.get_output().stdout);
+    let revision_v2 = payload["source_revision"].as_str().unwrap().to_string();
+    assert!(revision_v2.starts_with("sha256:"));
+
+    for ws in [&ws_alpha, &ws_beta] {
+        assert!(
+            fs::read_to_string(ws.join(".agents/skills/prop-skill/SKILL.md"))
+                .unwrap()
+                .contains("PROP_PLUGIN=2")
+        );
+        assert!(fs::read_to_string(ws.join(".agents/agents/prop-agent.md"))
+            .unwrap()
+            .contains("Propagated agent body v2."));
+    }
+    let alpha_manifest = parse_toml_file(&env.reality_manifest_path("alpha"));
+    let beta_manifest = parse_toml_file(&env.reality_manifest_path("beta"));
+    let alpha_skill = &alpha_manifest["skills"][0];
+    let beta_skill = &beta_manifest["skills"][0];
+    assert_eq!(
+        alpha_skill["source"]["revision"].as_str(),
+        Some(revision_v2.as_str())
+    );
+    assert_eq!(
+        beta_skill["source"]["revision"].as_str(),
+        Some(revision_v2.as_str())
+    );
+    assert_eq!(
+        beta_skill["source"]["content_hash"].as_str(),
+        alpha_skill["source"]["content_hash"].as_str()
+    );
+    assert_eq!(
+        beta_manifest["subagents"][0]["source"]["revision"].as_str(),
+        Some(revision_v2.as_str())
+    );
+
+    // Status and packages on beta report the consistent shared latest revision/hash.
+    let status = workspace_status(&env, &ws_beta);
+    assert_eq!(status["sources"][0]["status"], "ok");
+    assert_eq!(status["sources"][0]["revision"], revision_v2);
+    let packages = parse_json(
+        &env.rlt()
+            .args(["packages", "--reality", "beta", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let skill_pkg = packages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pkg| pkg["content_type"] == "skill")
+        .unwrap();
+    assert_eq!(
+        skill_pkg["source_revision"].as_str(),
+        Some(revision_v2.as_str())
+    );
+    assert_eq!(
+        skill_pkg["source_latest_revision"].as_str(),
+        Some(revision_v2.as_str())
+    );
+}
+
+#[test]
+fn plugin_update_scopes_refresh_to_named_or_plugin_sources_only() {
+    let env = TestEnv::new();
+    let bundle = env.workspaces_root.join("fixtures/scoped-plugin");
+    write_skill(
+        &bundle.join("skills/plugin-skill"),
+        "plugin-skill",
+        "Plugin skill v1",
+        "PLUGIN_SCOPED=1",
+    );
+    write_subagent(
+        &bundle.join("agents/plugin-agent.md"),
+        "plugin-agent",
+        "Plugin agent v1",
+        "Plugin agent body v1.",
+    );
+
+    let remotes = env.workspaces_root.join("_remotes");
+    let git_repo = remotes.join("acme").join("scoped-git");
+    init_git_repo(&env, &git_repo);
+    write_skill(
+        &git_repo.join("skills/git-skill"),
+        "git-skill",
+        "Git skill v1",
+        "GIT_SCOPED=1",
+    );
+    let c1 = commit_all(&env, &git_repo, "git v1");
+    let base_url = format!("file://{}", remotes.display());
+
+    env.rlt().args(["create", "alpha"]).assert().success();
+    let ws = env.create_git_workspace("ws-plugin-update-scope");
+    env.rlt()
+        .current_dir(&ws)
+        .args(["shift", "alpha"])
+        .assert()
+        .success();
+    env.rlt()
+        .args(["plugin", "add"])
+        .arg(&bundle)
+        .args(["--reality", "alpha"])
+        .assert()
+        .success();
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args(["install", "acme/scoped-git", "--reality", "alpha"])
+        .assert()
+        .success();
+    assert!(
+        fs::read_to_string(ws.join(".agents/skills/plugin-skill/SKILL.md"))
+            .unwrap()
+            .contains("PLUGIN_SCOPED=1")
+    );
+    assert!(
+        fs::read_to_string(ws.join(".agents/skills/git-skill/SKILL.md"))
+            .unwrap()
+            .contains("GIT_SCOPED=1")
+    );
+
+    // Advance both upstream sources.
+    write_skill(
+        &bundle.join("skills/plugin-skill"),
+        "plugin-skill",
+        "Plugin skill v2",
+        "PLUGIN_SCOPED=2",
+    );
+    write_skill(
+        &git_repo.join("skills/git-skill"),
+        "git-skill",
+        "Git skill v2",
+        "GIT_SCOPED=2",
+    );
+    let c2 = commit_all(&env, &git_repo, "git v2");
+    assert_ne!(c1, c2);
+
+    // A named plugin update refreshes only that Plugin Source and reports only it.
+    let named = env
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args([
+            "plugin",
+            "update",
+            "scoped-plugin",
+            "--reality",
+            "alpha",
+            "--json",
+        ])
+        .output()
+        .expect("named plugin update");
+    assert!(
+        named.status.success(),
+        "named plugin update failed: {}",
+        String::from_utf8_lossy(&named.stderr)
+    );
+    let report: Value = serde_json::from_slice(&named.stdout).unwrap();
+    assert_eq!(report["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(report["sources"][0]["kind"], "plugin");
+    let item_names: Vec<&str> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert!(item_names.contains(&"plugin-skill"), "{item_names:?}");
+    assert!(item_names.contains(&"plugin-agent"), "{item_names:?}");
+    assert!(!item_names.contains(&"git-skill"), "{item_names:?}");
+    assert_eq!(report["reconciled_realities"], serde_json::json!(["alpha"]));
+    assert!(
+        fs::read_to_string(ws.join(".agents/skills/plugin-skill/SKILL.md"))
+            .unwrap()
+            .contains("PLUGIN_SCOPED=2")
+    );
+    assert!(
+        fs::read_to_string(ws.join(".agents/skills/git-skill/SKILL.md"))
+            .unwrap()
+            .contains("GIT_SCOPED=1"),
+        "named plugin update must leave unrelated Git Sources untouched"
+    );
+    let manifest = parse_toml_file(&env.reality_manifest_path("alpha"));
+    let git_entry = manifest["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"].as_str() == Some("git-skill"))
+        .unwrap();
+    assert_eq!(git_entry["source"]["revision"].as_str(), Some(c1.as_str()));
+
+    // An unnamed plugin update refreshes Plugin Sources only, never unrelated Git Sources.
+    write_skill(
+        &bundle.join("skills/plugin-skill"),
+        "plugin-skill",
+        "Plugin skill v3",
+        "PLUGIN_SCOPED=3",
+    );
+    write_skill(
+        &git_repo.join("skills/git-skill"),
+        "git-skill",
+        "Git skill v3",
+        "GIT_SCOPED=3",
+    );
+    let c3 = commit_all(&env, &git_repo, "git v3");
+    assert_ne!(c2, c3);
+    let unnamed = env
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args(["plugin", "update", "--reality", "alpha", "--json"])
+        .output()
+        .expect("plugin update");
+    assert!(
+        unnamed.status.success(),
+        "plugin update failed: {}",
+        String::from_utf8_lossy(&unnamed.stderr)
+    );
+    let report: Value = serde_json::from_slice(&unnamed.stdout).unwrap();
+    assert_eq!(report["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(report["sources"][0]["kind"], "plugin");
+    assert!(report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["name"] != "git-skill"));
+    assert!(
+        fs::read_to_string(ws.join(".agents/skills/plugin-skill/SKILL.md"))
+            .unwrap()
+            .contains("PLUGIN_SCOPED=3")
+    );
+    assert!(
+        fs::read_to_string(ws.join(".agents/skills/git-skill/SKILL.md"))
+            .unwrap()
+            .contains("GIT_SCOPED=1"),
+        "plugin update must not refresh unrelated Git Sources"
+    );
+    let manifest = parse_toml_file(&env.reality_manifest_path("alpha"));
+    let git_entry = manifest["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"].as_str() == Some("git-skill"))
+        .unwrap();
+    assert_eq!(git_entry["source"]["revision"].as_str(), Some(c1.as_str()));
+}
+
+#[test]
 fn plugin_refresh_projection_error_rolls_back_and_update_propagates_latest() {
     let env = TestEnv::new();
     let bundle = env.workspaces_root.join("fixtures/rollback-plugin");
@@ -2159,6 +2469,15 @@ fn plugin_cli_help_errors_and_global_scope_are_consistent() {
         .stdout(predicates::str::contains("--component"))
         .stdout(predicates::str::contains("--reality"))
         .stdout(predicates::str::contains("--global"));
+    let add_help = env
+        .rlt()
+        .args(["plugin", "add", "--help"])
+        .assert()
+        .success();
+    let add_help_text = String::from_utf8_lossy(&add_help.get_output().stdout).to_string();
+    assert!(!add_help_text.contains("@component"));
+    assert!(!add_help_text.contains("#ref"));
+    assert!(!add_help_text.contains("--components"));
     env.rlt()
         .args(["plugin", "list", "--help"])
         .assert()
@@ -2569,54 +2888,64 @@ fn plugin_git_sources_support_refs_suffix_filters_local_git_and_bare_paths() {
         Some(repo.canonicalize().unwrap().to_str().unwrap())
     );
 
-    // owner/repo#ref and @component suffixes work through the Git spec parser.
-    env.rlt().args(["create", "suffix"]).assert().success();
-    let suffix_add = env
-        .rlt()
-        .env("RLT_GIT_BASE_URL", &base_url)
-        .args(["plugin", "add", "acme/localref@other-skill#"])
-        .output();
-    if let Ok(output) = suffix_add {
-        // Empty ref suffix must fail before any mutation.
-        if output.status.success() {
-            panic!("empty #ref should fail");
-        }
-    }
-    let suffix_add = env
-        .rlt()
-        .env("RLT_GIT_BASE_URL", &base_url)
-        .args([
-            "plugin",
-            "add",
-            &format!("acme/localref@other-skill#{c1}"),
-            "--reality",
-            "suffix",
-            "--json",
-        ])
+    // Component and ref selection uses documented flags only; Git-spec suffix grammar
+    // and the --components alias are rejected.
+    env.rlt()
+        .args(["create", "filtered-git"])
         .assert()
         .success();
-    let suffix_payload: Value = parse_json(&suffix_add.get_output().stdout);
-    assert_eq!(suffix_payload["skills"], serde_json::json!(["other-skill"]));
-    assert_eq!(suffix_payload["subagents"], serde_json::json!([]));
-    assert_eq!(suffix_payload["commit"], c1);
-    assert!(suffix_payload["source_id"]
-        .as_str()
-        .unwrap()
-        .contains("@other-skill"));
+    for rejected in [
+        format!("acme/localref@other-skill#{c1}"),
+        format!("acme/localref#{c2}"),
+        "acme/localref@other-skill".to_string(),
+    ] {
+        env.rlt()
+            .env("RLT_GIT_BASE_URL", &base_url)
+            .args(["plugin", "add", &rejected, "--reality", "filtered-git"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("--component"))
+            .stderr(predicates::str::contains("--ref"));
+    }
     env.rlt()
         .env("RLT_GIT_BASE_URL", &base_url)
         .args([
             "plugin",
             "add",
-            &format!("acme/localref#{c2}"),
-            "--ref",
-            &c1,
+            "acme/localref",
+            "--components",
+            "other-skill",
             "--reality",
-            "suffix",
+            "filtered-git",
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("conflicting Git refs"));
+        .stderr(predicates::str::contains("unexpected argument"));
+    let flag_add = env
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args([
+            "plugin",
+            "add",
+            "acme/localref",
+            "--component",
+            "other-skill",
+            "--ref",
+            &c1,
+            "--reality",
+            "filtered-git",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let flag_payload: Value = parse_json(&flag_add.get_output().stdout);
+    assert_eq!(flag_payload["skills"], serde_json::json!(["other-skill"]));
+    assert_eq!(flag_payload["subagents"], serde_json::json!([]));
+    assert_eq!(flag_payload["commit"], c1);
+    assert!(flag_payload["source_id"]
+        .as_str()
+        .unwrap()
+        .contains("@other-skill"));
 
     // Local working-tree bundles refresh to latest uncommitted content without --ref.
     env.rlt().args(["create", "worktree"]).assert().success();

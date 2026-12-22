@@ -1437,3 +1437,104 @@ fn update_rejects_duplicate_skill_names_before_network_or_mutation() {
     assert_eq!(server.requests().len(), requests_before);
     state.assert_unchanged(&env, &ws, "duplicate");
 }
+
+#[test]
+fn provider_install_propagates_newer_shared_snapshot_to_existing_realities() {
+    let env = TestEnv::new();
+    let (server, routes) = dynamic_server();
+    let base = server.base_url();
+    env.rlt().args(["create", "alpha"]).assert().success();
+    env.rlt().args(["create", "beta"]).assert().success();
+    let ws_alpha = env.create_git_workspace("ws-provider-prop-a");
+    let ws_beta = env.create_git_workspace("ws-provider-prop-b");
+    env.rlt()
+        .current_dir(&ws_alpha)
+        .args(["shift", "alpha"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws_beta)
+        .args(["shift", "beta"])
+        .assert()
+        .success();
+
+    let v1 = register_single(
+        &routes,
+        "acme/prop",
+        "prop-skill",
+        "Prop v1",
+        "# Prop v1",
+        safe_metadata("acme/prop"),
+    );
+    let beta_install = provider_command_in(&env, &base, &ws_beta)
+        .args(["install", "skillmd:acme/prop", "--reality", "beta"])
+        .output()
+        .expect("install beta");
+    assert!(
+        beta_install.status.success(),
+        "beta install failed: {}",
+        String::from_utf8_lossy(&beta_install.stderr)
+    );
+    assert_eq!(
+        fs::read(ws_beta.join(".agents/skills/prop-skill/SKILL.md")).unwrap(),
+        v1
+    );
+
+    let v2 = register_single(
+        &routes,
+        "acme/prop",
+        "prop-skill",
+        "Prop v2",
+        "# Prop v2",
+        safe_metadata("acme/prop"),
+    );
+    let alpha_install = provider_command_in(&env, &base, &ws_alpha)
+        .args([
+            "install",
+            "skillmd:acme/prop",
+            "--reality",
+            "alpha",
+            "--json",
+        ])
+        .output()
+        .expect("install alpha");
+    assert!(
+        alpha_install.status.success(),
+        "alpha install failed: {}",
+        String::from_utf8_lossy(&alpha_install.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&alpha_install.stdout).unwrap();
+    let hash_v2 = payload["content_hash"].as_str().unwrap().to_string();
+
+    // Beta reuses the newer shared snapshot even though the command targeted alpha.
+    assert_eq!(
+        fs::read(ws_beta.join(".agents/skills/prop-skill/SKILL.md")).unwrap(),
+        v2
+    );
+    let beta_manifest = parse_toml_file(&env.reality_manifest_path("beta"));
+    assert_eq!(
+        beta_manifest["skills"][0]["source"]["content_hash"].as_str(),
+        Some(hash_v2.as_str())
+    );
+    assert_eq!(
+        beta_manifest["skills"][0]["source"]["revision"].as_str(),
+        Some(
+            parse_toml_file(&env.reality_manifest_path("alpha"))["skills"][0]["source"]["revision"]
+                .as_str()
+                .unwrap()
+        )
+    );
+    let status = workspace_status(&env, &ws_beta);
+    assert_eq!(status["sources"][0]["status"], "ok");
+    assert_eq!(status["sources"][0]["revision"], hash_v2);
+    let packages = common::parse_json(
+        &env.rlt()
+            .args(["packages", "--reality", "beta", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(packages[0]["source_revision"], hash_v2);
+    assert_eq!(packages[0]["source_latest_revision"], hash_v2);
+}

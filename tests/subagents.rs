@@ -173,10 +173,14 @@ fn subagent_add_editable_links_source_and_preserves_it_on_remove() {
         payload["subagent"]["source"]["path"],
         source.canonicalize().unwrap().display().to_string()
     );
-    assert!(!env
+    let rendered = env
         .data_home
-        .join("reality/realities/work/subagents/editable-agent.md")
-        .exists());
+        .join("reality/realities/work/subagents/editable-agent.md");
+    assert!(rendered.is_file());
+    assert_eq!(
+        fs::read_to_string(&rendered).unwrap(),
+        "---\nname: editable-agent\ndescription: Editable agent\n---\n\n# Editable\n\nOriginal body.\n"
+    );
 
     let list = env
         .rlt()
@@ -186,11 +190,35 @@ fn subagent_add_editable_links_source_and_preserves_it_on_remove() {
     let listed: Value = parse_json(&list.get_output().stdout);
     assert_eq!(listed[0]["source"]["kind"], "editable");
 
+    // Editable Subagents require the canonical entry name to match frontmatter.
+    let mismatch = env
+        .rlt()
+        .args(["subagent", "add"])
+        .arg(&source)
+        .args([
+            "--reality",
+            "work",
+            "--editable",
+            "--name",
+            "different-name",
+        ])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&mismatch.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("does not match frontmatter name"),
+        "{stderr}"
+    );
+
     env.rlt()
         .args(["subagent", "remove", "editable-agent", "--reality", "work"])
         .assert()
         .success();
     assert!(source.is_file(), "editable source must never be deleted");
+    assert!(
+        !rendered.exists(),
+        "removal cleans the rendered editable copy"
+    );
 }
 
 #[test]
@@ -901,33 +929,44 @@ fn subagent_editable_source_edits_refresh_markdown_and_codex_projections() {
 
     let md_path = ws.join(".claude/agents/live-agent.md");
     let toml_path = ws.join(".codex/agents/live-agent.toml");
+    let rendered = env
+        .data_home
+        .join("reality/realities/live/subagents/live-agent.md");
     assert_eq!(
         fs::read_link(&md_path).unwrap(),
-        source.canonicalize().unwrap()
+        rendered.canonicalize().unwrap()
     );
+    assert!(fs::read_to_string(&md_path)
+        .unwrap()
+        .contains("Version one."));
     assert!(fs::read_to_string(&toml_path)
         .unwrap()
         .contains("Version one."));
 
-    // Editable Markdown symlinks reflect source edits immediately.
+    // Source edits stay editable, while target projections only ever expose canonical
+    // rendered content after re-projection/refresh (never leaking vendor fields).
     fs::write(
         &source,
-        "---\nname: live-agent\ndescription: Live agent\nmodel: vendor-specific\n---\n\n# Live\n\nVersion two.\n",
+        "---\nname: live-agent\ndescription: Live agent\nmodel: vendor-specific\nis_background: true\ntools:\n  - Read\n---\n\n# Live\n\nVersion two.\n",
     )
     .unwrap();
     assert!(fs::read_to_string(&md_path)
         .unwrap()
-        .contains("Version two."));
-
-    // Re-shifting refreshes generated Codex TOML and drops vendor-specific fields.
+        .contains("Version one."));
     env.rlt()
         .current_dir(&ws)
         .args(["shift", "live"])
         .assert()
         .success();
+    let md_raw = fs::read_to_string(&md_path).unwrap();
+    assert!(md_raw.contains("Version two."), "{md_raw}");
+    assert!(!md_raw.contains("model"), "{md_raw}");
+    assert!(!md_raw.contains("is_background"), "{md_raw}");
+    assert!(!md_raw.contains("tools"), "{md_raw}");
     let toml_raw = fs::read_to_string(&toml_path).unwrap();
     assert!(toml_raw.contains("Version two."), "{toml_raw}");
     assert!(!toml_raw.contains("model"), "{toml_raw}");
+    assert!(!toml_raw.contains("is_background"), "{toml_raw}");
     env.assert_git_clean(&ws);
 }
 
@@ -1086,6 +1125,23 @@ fn subagent_export_import_reimport_and_clone_round_trip() {
         imported_editable_entry["source"]["path"].as_str(),
         Some(editable_source.canonicalize().unwrap().to_str().unwrap())
     );
+    let imported_editable_cache = env
+        .data_home
+        .join("reality/realities/imported/subagents/editable-agent.md");
+    assert_eq!(
+        imported_editable_entry["resolved_path"].as_str(),
+        Some(
+            imported_editable_cache
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(&imported_editable_cache).unwrap(),
+        "---\nname: editable-agent\ndescription: Editable agent\n---\n\n# Editable\n\nLive body.\n"
+    );
 
     let reexported = env
         .rlt()
@@ -1113,7 +1169,7 @@ fn subagent_export_import_reimport_and_clone_round_trip() {
     );
     assert_eq!(
         fs::read_link(ws.join(".claude/agents/editable-agent.md")).unwrap(),
-        editable_source.canonicalize().unwrap()
+        imported_editable_cache.canonicalize().unwrap()
     );
     let codex = fs::read_to_string(ws.join(".codex/agents/stored-agent.toml")).unwrap();
     assert!(codex.contains("Canonical body."), "{codex}");
@@ -1145,9 +1201,26 @@ fn subagent_export_import_reimport_and_clone_round_trip() {
         Some(cloned_stored.canonicalize().unwrap().to_str().unwrap())
     );
     let cloned_editable_entry = common::find_entry(cloned_entries, "name", "editable-agent");
+    let cloned_editable_cache = env
+        .data_home
+        .join("reality/realities/cloned/subagents/editable-agent.md");
+    assert_eq!(
+        cloned_editable_entry["source"]["path"].as_str(),
+        Some(editable_source.canonicalize().unwrap().to_str().unwrap())
+    );
     assert_eq!(
         cloned_editable_entry["resolved_path"].as_str(),
-        Some(editable_source.canonicalize().unwrap().to_str().unwrap())
+        Some(
+            cloned_editable_cache
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(&cloned_editable_cache).unwrap(),
+        "---\nname: editable-agent\ndescription: Editable agent\n---\n\n# Editable\n\nLive body.\n"
     );
 
     env.rlt()
@@ -1519,6 +1592,11 @@ Body.
             "description cannot be empty",
         ),
         (
+            "editable-name-mismatch".to_string(),
+            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"editable\"\npath = \"other-name.md\"\n".to_string(),
+            "does not match frontmatter name",
+        ),
+        (
             "empty-content-hash".to_string(),
             format!(
                 "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{STORED_CONTENT_A}\ncontent_hash = \"\"\n"
@@ -1534,8 +1612,14 @@ Body.
         ),
     ];
 
-    // Create a valid editable source for cases that reference it.
+    // Create valid editable sources for cases that reference them.
     write_subagent(&manifest_dir.join("valid.md"), "valid", "Valid", "Body.");
+    write_subagent(
+        &manifest_dir.join("other-name.md"),
+        "different-name",
+        "Different",
+        "Body.",
+    );
 
     for (label, content, expected) in cases {
         let path = manifest_dir.join(format!("{label}.toml"));

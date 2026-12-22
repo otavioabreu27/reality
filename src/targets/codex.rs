@@ -1,5 +1,3 @@
-use std::fs;
-
 use anyhow::{Context, Result};
 use serde::Serialize;
 
@@ -63,9 +61,10 @@ impl TargetAdapter for CodexAdapter {
 
             let repo_agents_path = ctx.scope_root.join("AGENTS.md");
             if repo_agents_path.is_file() {
-                let repo_agents = fs::read_to_string(&repo_agents_path).with_context(|| {
-                    format!("failed to read repository {}", repo_agents_path.display())
-                })?;
+                let repo_agents =
+                    std::fs::read_to_string(&repo_agents_path).with_context(|| {
+                        format!("failed to read repository {}", repo_agents_path.display())
+                    })?;
                 let trimmed = repo_agents.trim_end();
                 if !trimmed.is_empty() {
                     out.push_str(trimmed);
@@ -79,12 +78,10 @@ impl TargetAdapter for CodexAdapter {
                 if idx > 0 {
                     out.push('\n');
                 }
-                let rule_path = crate::rules::resolve_rule_path(ctx.paths, &ctx.reality.name, rule);
-                let body = fs::read_to_string(&rule_path).with_context(|| {
+                let body = ctx.rule_bodies.get(&rule.slug).with_context(|| {
                     format!(
-                        "failed to read rule '{}' from {}",
-                        rule.slug,
-                        rule_path.display()
+                        "failed to read rule '{}' for Codex override rendering",
+                        rule.slug
                     )
                 })?;
                 out.push_str(&format!("<!-- rlt rule: {} -->\n", rule.slug));
@@ -104,28 +101,16 @@ impl TargetAdapter for CodexAdapter {
 
         // Native Codex TOML Subagents are generated as managed files in both scopes.
         for subagent in &ctx.reality.subagents {
-            let source_path =
-                crate::subagents::resolve_subagent_path(ctx.paths, &ctx.reality.name, subagent);
-            let raw = fs::read_to_string(&source_path).with_context(|| {
-                format!(
-                    "failed to read subagent '{}' from {}",
-                    subagent.name,
-                    source_path.display()
-                )
-            })?;
-            let parsed = crate::subagents::parse_subagent(&raw).with_context(|| {
-                format!(
-                    "failed to render subagent '{}' from {}",
-                    subagent.name,
-                    source_path.display()
-                )
-            })?;
-            let doc = SubagentDocument {
-                name: &subagent.name,
-                description: &parsed.description,
-                instructions: &parsed.instructions,
-            };
-            let rendered = self.render_subagent(&doc)?;
+            let canonical = ctx
+                .subagent_documents
+                .get(&subagent.name)
+                .with_context(|| {
+                    format!(
+                        "failed to render subagent '{}' for Codex TOML projection",
+                        subagent.name
+                    )
+                })?;
+            let rendered = self.render_subagent(&canonical.document())?;
             let content = format!("{CODEX_SUBAGENT_HEADER}\n{rendered}");
             files.push(RenderedFile {
                 rel_path: self.subagent_rel_path(&subagent.name),

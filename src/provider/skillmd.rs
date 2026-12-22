@@ -13,7 +13,7 @@ use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::domain::ProviderProvenance;
+use crate::domain::{ContentHash, ProviderProvenance};
 use crate::http::{self, HttpResponse};
 use crate::provider::{
     create_staging_dir, validate_package_path, ProviderPackage, ProviderRequest,
@@ -200,7 +200,7 @@ impl SkillProviderAdapter for SkillmdProvider {
         })?;
 
         // 5. Compute the immutable rlt content hash over the validated package directory.
-        let content_hash = format!("sha256:{}", compute_dir_hash(&staging_dir)?);
+        let content_hash = ContentHash::prefixed_hex(&compute_dir_hash(&staging_dir)?);
 
         let provenance = ProviderProvenance {
             provider: SKILLMD_PROVIDER_ID.to_string(),
@@ -541,7 +541,8 @@ fn resolve_file_url(base: &str, raw: &str) -> String {
 
 fn verify_sha256(expected: &str, bytes: &[u8], path: &str, locator: &str) -> Result<()> {
     let trimmed = expected.trim();
-    let normalized = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+    let hash = ContentHash::new(trimmed);
+    let normalized = hash.hex();
     if normalized.len() != 64 || !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("malformed sha256 '{expected}' for file '{path}' in SkillMD package '{locator}'");
     }

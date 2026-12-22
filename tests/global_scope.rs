@@ -68,12 +68,13 @@ fn shift_global_projects_content_warns_and_leaves_workspace_bindings_untouched()
             predicate::str::contains("warning")
                 .and(predicate::str::contains("Global Scope is active"))
                 .and(predicate::str::contains("union"))
+                .and(predicate::str::contains("Skills, Rules, and Subagents"))
                 .and(predicate::str::contains("every Workspace"))
                 .and(predicate::str::contains("Current Reality"))
                 .and(predicate::str::contains("rlt off --global")),
         );
 
-    // Global Agent Target directories receive the projected Skills and Rules.
+    // Global Agent Target directories receive the projected Skills, Rules, and Subagents.
     for rel in [
         ".agents/skills/global-skill",
         ".claude/skills/global-skill",

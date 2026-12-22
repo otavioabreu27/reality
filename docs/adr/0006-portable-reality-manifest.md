@@ -12,7 +12,7 @@ The schema is strict and describes only the current content lifecycle: every Ski
 
 ## Considered Options
 
-- **Bundle local content into the manifest** (embedded files or archives): Makes a single manifest self-contained, but duplicates authoring sources, bloats the project file, breaks direct links for Editable Skills and Editable Rules, and pulls artifact distribution into scope. Path dependencies keep local authoring workflows intact while Git and plugin Sources remain fully remote-portable.
+- **Bundle manual content into the manifest** (embedded files or archives): Makes a single manifest self-contained, but duplicates authoring sources, bloats the project file, breaks direct links for Editable Skills and Editable Rules, and pulls artifact distribution into scope. Path dependencies keep manual authoring workflows intact while Git and plugin Sources remain fully remote-portable.
 - **Separate lockfile with semver ranges**: Familiar from package managers, but requires committing and reconciling a second file and defeats shared latest propagation; content always follows the latest Source revision instead.
 - **Add a separate sync/apply command (or auto-sync)**: Avoids overloading `create`, but splits the install/update mental model and adds commands before the workflow stabilizes. `--replace` on manifest create provides convergence now while leaving a future dedicated sync command free to change defaults.
 - **Auto-shift the Workspace on manifest import**: Convenient, but implicitly changes the Workspace Current Reality and blurs explicit opt-in. `--shift` keeps create side-effect-free by default and never touches the Global Scope.

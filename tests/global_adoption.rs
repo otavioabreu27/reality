@@ -210,6 +210,7 @@ fn shift_global_projects_with_leakage_warning_updates_prompt_and_off_global_clea
             predicate::str::contains("warning")
                 .and(predicate::str::contains("Global Scope is active"))
                 .and(predicate::str::contains("union"))
+                .and(predicate::str::contains("Skills, Rules, and Subagents"))
                 .and(predicate::str::contains("every Workspace"))
                 .and(predicate::str::contains("Current Reality"))
                 .and(predicate::str::contains("rlt off --global")),

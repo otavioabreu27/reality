@@ -384,7 +384,7 @@ path = "rules/edit-a.md"
         .unwrap()
         .to_string();
 
-    // Update local content, add a Git skill, move/update everything, and omit description.
+    // Update manual content, add a Git skill, move/update everything, and omit description.
     write_skill(
         &project.join("skills/local"),
         "local-skill",
@@ -750,7 +750,7 @@ path = "rules/edit-a.md"
     fs::create_dir_all(&global_collision).unwrap();
     fs::write(global_collision.join("SKILL.md"), "global-unmanaged\n").unwrap();
 
-    // Updated local content, added/moved/removed skills and rules.
+    // Updated manual content, added/moved/removed skills and rules.
     write_skill(
         &project.join("skills/keep"),
         "keep-skill",

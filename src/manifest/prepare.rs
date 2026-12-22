@@ -50,45 +50,8 @@ pub(crate) fn prepare_reality<U: Ui>(
     for source in &manifest.sources {
         let descriptor = normalize_descriptor(&source.descriptor, &base_url)
             .with_context(|| format!("invalid source '{}'", source.id))?;
-        let declaration = SourceDeclaration::from_descriptor(descriptor.clone());
-        // Keep the manifest-provided id while storing normalized descriptor fields.
-        let declaration = match &declaration {
-            SourceDeclaration::Git {
-                url,
-                git_ref,
-                subpath,
-                components,
-                ..
-            } => SourceDeclaration::Git {
-                id: source.id.clone(),
-                url: url.clone(),
-                git_ref: git_ref.clone(),
-                subpath: subpath.clone(),
-                components: components.clone(),
-            },
-            SourceDeclaration::Provider {
-                provider, locator, ..
-            } => SourceDeclaration::Provider {
-                id: source.id.clone(),
-                provider: provider.clone(),
-                locator: locator.clone(),
-            },
-            SourceDeclaration::Plugin {
-                url,
-                path,
-                git_ref,
-                subpath,
-                components,
-                ..
-            } => SourceDeclaration::Plugin {
-                id: source.id.clone(),
-                url: url.clone(),
-                path: path.clone(),
-                git_ref: git_ref.clone(),
-                subpath: subpath.clone(),
-                components: components.clone(),
-            },
-        };
+        let declaration =
+            SourceDeclaration::from_descriptor(descriptor.clone()).with_id(source.id.clone());
         normalized_sources.push(declaration);
         let identity = descriptor.identity();
         if let std::collections::btree_map::Entry::Vacant(entry) =
@@ -282,14 +245,21 @@ pub(crate) fn prepare_reality<U: Ui>(
                     resolved_path: Some(stored_path),
                 }
             }
-            ValidatedSubagentSource::Editable { source } => SubagentEntry {
-                name: subagent.name.clone(),
-                description: subagent.description.clone(),
-                source: SubagentSource::Editable {
-                    path: source.clone(),
-                },
-                resolved_path: Some(source.clone()),
-            },
+            ValidatedSubagentSource::Editable { source, content } => {
+                let bytes = content.as_bytes().to_vec();
+                let stored_path = paths
+                    .reality_subagents_dir(target_name)
+                    .join(format!("{}.md", subagent.name));
+                stored_subagent_contents.push((subagent.name.clone(), bytes));
+                SubagentEntry {
+                    name: subagent.name.clone(),
+                    description: subagent.description.clone(),
+                    source: SubagentSource::Editable {
+                        path: source.clone(),
+                    },
+                    resolved_path: Some(stored_path),
+                }
+            }
             ValidatedSubagentSource::Source { source_id } => {
                 let resolved = resolved_by_id.get(source_id).ok_or_else(|| {
                     anyhow::anyhow!(
