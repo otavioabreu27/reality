@@ -17,14 +17,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 
 use crate::config::XdgPaths;
+use crate::rules::sha256_hex;
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-pub const UPDATE_STATE_FILE_NAME: &str = "update-check.json";
-pub const UPDATE_LOCK_FILE_NAME: &str = "update.lock";
 pub const NO_AUTO_UPDATE_ENV: &str = "RLT_NO_AUTO_UPDATE";
 pub const AUTO_UPDATE_FORCE_ENV: &str = "RLT_AUTO_UPDATE_FORCE";
 pub const SELF_UPDATED_ENV: &str = "RLT_SELF_UPDATED";
@@ -121,16 +120,14 @@ pub fn normalize_sha256(value: &str) -> Option<String> {
     Some(trimmed.to_ascii_lowercase())
 }
 
+/// First whitespace-delimited token in a checksum file, skipping blank lines.
+fn first_checksum_token(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| line.split_whitespace().next())
+}
+
 /// Parse a cargo-dist `.sha256` sidecar (`<64 hex> *<archive>`).
 pub fn parse_sidecar_checksum(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let token = line.split_whitespace().next()?;
-        if token.is_empty() {
-            continue;
-        }
-        return normalize_sha256(token);
-    }
-    None
+    first_checksum_token(text).and_then(normalize_sha256)
 }
 
 /// Parse `sha256.sum` and return the normalized digest for `archive_name`.
@@ -258,6 +255,23 @@ const MAX_CHECKSUM_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_ARCHIVE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const LOCK_STALE_AFTER: Duration = Duration::from_secs(300);
 
+#[derive(Debug, Clone, Copy)]
+struct UpdateLimits {
+    max_manifest_bytes: usize,
+    max_checksum_bytes: usize,
+    max_archive_bytes: usize,
+}
+
+impl Default for UpdateLimits {
+    fn default() -> Self {
+        Self {
+            max_manifest_bytes: MAX_MANIFEST_RESPONSE_BYTES,
+            max_checksum_bytes: MAX_CHECKSUM_RESPONSE_BYTES,
+            max_archive_bytes: MAX_ARCHIVE_RESPONSE_BYTES,
+        }
+    }
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 enum UpdateOutcome {
@@ -323,6 +337,22 @@ fn perform_update(
     current_version: &str,
     data_dir: &Path,
 ) -> Result<UpdateOutcome> {
+    perform_update_with_limits(
+        base,
+        target,
+        current_version,
+        data_dir,
+        UpdateLimits::default(),
+    )
+}
+
+fn perform_update_with_limits(
+    base: &str,
+    target: &str,
+    current_version: &str,
+    data_dir: &Path,
+    limits: UpdateLimits,
+) -> Result<UpdateOutcome> {
     let Some(current) = parse_release_version(current_version)
         .filter(|parsed| !parsed.prerelease)
         .map(|parsed| parsed.version)
@@ -332,15 +362,20 @@ fn perform_update(
 
     let download_base = format!("{base}/releases/latest/download");
     let manifest_url = format!("{download_base}/dist-manifest.json");
-    let manifest_body = get_ok(&manifest_url, MAX_MANIFEST_RESPONSE_BYTES)?;
+    let manifest_body = get_ok(&manifest_url, limits.max_manifest_bytes)?;
     let Some(_newer) = decide_update(&manifest_body, current)? else {
         return Ok(UpdateOutcome::UpToDate);
     };
 
     let archive_name = format!("reality-{target}.tar.xz");
     let archive_url = format!("{download_base}/{archive_name}");
-    let archive_bytes = get_ok(&archive_url, MAX_ARCHIVE_RESPONSE_BYTES)?;
-    let expected = fetch_expected_checksum(&download_base, &archive_url, &archive_name)?;
+    let archive_bytes = get_ok(&archive_url, limits.max_archive_bytes)?;
+    let expected = fetch_expected_checksum(
+        &download_base,
+        &archive_url,
+        &archive_name,
+        limits.max_checksum_bytes,
+    )?;
     let actual = sha256_hex(&archive_bytes);
     if actual != expected {
         bail!("SHA-256 mismatch for {archive_name}");
@@ -376,17 +411,26 @@ fn fetch_expected_checksum(
     download_base: &str,
     archive_url: &str,
     archive_name: &str,
+    max_checksum_bytes: usize,
 ) -> Result<String> {
     let sidecar_url = format!("{archive_url}.sha256");
-    if let Ok(body) = get_ok(&sidecar_url, MAX_CHECKSUM_RESPONSE_BYTES) {
-        if let Ok(text) = std::str::from_utf8(&body) {
-            if let Some(hash) = parse_sidecar_checksum(text) {
-                return Ok(hash);
+    match get_ok(&sidecar_url, max_checksum_bytes) {
+        Ok(body) => {
+            let text = std::str::from_utf8(&body)
+                .map_err(|_| anyhow!("invalid checksum sidecar encoding for {archive_name}"))?;
+            if let Some(token) = first_checksum_token(text) {
+                return normalize_sha256(token).ok_or_else(|| {
+                    anyhow!("invalid SHA-256 checksum in sidecar for {archive_name}")
+                });
             }
+            // An empty sidecar has no checksum token; fall back to sha256.sum like install.sh.
+        }
+        Err(_) => {
+            // An unavailable sidecar (for example 404 or a network error) falls back too.
         }
     }
     let sum_url = format!("{download_base}/sha256.sum");
-    let body = get_ok(&sum_url, MAX_CHECKSUM_RESPONSE_BYTES)?;
+    let body = get_ok(&sum_url, max_checksum_bytes)?;
     let text = std::str::from_utf8(&body).context("invalid sha256.sum encoding")?;
     parse_sum_for_archive(text, archive_name)
         .ok_or_else(|| anyhow!("no SHA-256 checksum for {archive_name}"))
@@ -398,17 +442,6 @@ fn get_ok(url: &str, max_body_bytes: usize) -> Result<Vec<u8>> {
         bail!("GET {url} failed with HTTP {}", response.status);
     }
     Ok(response.body)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 fn release_base_url() -> String {
@@ -434,51 +467,20 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateState {
+    last_checked: u64,
+}
+
+fn parse_state(raw: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<UpdateState>(raw)
+        .ok()
+        .map(|state| state.last_checked)
+}
+
 fn load_state(path: &Path) -> Option<u64> {
-    let raw = fs::read(path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-    state_timestamp(&value)
-}
-
-fn state_timestamp(value: &serde_json::Value) -> Option<u64> {
-    match value {
-        serde_json::Value::Object(map) => {
-            for key in [
-                "last_checked",
-                "last_check",
-                "last_checked_at",
-                "last_check_attempt",
-                "last_check_attempt_at",
-                "checked_at",
-                "last_attempt",
-                "lastChecked",
-                "checkedAt",
-                "timestamp",
-                "time",
-            ] {
-                if let Some(found) = map.get(key) {
-                    if let Some(timestamp) = json_timestamp(found) {
-                        return Some(timestamp);
-                    }
-                }
-            }
-            if map.len() == 1 {
-                return map.values().next().and_then(json_timestamp);
-            }
-            None
-        }
-        other => json_timestamp(other),
-    }
-}
-
-fn json_timestamp(value: &serde_json::Value) -> Option<u64> {
-    match value {
-        serde_json::Value::Number(number) => number
-            .as_u64()
-            .or_else(|| number.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64)),
-        serde_json::Value::String(text) => text.trim().parse::<u64>().ok(),
-        _ => None,
-    }
+    parse_state(&fs::read(path).ok()?)
 }
 
 fn write_state(path: &Path, now: u64) -> Result<()> {
@@ -530,6 +532,32 @@ fn lock_is_stale(path: &Path) -> bool {
         .is_some_and(|age| age > LOCK_STALE_AFTER)
 }
 
+/// Create a uniquely named entry under `parent`, retrying name collisions.
+fn create_unique_entry<T>(
+    parent: &Path,
+    name_prefix: &str,
+    description: &str,
+    mut create: impl FnMut(&Path) -> io::Result<T>,
+) -> Result<(PathBuf, T)> {
+    for _ in 0..100 {
+        let path = parent.join(format!("{name_prefix}{}", unique_suffix()));
+        match create(&path) {
+            Ok(value) => return Ok((path, value)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(anyhow!(
+                    "failed to create {description} {}: {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    bail!(
+        "failed to create a unique {description} in {}",
+        parent.display()
+    )
+}
+
 struct UpdateTempDir {
     path: PathBuf,
 }
@@ -538,23 +566,14 @@ impl UpdateTempDir {
     fn create(data_dir: &Path) -> Result<Self> {
         fs::create_dir_all(data_dir)
             .with_context(|| format!("failed to create {}", data_dir.display()))?;
-        for _ in 0..100 {
-            let path = data_dir.join(format!(".rlt-update.{}", unique_suffix()));
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            builder.mode(0o700);
-            match builder.create(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => {
-                    return Err(anyhow!(
-                        "failed to create update temp directory {}: {err}",
-                        path.display()
-                    ));
-                }
-            }
-        }
-        bail!("failed to create a unique update temp directory")
+        let (path, ()) =
+            create_unique_entry(data_dir, ".rlt-update.", "update temp directory", |path| {
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                builder.mode(0o700);
+                builder.create(path)
+            })?;
+        Ok(Self { path })
     }
 
     fn path(&self) -> &Path {
@@ -579,19 +598,30 @@ fn unique_suffix() -> String {
 
 fn locate_extracted_binary(extract_dir: &Path, target: &str) -> Option<PathBuf> {
     let expected = extract_dir.join(format!("reality-{target}")).join("rlt");
-    if is_regular_file(&expected) {
+    if is_executable_file(&expected) {
         return Some(expected);
     }
-    find_regular_file_named(extract_dir, "rlt", 0)
+    find_executable_file_named(extract_dir, "rlt", 0)
 }
 
-fn is_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|metadata| metadata.file_type().is_file())
-        .unwrap_or(false)
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
-fn find_regular_file_named(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+fn find_executable_file_named(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
     if depth > 6 {
         return None;
     }
@@ -607,13 +637,16 @@ fn find_regular_file_named(dir: &Path, name: &str, depth: usize) -> Option<PathB
         }
         if metadata.is_dir() {
             subdirs.push(path);
-        } else if metadata.is_file() && entry.file_name().to_string_lossy() == name {
+        } else if metadata.is_file()
+            && entry.file_name().to_string_lossy() == name
+            && is_executable_file(&path)
+        {
             return Some(path);
         }
     }
     subdirs.sort();
     for subdir in subdirs {
-        if let Some(found) = find_regular_file_named(&subdir, name, depth + 1) {
+        if let Some(found) = find_executable_file_named(&subdir, name, depth + 1) {
             return Some(found);
         }
     }
@@ -685,27 +718,13 @@ fn replace_current_executable(executable: &Path, staged_binary: &Path) -> Result
 }
 
 fn create_temp_file(parent: &Path, base_name: &str) -> Result<(PathBuf, File)> {
-    for _ in 0..100 {
-        let path = parent.join(format!(".{base_name}.tmp.{}", unique_suffix()));
+    create_unique_entry(parent, &format!(".{base_name}.tmp."), "temp file", |path| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         options.mode(0o600);
-        match options.open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(anyhow!(
-                    "failed to create temp file in {}: {err}",
-                    parent.display()
-                ));
-            }
-        }
-    }
-    bail!(
-        "failed to create a unique temp file in {}",
-        parent.display()
-    )
+        options.open(path)
+    })
 }
 
 fn re_exec(executable: &Path) -> Result<()> {
@@ -728,6 +747,10 @@ fn re_exec(executable: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
 
     fn version(major: u64, minor: u64, patch: u64) -> Version {
         Version {
@@ -825,6 +848,11 @@ mod tests {
         assert_eq!(parse_sidecar_checksum(&sidecar), Some(hash.clone()));
         let sidecar_space = format!("{}  {archive}\n", hash.to_uppercase());
         assert_eq!(parse_sidecar_checksum(&sidecar_space), Some(hash.clone()));
+        let sidecar_leading_blank = format!("\n \n{hash} *{archive}\n");
+        assert_eq!(
+            parse_sidecar_checksum(&sidecar_leading_blank),
+            Some(hash.clone())
+        );
         assert_eq!(parse_sidecar_checksum("not-a-checksum\n"), None);
         assert_eq!(parse_sidecar_checksum(""), None);
 
@@ -862,14 +890,104 @@ mod tests {
     }
 
     #[test]
-    fn cache_state_parser_accepts_timestamp_shapes_and_rejects_garbage() {
-        assert_eq!(state_timestamp(&json!({"last_checked": 42})), Some(42));
-        assert_eq!(state_timestamp(&json!({"checked_at": "43"})), Some(43));
-        assert_eq!(state_timestamp(&json!({"custom": 44})), Some(44));
-        assert_eq!(state_timestamp(&json!(45)), Some(45));
-        assert_eq!(state_timestamp(&json!("46")), Some(46));
-        assert_eq!(state_timestamp(&json!({"last_checked": "bad"})), None);
-        assert_eq!(state_timestamp(&json!({})), None);
+    fn cache_state_parser_accepts_only_canonical_last_checked_object() {
+        assert_eq!(parse_state(br#"{"last_checked":42}"#), Some(42));
+
+        let rejected: &[&[u8]] = &[
+            br#"{"checked_at":43}"#,
+            br#"{"custom":44}"#,
+            br#"{"last_checked":45,"extra":true}"#,
+            br#"{"last_checked":"46"}"#,
+            br#"{"last_checked":47.5}"#,
+            br#"{"last_checked":-1}"#,
+            br#"47"#,
+            br#""47""#,
+            b"{}",
+            b"not json",
+            b"",
+        ];
+        for raw in rejected {
+            assert_eq!(
+                parse_state(raw),
+                None,
+                "expected {:?} to be rejected as non-canonical state",
+                String::from_utf8_lossy(raw)
+            );
+        }
+    }
+
+    fn serve_routes_once(routes: HashMap<String, Vec<u8>>) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback test server");
+        let addr = listener.local_addr().expect("loopback test server address");
+        let expected_requests = routes.len();
+        let handle = thread::spawn(move || {
+            for _ in 0..expected_requests {
+                let (mut stream, _) = listener.accept().expect("accept loopback request");
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 1024];
+                let header_end = loop {
+                    if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                    let read = stream.read(&mut chunk).expect("read loopback request");
+                    if read == 0 {
+                        break buffer.len();
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                };
+                let head = String::from_utf8_lossy(&buffer[..header_end]);
+                let target = head
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("");
+                let (status, body) = match routes.get(target) {
+                    Some(body) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", b"not found".to_vec()),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn archive_download_respects_configured_size_cap() {
+        let target = current_release_target().expect("supported host release target");
+        let manifest_path = "/releases/latest/download/dist-manifest.json".to_string();
+        let archive_path = format!("/releases/latest/download/reality-{target}.tar.xz");
+        let routes = HashMap::from([
+            (
+                manifest_path,
+                br#"{"announcement_tag":"v9.9.9","announcement_is_prerelease":false}"#.to_vec(),
+            ),
+            (archive_path, vec![0u8; 128]),
+        ]);
+        let (base, handle) = serve_routes_once(routes);
+        let temp = tempfile::tempdir().expect("create update temp dir");
+        let limits = UpdateLimits {
+            max_manifest_bytes: 1024,
+            max_checksum_bytes: 1024,
+            max_archive_bytes: 32,
+        };
+
+        let error = match perform_update_with_limits(&base, target, "0.1.0", temp.path(), limits) {
+            Ok(_) => panic!("oversized archive should fail before extraction"),
+            Err(err) => err,
+        };
+        handle.join().expect("join loopback test server");
+
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("exceeds the limit of 32 bytes"),
+            "archive size cap should be enforced, got: {message}"
+        );
     }
 
     #[test]

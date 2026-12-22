@@ -178,6 +178,10 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "dist-manifest.json",
         "reality-<target>.tar.xz",
         "tar -xJf",
+        "with xz support",
+        "regular executable file",
+        "no checksum token",
+        "No POSIX shell",
         ".sha256",
         "sha256.sum",
         "SHA-256",
@@ -318,6 +322,9 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "Auto-Update",
         "tests/auto_update.rs",
         "tests/common/fake_release.rs",
+        "tests/common/host_tools.rs",
+        "isolated `PATH`",
+        "host `tar`, `xz`, and `sh`",
         "RLT_AUTO_UPDATE_FORCE=1",
         "RLT_RELEASE_BASE_URL",
         "RLT_NO_AUTO_UPDATE",
@@ -474,6 +481,9 @@ fn changelog_records_unreleased_skill_provider_integration() {
         "dist-manifest.json",
         "reality-<target>.tar.xz",
         "tar -xJf",
+        "with xz support",
+        "regular executable file",
+        "no checksum token",
         ".sha256",
         "sha256.sum",
         "no signatures",
@@ -814,6 +824,12 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
         "hex",
         "SHA-256",
         "tar -xJf",
+        "with xz support",
+        "regular executable file",
+        "executable bit",
+        "canonical shape",
+        "future timestamps",
+        "no checksum token",
         "atomic rename",
         "read-only",
         "re-exec",
@@ -826,6 +842,8 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
         "fake release server",
         "PTY",
         "RLT_AUTO_UPDATE_FORCE",
+        "isolated `PATH`",
+        "tests/common/host_tools.rs",
         "no signatures",
         "GitHub API",
         "rate limit",
@@ -853,6 +871,10 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
             "ADR-0008 should contain '{required}'"
         );
     }
+    assert!(
+        !adr8.contains("no runtime tool dependencies"),
+        "ADR-0008 must acknowledge the host tar/xz extraction requirement"
+    );
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::archive;
+use common::host_tools::find_host_tool;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -67,18 +68,6 @@ fn assert_failure(output: &Output) {
         stdout(output),
         stderr(output)
     );
-}
-
-fn find_host_tool(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| {
-            candidate.is_file()
-                && fs::metadata(candidate)
-                    .map(|meta| meta.permissions().mode() & 0o111 != 0)
-                    .unwrap_or(false)
-        })
 }
 
 fn resolve_required_host_tools() -> BTreeMap<String, PathBuf> {

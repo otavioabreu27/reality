@@ -12,7 +12,7 @@ use crate::provider::{
     display_provider_metadata, ensure_provider_consent, resolve_provider_package,
     store_provider_package, ProviderConsentContext, ProviderPackage,
 };
-use crate::rules::sha256_hex;
+use crate::rules::sha256_content_hash;
 use crate::store::store_skill_dir_txn;
 use crate::store_txn::StoreTxn;
 use crate::ui::Ui;
@@ -148,7 +148,7 @@ pub(crate) fn prepare_reality<U: Ui>(
                 let stored_path = paths
                     .reality_rules_dir(target_name)
                     .join(format!("{}.md", rule.slug));
-                let content_hash = sha256_hex(&bytes);
+                let content_hash = sha256_content_hash(&bytes);
                 stored_rule_contents.push((rule.slug.clone(), bytes));
                 RuleEntry {
                     slug: rule.slug.clone(),

@@ -180,21 +180,25 @@ fn release_workflow_triggers_on_v_tags_and_publishes_github_release_only() {
 }
 
 #[test]
-fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
+fn deploy_runbook_reflects_current_release_state_and_next_release_steps() {
     let deploy = read_at_root("docs/deploy.md");
     assert_no_legacy_vocabulary("docs/deploy.md", &deploy);
     let lower = deploy.to_lowercase();
 
     for required in [
-        "otavioabreu27/context-switcher",
         "otavioabreu27/reality",
         CANONICAL_INSTALL_COMMAND,
         PLANNED_REPO_URL,
         "GitHub Actions",
         "workflow_dispatch",
         "v0.1.0",
-        "gh repo rename",
-        "gh repo edit",
+        "v0.2.0",
+        "already-released `v0.1.0` predates Auto-Update",
+        "Auto-Update",
+        "dist-manifest.json",
+        "tar -xJf",
+        "with xz support",
+        "`tar` with xz support",
         "Gatekeeper",
         "Open Anyway",
         "unsigned",
@@ -230,10 +234,18 @@ fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
         .expect("docs/deploy.md should describe the current deployment state");
     let first_step = deploy
         .find("## Step ")
-        .expect("docs/deploy.md should number its deployment steps");
+        .expect("docs/deploy.md should number its release steps");
     assert!(
         current_state < first_step,
-        "the current-state note must appear before any public action step"
+        "the current-state note must appear before any release step"
+    );
+    assert!(
+        lower.contains("tagged and released"),
+        "docs/deploy.md should state that v0.1.0 is already released"
+    );
+    assert!(
+        !lower.contains("no `v0.1.0` tag") && !lower.contains("exists yet"),
+        "docs/deploy.md must not claim v0.1.0 is not released yet"
     );
     assert!(
         !deploy.contains("ghp_"),
@@ -245,12 +257,12 @@ fn deploy_runbook_documents_deferred_public_actions_in_safe_order() {
         .filter(|line| line.starts_with("## Step "))
         .collect();
     let required_steps: [(&str, &[&str]); 4] = [
+        ("verify the current public state", &["verify", "public"]),
+        ("tag and publish the next release", &["tag", "release"]),
         (
-            "rename the repository and make it public",
-            &["rename", "public"],
+            "verify release assets, manifest, and checksums",
+            &["verify", "manifest", "checksums"],
         ),
-        ("activate GitHub Pages", &["pages"]),
-        ("tag and publish v0.1.0", &["v0.1.0"]),
         ("run post-release smoke tests", &["smoke"]),
     ];
     let mut next = 0;

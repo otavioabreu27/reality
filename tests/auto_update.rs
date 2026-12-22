@@ -9,16 +9,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use common::archive;
 use common::fake_release::{
     archive_for, assert_only_expected_release_requests, fake_rlt_script, host_target,
-    manifest_json, publish_archive, publish_release, release_target_path, request_targets,
-    set_manifest,
+    manifest_json, manifest_target_path, publish_archive, publish_release, release_request_paths,
+    release_request_paths_with_sum, release_target_path, request_targets, set_manifest,
 };
 use common::fake_skillmd::{assert_only_get_requests, dynamic_server, set_route, FakeResponse};
+use common::host_tools;
 use common::pty::{run_in_pty, PtyOutput};
-use common::TestEnv;
+use common::{
+    retry_etxtbsy, TestEnv, AUTO_UPDATE_CHECK_INTERVAL_SECS, AUTO_UPDATE_LOCK_FILE,
+    AUTO_UPDATE_STATE_FILE,
+};
 use serde_json::{json, Value};
 use tempfile::TempDir;
-
-const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -38,7 +40,7 @@ fn file_mode(path: &Path) -> u32 {
 }
 
 fn state_path(env: &TestEnv) -> PathBuf {
-    env.data_home.join("reality/update-check.json")
+    env.data_home.join(AUTO_UPDATE_STATE_FILE)
 }
 
 fn write_raw_cache(env: &TestEnv, raw: &str) {
@@ -67,6 +69,7 @@ struct BinFixture {
     _tmp: TempDir,
     dir: PathBuf,
     bin: PathBuf,
+    tools: PathBuf,
 }
 
 impl BinFixture {
@@ -77,10 +80,13 @@ impl BinFixture {
         let bin = dir.join("rlt");
         fs::copy(env!("CARGO_BIN_EXE_rlt"), &bin).expect("copy rlt binary under test");
         set_mode(&bin, 0o755);
+        let required = host_tools::resolve_required_tools(&["tar", "xz", "sh"], "Auto-update");
+        let tools = host_tools::create_tool_directory(&tmp.path().join("tools"), &required);
         Self {
             _tmp: tmp,
             dir,
             bin,
+            tools,
         }
     }
 
@@ -89,24 +95,21 @@ impl BinFixture {
     }
 }
 
-fn base_command(bin: &Path, env: &TestEnv, base_url: &str) -> StdCommand {
-    let mut command = StdCommand::new(bin);
+fn base_command(fixture: &BinFixture, env: &TestEnv, base_url: &str) -> StdCommand {
+    let mut command = StdCommand::new(&fixture.bin);
     command
+        .env_clear()
         .env("HOME", &env.home)
         .env("XDG_CONFIG_HOME", &env.config_home)
         .env("XDG_DATA_HOME", &env.data_home)
+        .env("PATH", &fixture.tools)
         .env("RLT_RELEASE_BASE_URL", base_url)
-        .env_remove("NO_COLOR")
-        .env_remove("CI")
-        .env_remove("RLT_NO_AUTO_UPDATE")
-        .env_remove("RLT_AUTO_UPDATE_FORCE")
-        .env_remove("RLT_SELF_UPDATED")
         .current_dir(&env.home);
     command
 }
 
-fn forced_command(bin: &Path, env: &TestEnv, base_url: &str) -> StdCommand {
-    let mut command = base_command(bin, env, base_url);
+fn forced_command(fixture: &BinFixture, env: &TestEnv, base_url: &str) -> StdCommand {
+    let mut command = base_command(fixture, env, base_url);
     command.env("RLT_AUTO_UPDATE_FORCE", "1");
     command
 }
@@ -117,16 +120,7 @@ fn run_pty(mut command: StdCommand, args: &[&str]) -> PtyOutput {
 }
 
 fn run_output(mut command: StdCommand) -> std::process::Output {
-    for _ in 0..50 {
-        match command.output() {
-            Ok(output) => return output,
-            Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(err) => panic!("failed to run command: {err}"),
-        }
-    }
-    panic!("failed to run command after retrying ETXTBSY");
+    retry_etxtbsy(|| command.output(), "run auto-update test command")
 }
 
 fn assert_normal_list_run(output: &PtyOutput) {
@@ -167,7 +161,7 @@ fn assert_no_update_artifacts(fixture: &BinFixture, env: &TestEnv) {
         }
     }
     assert!(
-        !data_dir.join("update.lock").exists(),
+        !env.data_home.join(AUTO_UPDATE_LOCK_FILE).exists(),
         "auto-update left its lock file behind"
     );
 }
@@ -183,7 +177,7 @@ fn successful_update_replaces_binary_preserves_permissions_and_reexecs_with_same
     let script = fake_rlt_script(marker);
     let published = publish_release(&routes, target, "v0.2.0", &script);
 
-    let mut command = forced_command(&fixture.bin, &env, &server.base_url());
+    let mut command = forced_command(&fixture, &env, &server.base_url());
     // Force must bypass both debug-build and CI gates; NO_COLOR must not affect eligibility.
     command.env("CI", "1").env("NO_COLOR", "1");
     let before = now_unix();
@@ -226,11 +220,7 @@ fn successful_update_replaces_binary_preserves_permissions_and_reexecs_with_same
     );
 
     let requests = server.requests();
-    let allowed = vec![
-        release_target_path("dist-manifest.json"),
-        release_target_path(&published.archive_name),
-        release_target_path(&format!("{}.sha256", published.archive_name)),
-    ];
+    let allowed = release_request_paths(&published.archive_name);
     assert_only_expected_release_requests(&requests, &allowed);
     assert_eq!(request_targets(&requests).len(), 3);
     assert_no_update_artifacts(&fixture, &env);
@@ -247,7 +237,7 @@ fn fresh_cache_skips_network_request_without_updating() {
     publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
     write_raw_cache(&env, &format!("{{\"last_checked\":{}}}", now_unix()));
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
 
     assert_normal_list_run(&output);
@@ -268,12 +258,18 @@ fn corrupt_stale_and_future_cache_trigger_one_check_then_cache_suppresses_second
             "stale",
             format!(
                 "{{\"last_checked\":{}}}",
-                now_unix() - CHECK_INTERVAL_SECS - 60
+                now_unix() - AUTO_UPDATE_CHECK_INTERVAL_SECS - 60
             ),
         ),
         (
             "future",
             format!("{{\"last_checked\":{}}}", now_unix() + 3600),
+        ),
+        ("unrelated", "{\"unrelated\":true}".to_string()),
+        ("alias-key", format!("{{\"checked_at\":{}}}", now_unix())),
+        (
+            "string-timestamp",
+            format!("{{\"last_checked\":\"{}\"}}", now_unix()),
         ),
     ];
 
@@ -291,7 +287,7 @@ fn corrupt_stale_and_future_cache_trigger_one_check_then_cache_suppresses_second
         );
         write_raw_cache(&env, &initial_cache);
 
-        let first_command = forced_command(&fixture.bin, &env, &server.base_url());
+        let first_command = forced_command(&fixture, &env, &server.base_url());
         let first = run_pty(first_command, &["list"]);
         assert_normal_list_run(&first);
         let requests_after_first = server.requests().len();
@@ -306,7 +302,7 @@ fn corrupt_stale_and_future_cache_trigger_one_check_then_cache_suppresses_second
         );
         assert_eq!(fixture.bytes(), original);
 
-        let second_command = forced_command(&fixture.bin, &env, &server.base_url());
+        let second_command = forced_command(&fixture, &env, &server.base_url());
         let second = run_pty(second_command, &["list"]);
         assert_normal_list_run(&second);
         assert_eq!(
@@ -330,7 +326,7 @@ fn cache_write_failure_does_not_break_update_or_command_output() {
     let script = fake_rlt_script(marker);
     let published = publish_release(&routes, target, "v0.2.0", &script);
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
 
     assert!(
@@ -344,11 +340,7 @@ fn cache_write_failure_does_not_break_update_or_command_output() {
         output.output
     );
     assert_eq!(fs::read(&fixture.bin).unwrap(), script.as_bytes());
-    let allowed = vec![
-        release_target_path("dist-manifest.json"),
-        release_target_path(&published.archive_name),
-        release_target_path(&format!("{}.sha256", published.archive_name)),
-    ];
+    let allowed = release_request_paths(&published.archive_name);
     assert_only_expected_release_requests(&server.requests(), &allowed);
     assert_no_update_artifacts(&fixture, &env);
 }
@@ -367,7 +359,7 @@ fn unwritable_data_directory_skips_update_silently() {
     let marker = "UNWRITABLE_DATA_MUST_NOT_RUN";
     publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
     set_mode(&data_dir, 0o755);
 
@@ -394,7 +386,7 @@ fn read_only_binary_directory_skips_update_safely() {
     let script = fake_rlt_script(marker);
     publish_release(&routes, target, "v0.2.0", &script);
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
     set_mode(&fixture.dir, 0o755);
 
@@ -413,7 +405,7 @@ fn read_only_binary_directory_skips_update_safely() {
     assert_only_get_requests(&requests);
     assert_eq!(
         request_targets(&requests).first().map(String::as_str),
-        Some(release_target_path("dist-manifest.json").as_str())
+        Some(manifest_target_path().as_str())
     );
     assert_no_update_artifacts(&fixture, &env);
 }
@@ -455,10 +447,10 @@ fn non_newer_prerelease_and_malformed_manifests_are_skipped() {
         let fixture = BinFixture::new();
         let original = fixture.bytes();
         let (server, routes) = dynamic_server();
-        let manifest_path = release_target_path("dist-manifest.json");
+        let manifest_path = manifest_target_path();
         set_route(&routes, &manifest_path, response);
 
-        let command = forced_command(&fixture.bin, &env, &server.base_url());
+        let command = forced_command(&fixture, &env, &server.base_url());
         let output = run_pty(command, &["list"]);
 
         assert_normal_list_run(&output);
@@ -494,11 +486,10 @@ fn follows_bounded_redirects_for_manifest_and_archive() {
     let script = fake_rlt_script(marker);
     let published = publish_release(&routes, target, "v0.2.0", &script);
 
-    let standard_manifest = release_target_path("dist-manifest.json");
+    let standard_manifest = manifest_target_path();
     let mirror_manifest = "/mirror/dist-manifest.json".to_string();
     let standard_archive = release_target_path(&published.archive_name);
     let mirror_archive = format!("/mirror/{}", published.archive_name);
-    let sidecar = release_target_path(&format!("{}.sha256", published.archive_name));
 
     set_route(
         &routes,
@@ -521,7 +512,7 @@ fn follows_bounded_redirects_for_manifest_and_archive() {
         FakeResponse::bytes(published.archive_bytes.clone()),
     );
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
 
     assert!(
@@ -536,13 +527,8 @@ fn follows_bounded_redirects_for_manifest_and_archive() {
     );
     assert_eq!(fs::read(&fixture.bin).unwrap(), script.as_bytes());
     let requests = server.requests();
-    let allowed = vec![
-        standard_manifest,
-        mirror_manifest,
-        standard_archive,
-        mirror_archive,
-        sidecar,
-    ];
+    let mut allowed = release_request_paths(&published.archive_name);
+    allowed.extend([mirror_manifest, mirror_archive]);
     assert_only_expected_release_requests(&requests, &allowed);
     assert_eq!(requests.len(), 5);
     assert_no_update_artifacts(&fixture, &env);
@@ -555,14 +541,14 @@ fn redirect_loop_and_unsupported_redirect_scheme_abort_safely() {
     let fixture = BinFixture::new();
     let original = fixture.bytes();
     let (server, routes) = dynamic_server();
-    let manifest_path = release_target_path("dist-manifest.json");
+    let manifest_path = manifest_target_path();
     set_route(
         &routes,
         &manifest_path,
         FakeResponse::redirect(302, "/loop"),
     );
     set_route(&routes, "/loop", FakeResponse::redirect(302, "/loop"));
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
     assert_normal_list_run(&output);
     assert_eq!(fixture.bytes(), original);
@@ -581,13 +567,13 @@ fn redirect_loop_and_unsupported_redirect_scheme_abort_safely() {
     let fixture = BinFixture::new();
     let original = fixture.bytes();
     let (server, routes) = dynamic_server();
-    let manifest_path = release_target_path("dist-manifest.json");
+    let manifest_path = manifest_target_path();
     set_route(
         &routes,
         &manifest_path,
         FakeResponse::redirect(302, "file:///etc/passwd"),
     );
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
     assert_normal_list_run(&output);
     assert_eq!(fixture.bytes(), original);
@@ -599,38 +585,114 @@ fn redirect_loop_and_unsupported_redirect_scheme_abort_safely() {
 }
 
 #[test]
-fn verifies_checksum_from_sha256_sum_fallback_when_sidecar_is_absent() {
-    let env = TestEnv::new();
-    let fixture = BinFixture::new();
-    let target = host_target();
-    let (server, routes) = dynamic_server();
-    let marker = "SUM_FALLBACK_UPDATE";
-    let script = fake_rlt_script(marker);
-    set_manifest(&routes, "v0.2.0", false);
-    let archive_bytes = archive_for(target, &script);
-    let published = publish_archive(&routes, target, archive_bytes, false, true);
+fn verifies_checksum_from_sha256_sum_fallback_when_sidecar_is_unavailable_or_empty() {
+    for (label, sidecar_body) in [
+        ("unavailable", None),
+        ("empty", Some(Vec::new())),
+        ("whitespace-only", Some(b" \n\t\n".to_vec())),
+    ] {
+        let env = TestEnv::new();
+        let fixture = BinFixture::new();
+        let target = host_target();
+        let (server, routes) = dynamic_server();
+        let marker = "SUM_FALLBACK_UPDATE";
+        let script = fake_rlt_script(marker);
+        set_manifest(&routes, "v0.2.0", false);
+        let archive_bytes = archive_for(target, &script);
+        let published = publish_archive(&routes, target, archive_bytes, false, true);
+        if let Some(body) = sidecar_body {
+            set_route(
+                &routes,
+                &release_target_path(&format!("{}.sha256", published.archive_name)),
+                FakeResponse::bytes(body),
+            );
+        }
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
-    let output = run_pty(command, &["list"]);
+        let command = forced_command(&fixture, &env, &server.base_url());
+        let output = run_pty(command, &["list"]);
 
-    assert!(
-        output.success(),
-        "sum fallback update should succeed:\n{}",
-        output.output
-    );
-    assert!(output.output.contains(marker));
-    assert_eq!(fs::read(&fixture.bin).unwrap(), script.as_bytes());
-    let requests = server.requests();
-    let allowed = vec![
-        release_target_path("dist-manifest.json"),
-        release_target_path(&published.archive_name),
-        release_target_path(&format!("{}.sha256", published.archive_name)),
-        release_target_path("sha256.sum"),
-    ];
-    assert_only_expected_release_requests(&requests, &allowed);
-    assert_eq!(requests.len(), 4);
-    assert!(request_targets(&requests).contains(&release_target_path("sha256.sum")));
-    assert_no_update_artifacts(&fixture, &env);
+        assert!(
+            output.success(),
+            "{label}: sum fallback update should succeed:\n{}",
+            output.output
+        );
+        assert!(output.output.contains(marker), "{label}");
+        assert_eq!(
+            fs::read(&fixture.bin).unwrap(),
+            script.as_bytes(),
+            "{label}"
+        );
+        let requests = server.requests();
+        let allowed = release_request_paths_with_sum(&published.archive_name);
+        assert_only_expected_release_requests(&requests, &allowed);
+        assert_eq!(
+            requests.len(),
+            4,
+            "{label}: {:?}",
+            request_targets(&requests)
+        );
+        assert!(
+            request_targets(&requests).contains(&release_target_path("sha256.sum")),
+            "{label}"
+        );
+        assert_no_update_artifacts(&fixture, &env);
+    }
+}
+
+#[test]
+fn invalid_or_mismatched_sidecar_does_not_fall_back_to_sha256_sum() {
+    for case in ["malformed", "wrong-length", "mismatch", "invalid-utf8"] {
+        let env = TestEnv::new();
+        let fixture = BinFixture::new();
+        let original = fixture.bytes();
+        let target = host_target();
+        let (server, routes) = dynamic_server();
+        let marker = "INVALID_SIDECAR_MUST_NOT_RUN";
+        let script = fake_rlt_script(marker);
+        let archive_bytes = archive_for(target, &script);
+        set_manifest(&routes, "v0.2.0", false);
+        let published = publish_archive(&routes, target, archive_bytes, false, true);
+        let sidecar_body = match case {
+            "malformed" => b"not-a-valid-checksum\n".to_vec(),
+            "wrong-length" => {
+                format!("{} *{}\n\n", "a".repeat(63), published.archive_name).into_bytes()
+            }
+            "mismatch" => {
+                format!("{} *{}\n\n", "0".repeat(64), published.archive_name).into_bytes()
+            }
+            "invalid-utf8" => vec![0xff, 0xfe, b'\n'],
+            other => panic!("unexpected case {other}"),
+        };
+        set_route(
+            &routes,
+            &release_target_path(&format!("{}.sha256", published.archive_name)),
+            FakeResponse::bytes(sidecar_body),
+        );
+
+        let command = forced_command(&fixture, &env, &server.base_url());
+        let output = run_pty(command, &["list"]);
+
+        assert_normal_list_run(&output);
+        assert!(!output.output.contains(marker), "case {case}");
+        assert_eq!(
+            fixture.bytes(),
+            original,
+            "case {case}: invalid sidecar must leave binary intact"
+        );
+        assert!(
+            state_path(&env).is_file(),
+            "case {case}: check attempt should be cached"
+        );
+        let requests = server.requests();
+        let allowed = release_request_paths(&published.archive_name);
+        assert_only_expected_release_requests(&requests, &allowed);
+        assert!(
+            !request_targets(&requests).contains(&release_target_path("sha256.sum")),
+            "case {case}: invalid sidecar must not fall back to sha256.sum"
+        );
+        assert_eq!(requests.len(), 3, "case {case}");
+        assert_no_update_artifacts(&fixture, &env);
+    }
 }
 
 #[test]
@@ -676,7 +738,7 @@ fn checksum_mismatch_missing_and_malformed_checksums_leave_binary_intact() {
             other => panic!("unexpected case {other}"),
         }
 
-        let command = forced_command(&fixture.bin, &env, &server.base_url());
+        let command = forced_command(&fixture, &env, &server.base_url());
         let output = run_pty(command, &["list"]);
 
         assert_normal_list_run(&output);
@@ -714,7 +776,7 @@ fn unextractable_or_incomplete_archives_leave_binary_intact() {
         set_manifest(&routes, "v0.2.0", false);
         publish_archive(&routes, target, archive_bytes, true, false);
 
-        let command = forced_command(&fixture.bin, &env, &server.base_url());
+        let command = forced_command(&fixture, &env, &server.base_url());
         let output = run_pty(command, &["list"]);
 
         assert_normal_list_run(&output);
@@ -727,6 +789,74 @@ fn unextractable_or_incomplete_archives_leave_binary_intact() {
 }
 
 #[test]
+fn archive_with_non_executable_rlt_does_not_update() {
+    let env = TestEnv::new();
+    let fixture = BinFixture::new();
+    let original = fixture.bytes();
+    let target = host_target();
+    let (server, routes) = dynamic_server();
+    let marker = "NON_EXECUTABLE_RTL_MUST_NOT_RUN";
+    let script = fake_rlt_script(marker);
+    let archive_bytes = archive::tar_xz_binary_with_mode(
+        &format!("reality-{target}/rlt"),
+        script.as_bytes(),
+        0o644,
+    );
+    set_manifest(&routes, "v0.2.0", false);
+    let published = publish_archive(&routes, target, archive_bytes, true, false);
+
+    let command = forced_command(&fixture, &env, &server.base_url());
+    let output = run_pty(command, &["list"]);
+
+    assert_normal_list_run(&output);
+    assert!(!output.output.contains(marker));
+    assert_eq!(
+        fixture.bytes(),
+        original,
+        "non-executable extracted rlt must not replace the binary"
+    );
+    assert!(
+        state_path(&env).is_file(),
+        "check attempt should be cached after validation failure"
+    );
+    let requests = server.requests();
+    let allowed = release_request_paths(&published.archive_name);
+    assert_only_expected_release_requests(&requests, &allowed);
+    assert_eq!(requests.len(), 3);
+    assert_no_update_artifacts(&fixture, &env);
+}
+
+#[test]
+fn missing_tar_in_controlled_path_skips_update_silently() {
+    let env = TestEnv::new();
+    let fixture = BinFixture::new();
+    let original = fixture.bytes();
+    let target = host_target();
+    let (server, routes) = dynamic_server();
+    let marker = "MISSING_TAR_MUST_NOT_RUN";
+    publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
+    let empty_tools = env.home.join("empty-tools");
+    fs::create_dir_all(&empty_tools).expect("create empty tools directory");
+
+    let mut command = forced_command(&fixture, &env, &server.base_url());
+    command.env("PATH", &empty_tools);
+    let output = run_pty(command, &["list"]);
+
+    assert_normal_list_run(&output);
+    assert!(!output.output.contains(marker));
+    assert_eq!(fixture.bytes(), original);
+    assert!(
+        state_path(&env).is_file(),
+        "failed extraction attempt should still be cached"
+    );
+    let requests = server.requests();
+    let allowed = release_request_paths(&format!("reality-{target}.tar.xz"));
+    assert_only_expected_release_requests(&requests, &allowed);
+    assert_eq!(requests.len(), 3);
+    assert_no_update_artifacts(&fixture, &env);
+}
+
+#[test]
 fn http_errors_and_network_failures_are_silent_and_original_command_runs() {
     for (label, response) in [
         ("http-500", FakeResponse::status_bytes(500, b"server error")),
@@ -736,10 +866,10 @@ fn http_errors_and_network_failures_are_silent_and_original_command_runs() {
         let fixture = BinFixture::new();
         let original = fixture.bytes();
         let (server, routes) = dynamic_server();
-        let manifest_path = release_target_path("dist-manifest.json");
+        let manifest_path = manifest_target_path();
         set_route(&routes, &manifest_path, response);
 
-        let command = forced_command(&fixture.bin, &env, &server.base_url());
+        let command = forced_command(&fixture, &env, &server.base_url());
         let output = run_pty(command, &["list"]);
 
         assert_normal_list_run(&output);
@@ -762,7 +892,7 @@ fn http_errors_and_network_failures_are_silent_and_original_command_runs() {
     let server = dynamic_server().0;
     let base_url = server.base_url();
     drop(server);
-    let command = forced_command(&fixture.bin, &env, &base_url);
+    let command = forced_command(&fixture, &env, &base_url);
     let output = run_pty(command, &["list"]);
     assert_normal_list_run(&output);
     assert_eq!(fixture.bytes(), original);
@@ -781,7 +911,7 @@ fn config_auto_update_false_disables_update_even_with_force_and_tty() {
     let marker = "CONFIG_DISABLED_MUST_NOT_RUN";
     publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
 
     assert_normal_list_run(&output);
@@ -803,7 +933,7 @@ fn legacy_config_without_auto_update_defaults_to_enabled() {
     let script = fake_rlt_script(marker);
     publish_release(&routes, target, "v0.2.0", &script);
 
-    let command = forced_command(&fixture.bin, &env, &server.base_url());
+    let command = forced_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
 
     assert!(
@@ -851,34 +981,34 @@ fn env_quiet_json_guard_and_non_tty_gates_block_even_with_force() {
 
         match case {
             GateCase::NoAutoUpdate => {
-                let mut command = forced_command(&fixture.bin, &env, &server.base_url());
+                let mut command = forced_command(&fixture, &env, &server.base_url());
                 command.env("RLT_NO_AUTO_UPDATE", "1");
                 let output = run_pty(command, &["list"]);
                 assert_normal_list_run(&output);
                 assert!(!output.output.contains(marker), "{label}");
             }
             GateCase::Quiet => {
-                let command = forced_command(&fixture.bin, &env, &server.base_url());
+                let command = forced_command(&fixture, &env, &server.base_url());
                 let output = run_pty(command, &["list", "--quiet"]);
                 assert!(output.success(), "{label}:\n{}", output.output);
                 assert!(!output.output.contains(marker), "{label}");
             }
             GateCase::Json => {
-                let command = forced_command(&fixture.bin, &env, &server.base_url());
+                let command = forced_command(&fixture, &env, &server.base_url());
                 let output = run_pty(command, &["list", "--json"]);
                 assert!(output.success(), "{label}:\n{}", output.output);
                 assert!(output.output.contains("[]"), "{label}:\n{}", output.output);
                 assert!(!output.output.contains(marker), "{label}");
             }
             GateCase::Guard => {
-                let mut command = forced_command(&fixture.bin, &env, &server.base_url());
+                let mut command = forced_command(&fixture, &env, &server.base_url());
                 command.env("RLT_SELF_UPDATED", "1");
                 let output = run_pty(command, &["list"]);
                 assert_normal_list_run(&output);
                 assert!(!output.output.contains(marker), "{label}");
             }
             GateCase::NonTty => {
-                let mut command = forced_command(&fixture.bin, &env, &server.base_url());
+                let mut command = forced_command(&fixture, &env, &server.base_url());
                 command.arg("list");
                 let output = run_output(command);
                 assert!(output.status.success(), "{label}");
@@ -926,7 +1056,7 @@ fn debug_build_without_force_skips_even_on_tty() {
     publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
 
     // No RLT_AUTO_UPDATE_FORCE on a debug build inside a PTY.
-    let command = base_command(&fixture.bin, &env, &server.base_url());
+    let command = base_command(&fixture, &env, &server.base_url());
     let output = run_pty(command, &["list"]);
 
     assert_normal_list_run(&output);
@@ -957,7 +1087,7 @@ fn prompt_fast_path_help_version_and_clap_errors_skip_auto_update() {
         let marker = "SKIPPED_PATH_MUST_NOT_RUN";
         publish_release(&routes, target, "v0.2.0", &fake_rlt_script(marker));
 
-        let command = forced_command(&fixture.bin, &env, &server.base_url());
+        let command = forced_command(&fixture, &env, &server.base_url());
         let output = run_pty(command, &args);
 
         assert_eq!(
@@ -989,9 +1119,9 @@ fn concurrent_invocations_serialize_update_and_leave_a_valid_binary() {
     let published = publish_release(&routes, target, "v0.2.0", &script);
 
     let (first, second) = std::thread::scope(|scope| {
-        let mut first = forced_command(&fixture.bin, &env, &server.base_url());
+        let mut first = forced_command(&fixture, &env, &server.base_url());
         first.arg("list");
-        let mut second = forced_command(&fixture.bin, &env, &server.base_url());
+        let mut second = forced_command(&fixture, &env, &server.base_url());
         second.arg("list");
         let handle = scope.spawn(move || run_in_pty(first, "", Duration::from_secs(25)));
         let other = scope.spawn(move || run_in_pty(second, "", Duration::from_secs(25)));
@@ -1018,7 +1148,7 @@ fn concurrent_invocations_serialize_update_and_leave_a_valid_binary() {
     assert_eq!(file_mode(&fixture.bin), 0o751);
 
     let requests = server.requests();
-    let manifest_path = release_target_path("dist-manifest.json");
+    let manifest_path = manifest_target_path();
     let manifest_count = requests
         .iter()
         .filter(|request| request.target == manifest_path)
@@ -1030,11 +1160,7 @@ fn concurrent_invocations_serialize_update_and_leave_a_valid_binary() {
         request_targets(&requests)
     );
     assert_only_get_requests(&requests);
-    let allowed = vec![
-        manifest_path,
-        release_target_path(&published.archive_name),
-        release_target_path(&format!("{}.sha256", published.archive_name)),
-    ];
+    let allowed = release_request_paths(&published.archive_name);
     assert_only_expected_release_requests(&requests, &allowed);
     assert_no_update_artifacts(&fixture, &env);
 }
