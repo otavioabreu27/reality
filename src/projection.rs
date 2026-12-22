@@ -89,7 +89,20 @@ fn resolve_skill_source(
         crate::domain::SkillSource::LocalStore { .. } | crate::domain::SkillSource::Git { .. } => {
             Some(paths.reality_skills_dir(reality_name).join(&skill.name))
         }
+        crate::domain::SkillSource::Provider { content_hash, .. } => {
+            Some(provider_store_path(paths, &skill.name, content_hash))
+        }
     }
+}
+
+/// Resolve the immutable Skill Store path for a provider-sourced Skill.
+pub(crate) fn provider_store_path(
+    paths: &XdgPaths,
+    skill_name: &str,
+    content_hash: &str,
+) -> PathBuf {
+    let hex = content_hash.strip_prefix("sha256:").unwrap_or(content_hash);
+    paths.store_dir().join("skills").join(skill_name).join(hex)
 }
 
 /// Transactional projection reconciliation for a single workspace.

@@ -27,6 +27,10 @@ use crate::manifest::{create_from_manifest, discover_manifest_path, export_reali
 use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
+use crate::provider::{
+    install_provider_skill, print_provider_provenance, provenance_from_source,
+    provider_provenance_json, ProviderInstallSpec,
+};
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
 use crate::store::{install_local_skill, uninstall_skill};
@@ -159,16 +163,21 @@ pub enum Commands {
         shell: CompletionShell,
     },
 
-    /// Install a skill package from a local directory or Git/GitHub repository.
+    /// Install a skill package from a local directory, Git/GitHub repository, or Skill Provider.
     Install {
-        /// Local skill path or Git spec (`owner/repo[@skill1,skill2][#ref]` or full Git URL).
+        /// Local skill path, Git spec (`owner/repo[@skill1,skill2][#ref]` or full Git URL),
+        /// or Skill Provider locator (`<provider>:<owner>/<name>`, e.g. `skillmd:owner/name`).
         source: String,
         /// Link directly to the authoring directory as an Editable Skill (local paths only).
         #[arg(short, long)]
         editable: bool,
-        /// Install all discovered skills from a multi-skill Git repository without prompting.
+        /// Install all discovered skills from a multi-skill Git repository without prompting
+        /// (Git sources only).
         #[arg(long)]
         all: bool,
+        /// Allow installing a risky Skill Provider package without interactive confirmation.
+        #[arg(long)]
+        allow_untrusted: bool,
         /// Target Reality name (defaults to the Current Reality of the current Workspace).
         #[arg(long, conflicts_with = "global")]
         reality: Option<String>,
@@ -378,6 +387,14 @@ struct PackageJson {
     git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance: Option<serde_json::Value>,
+    #[serde(skip)]
+    provenance_snapshot: Option<crate::domain::ProviderProvenance>,
 }
 
 pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
@@ -466,6 +483,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             source,
             editable,
             all,
+            allow_untrusted,
             reality,
             global,
         } => cmd_install(
@@ -474,6 +492,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             &source,
             editable,
             all,
+            allow_untrusted,
             RealityTarget::from_cli(reality, global),
         ),
         Commands::Update {
@@ -1437,6 +1456,7 @@ fn cmd_install<U: Ui>(
     source: &str,
     editable: bool,
     install_all: bool,
+    allow_untrusted: bool,
     target: RealityTarget,
 ) -> Result<()> {
     let config = paths.load_config()?;
@@ -1447,6 +1467,15 @@ fn cmd_install<U: Ui>(
             cmd_install_local(paths, ui, &local_path, editable, target)
         }
         InstallTarget::Git(spec) => cmd_install_git(paths, ui, spec, editable, install_all, target),
+        InstallTarget::Provider(spec) => cmd_install_provider(
+            paths,
+            ui,
+            spec,
+            editable,
+            install_all,
+            allow_untrusted,
+            target,
+        ),
     }
 }
 
@@ -1645,6 +1674,90 @@ fn cmd_install_git<U: Ui>(
     Ok(())
 }
 
+fn cmd_install_provider<U: Ui>(
+    paths: &XdgPaths,
+    ui: &U,
+    spec: ProviderInstallSpec,
+    editable: bool,
+    install_all: bool,
+    allow_untrusted: bool,
+    target: RealityTarget,
+) -> Result<()> {
+    if editable {
+        anyhow::bail!(
+            "--editable is only supported for local skill paths, not Skill Provider installs"
+        );
+    }
+    if install_all {
+        anyhow::bail!(
+            "--all is only supported for Git repository installs, not Skill Provider installs"
+        );
+    }
+
+    let started = Instant::now();
+    let cwd = env::current_dir().context("failed to determine current directory")?;
+    let reality_name = resolve_target_reality(paths, &cwd, &target)?;
+    let prompter = TerminalPrompter;
+    let outcome = install_provider_skill(
+        paths,
+        &reality_name,
+        &spec,
+        allow_untrusted,
+        ui.is_interactive(),
+        &prompter,
+        ui,
+    )?;
+
+    let refresh = refresh_after_mutation(paths, ui, &reality_name)?;
+    let reports = refresh.workspace_reports;
+    let collisions_out = refresh.collisions_out;
+    let refreshed_global = refresh.global.refreshed;
+
+    if ui.is_json() {
+        let (source_kind, source_path, content_hash) = describe_skill_source(&outcome.entry.source);
+        let payload = serde_json::json!({
+            "reality": reality_name,
+            "name": outcome.entry.name,
+            "description": outcome.entry.description,
+            "source_kind": source_kind,
+            "source_path": source_path,
+            "provider": outcome.provenance.provider,
+            "locator": outcome.provenance.locator,
+            "content_hash": content_hash,
+            "provenance": provider_provenance_json(&outcome.provenance),
+            "risky": outcome.provenance.is_risky(),
+            "reused_cache": outcome.reused_cache,
+            "refreshed_workspaces": reports.len(),
+            "refreshed_global": refreshed_global,
+            "collisions": collisions_out,
+        });
+        ui.emit_json(&serde_json::to_string_pretty(&payload)?);
+    } else {
+        let ws_note = if reports.is_empty() {
+            String::new()
+        } else {
+            format!(" across {} workspace(s)", reports.len())
+        };
+        let cache_note = if outcome.reused_cache {
+            "provider, cached"
+        } else {
+            "provider"
+        };
+        ui.success(
+            &format!(
+                "Installed '{}' into '{}' ({}: {} {}){ws_note}",
+                outcome.entry.name,
+                reality_name,
+                cache_note,
+                outcome.provenance.provider,
+                outcome.provenance.locator
+            ),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
 fn cmd_update<U: Ui>(
     paths: &XdgPaths,
     ui: &U,
@@ -1727,6 +1840,10 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 } => (git_ref.clone(), Some(commit.clone())),
                 _ => (None, None),
             };
+            let provenance_snapshot = provenance_from_source(&s.source);
+            let provider = provenance_snapshot.as_ref().map(|p| p.provider.clone());
+            let locator = provenance_snapshot.as_ref().map(|p| p.locator.clone());
+            let provenance = provenance_snapshot.as_ref().map(provider_provenance_json);
             PackageJson {
                 name: s.name,
                 description: s.description,
@@ -1735,6 +1852,10 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 content_hash,
                 git_ref,
                 commit,
+                provider,
+                locator,
+                provenance,
+                provenance_snapshot,
             }
         })
         .collect();
@@ -1757,13 +1878,20 @@ fn cmd_packages<U: Ui>(paths: &XdgPaths, ui: &U, target: RealityTarget) -> Resul
                 Some(sha) => format!("git@{}", short_sha(sha)),
                 None => "git".to_string(),
             },
+            "provider" => match &pkg.provider {
+                Some(provider) => format!("provider:{provider}"),
+                None => "provider".to_string(),
+            },
             other => other.to_string(),
         };
-        let desc = pkg.description.unwrap_or_default();
+        let desc = pkg.description.clone().unwrap_or_default();
         if desc.is_empty() {
             ui.println(&format!("{}  [{}]", pkg.name, kind_label));
         } else {
             ui.println(&format!("{}  [{}]  {}", pkg.name, kind_label, desc));
+        }
+        if let Some(provenance) = &pkg.provenance_snapshot {
+            print_provider_provenance(ui, provenance);
         }
     }
     Ok(())
@@ -1922,5 +2050,15 @@ fn describe_skill_source(source: &SkillSource) -> (String, Option<String>, Optio
         SkillSource::Git {
             url, content_hash, ..
         } => ("git".to_string(), Some(url.clone()), content_hash.clone()),
+        SkillSource::Provider {
+            provider,
+            locator,
+            content_hash,
+            ..
+        } => (
+            "provider".to_string(),
+            Some(format!("{provider}:{locator}")),
+            Some(content_hash.clone()),
+        ),
     }
 }

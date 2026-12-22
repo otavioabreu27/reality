@@ -458,6 +458,13 @@ fn check_reality_sources(
                     .unwrap_or_else(|| paths.reality_skills_dir(&reality.name).join(&skill.name)),
                 "Reinstall the skill into the reality to restore its store entry.",
             ),
+            SkillSource::Provider { content_hash, .. } => (
+                "missing_store_skill",
+                skill.resolved_path.clone().unwrap_or_else(|| {
+                    crate::projection::provider_store_path(paths, &skill.name, content_hash)
+                }),
+                "Reinstall the provider Skill into the reality to restore its store entry.",
+            ),
         };
 
         if source_path.exists() {

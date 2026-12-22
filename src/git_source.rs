@@ -10,15 +10,17 @@ use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
 use crate::domain::{write_atomic, RealityManifest, SkillEntry, SkillSource};
+use crate::provider::{parse_provider_scheme, ProviderInstallSpec};
 use crate::store::{store_skill_dir_txn, validate_skill_dir};
 use crate::store_txn::StoreTxn;
 use crate::ui::{Prompter, Ui};
 
-/// Parsed installation target: either a local filesystem path or a Git repository spec.
+/// Parsed installation target: local filesystem path, Git repository spec, or Skill Provider source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallTarget {
     LocalPath(PathBuf),
     Git(GitSkillSpec),
+    Provider(ProviderInstallSpec),
 }
 
 /// Parsed Git/GitHub skill installation specification:
@@ -98,12 +100,35 @@ pub fn classify_install_target(raw: &str, base_url: &str) -> Result<InstallTarge
         bail!("install target cannot be empty");
     }
 
-    // Explicit local path prefixes or existing filesystem paths always win.
-    if is_explicit_local_path(trimmed) || Path::new(trimmed).exists() {
+    // Explicit local path prefixes always win.
+    if is_explicit_local_path(trimmed) || is_windows_drive_path(trimmed) {
         return Ok(InstallTarget::LocalPath(PathBuf::from(trimmed)));
     }
 
-    if is_full_git_url(trimmed) || looks_like_github_shorthand(trimmed) {
+    // Full Git URLs are unambiguous (and contain a scheme colon).
+    if is_full_git_url(trimmed) {
+        let spec = parse_git_spec(trimmed, base_url)?;
+        return Ok(InstallTarget::Git(spec));
+    }
+
+    // Explicit Skill Provider schemes take precedence over local-path fallback.
+    // Parse the untrimmed argument so whitespace in the locator is rejected, not normalized.
+    let provider_candidate = raw.trim_start();
+    if let Some(provider) = parse_provider_scheme(provider_candidate)? {
+        if raw != provider_candidate {
+            bail!(
+                "invalid Skill Provider locator '{}': leading whitespace is not allowed",
+                provider_candidate
+            );
+        }
+        return Ok(InstallTarget::Provider(provider));
+    }
+
+    if trimmed.contains('\\') || Path::new(trimmed).exists() {
+        return Ok(InstallTarget::LocalPath(PathBuf::from(trimmed)));
+    }
+
+    if looks_like_github_shorthand(trimmed) {
         let spec = parse_git_spec(trimmed, base_url)?;
         return Ok(InstallTarget::Git(spec));
     }
@@ -119,7 +144,14 @@ fn is_explicit_local_path(s: &str) -> bool {
         || s == "."
         || s == ".."
         || s.starts_with("~/")
-        || s.contains('\\')
+}
+
+fn is_windows_drive_path(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
 fn is_full_git_url(s: &str) -> bool {
