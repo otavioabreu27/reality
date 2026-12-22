@@ -12,8 +12,9 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::process::{Command, ExitStatus, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
+
+use super::retry_etxtbsy;
 
 pub struct PtyOutput {
     pub status: ExitStatus,
@@ -53,9 +54,10 @@ fn open_pty_pair() -> io::Result<(File, File)> {
 /// the child exits or `timeout` elapses.
 pub fn run_in_pty(mut command: Command, input: &str, timeout: Duration) -> PtyOutput {
     let (master, slave) = open_pty_pair().expect("open pseudo-terminal");
-    let mut child = {
-        let mut attempts = 0;
-        loop {
+    let mut child = retry_etxtbsy(
+        || {
+            // Parallel tests copy/replace binaries; another thread's fork can briefly
+            // keep a write descriptor open until its exec closes it.
             command
                 .stdin(Stdio::from(
                     slave.try_clone().expect("clone PTY slave for stdin"),
@@ -66,18 +68,10 @@ pub fn run_in_pty(mut command: Command, input: &str, timeout: Duration) -> PtyOu
                 .stderr(Stdio::from(
                     slave.try_clone().expect("clone PTY slave for stderr"),
                 ));
-            match command.spawn() {
-                Ok(child) => break child,
-                // Parallel tests copy/replace binaries; another thread's fork can briefly
-                // keep a write descriptor open until its exec closes it.
-                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && attempts < 50 => {
-                    attempts += 1;
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(err) => panic!("spawn rlt in PTY: {err:?}"),
-            }
-        }
-    };
+            command.spawn()
+        },
+        "spawn rlt in PTY",
+    );
     // Drop the command so the parent's copies of the PTY slave descriptors are closed;
     // otherwise the master never observes EOF after the child exits.
     drop(command);

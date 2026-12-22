@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{write_atomic, AgentTarget};
 
+pub const UPDATE_STATE_FILE_NAME: &str = "update-check.json";
+pub const UPDATE_LOCK_FILE_NAME: &str = "update.lock";
+
 /// Standard XDG base directory layout for `rlt`.
 ///
 /// Honors `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `HOME` for hermetic testing
@@ -94,12 +97,12 @@ impl XdgPaths {
 
     /// Auto-update check state file (`$XDG_DATA_HOME/reality/update-check.json`).
     pub fn update_state_file(&self) -> PathBuf {
-        self.data_dir.join(crate::update::UPDATE_STATE_FILE_NAME)
+        self.data_dir.join(UPDATE_STATE_FILE_NAME)
     }
 
     /// Best-effort auto-update concurrency lock (`$XDG_DATA_HOME/reality/update.lock`).
     pub fn update_lock_file(&self) -> PathBuf {
-        self.data_dir.join(crate::update::UPDATE_LOCK_FILE_NAME)
+        self.data_dir.join(UPDATE_LOCK_FILE_NAME)
     }
 
     /// Ensure core data directories exist on disk.

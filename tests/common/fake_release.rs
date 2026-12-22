@@ -33,6 +33,27 @@ pub fn release_target_path(name: &str) -> String {
     format!("/releases/latest/download/{name}")
 }
 
+/// Release download path for the stable release manifest.
+pub fn manifest_target_path() -> String {
+    release_target_path("dist-manifest.json")
+}
+
+/// Standard release request targets for a manifest, archive, and sidecar checksum.
+pub fn release_request_paths(archive_name: &str) -> Vec<String> {
+    vec![
+        manifest_target_path(),
+        release_target_path(archive_name),
+        release_target_path(&format!("{archive_name}.sha256")),
+    ]
+}
+
+/// Standard release request targets when checksum lookup falls back to `sha256.sum`.
+pub fn release_request_paths_with_sum(archive_name: &str) -> Vec<String> {
+    let mut paths = release_request_paths(archive_name);
+    paths.push(release_target_path("sha256.sum"));
+    paths
+}
+
 pub fn manifest_json(tag: &str, prerelease: bool) -> Value {
     json!({
         "announcement_tag": tag,
