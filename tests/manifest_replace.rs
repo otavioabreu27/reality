@@ -106,7 +106,7 @@ path = "rules/editable.md"
         dot_ws.join("skills/edit").canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_to_string(dot_ws.join(".agents/rules/rlt-editable.md")).unwrap(),
+        fs::read_to_string(dot_ws.join(".agents/rules/editable.md")).unwrap(),
         "# Editable Rule\n\nEditable body\n"
     );
     assert!(env.reality_manifest_path("dot-replaced").is_file());
@@ -145,10 +145,10 @@ content = "# Rule Two\n"
     assert_eq!(status["bound"], true);
     assert_eq!(status["reality"], "dot-replaced");
     assert_eq!(
-        fs::read_to_string(dot_ws.join(".agents/rules/rlt-rule-two.md")).unwrap(),
+        fs::read_to_string(dot_ws.join(".agents/rules/rule-two.md")).unwrap(),
         "# Rule Two\n"
     );
-    assert!(!dot_ws.join(".agents/rules/rlt-editable.md").exists());
+    assert!(!dot_ws.join(".agents/rules/editable.md").exists());
 }
 
 #[test]
@@ -789,8 +789,8 @@ content = "# New Rule\n"
         for stale in [
             ".agents/skills/drop-skill",
             ".claude/skills/drop-skill",
-            ".agents/rules/rlt-drop-rule.md",
-            ".claude/rules/rlt-drop-rule.md",
+            ".agents/rules/drop-rule.md",
+            ".claude/rules/drop-rule.md",
         ] {
             assert!(
                 !projected.contains(&stale),
@@ -806,14 +806,14 @@ content = "# New Rule\n"
         for current in [
             ".agents/skills/keep-skill",
             ".agents/skills/move-skill",
-            ".agents/rules/rlt-keep-rule.md",
-            ".agents/rules/rlt-edit-rule.md",
-            ".agents/rules/rlt-new-rule.md",
+            ".agents/rules/keep-rule.md",
+            ".agents/rules/edit-rule.md",
+            ".agents/rules/new-rule.md",
             ".claude/skills/keep-skill",
             ".claude/skills/move-skill",
-            ".claude/rules/rlt-keep-rule.md",
-            ".claude/rules/rlt-edit-rule.md",
-            ".claude/rules/rlt-new-rule.md",
+            ".claude/rules/keep-rule.md",
+            ".claude/rules/edit-rule.md",
+            ".claude/rules/new-rule.md",
             ".claude/skills/collide-skill",
         ] {
             assert!(
@@ -832,15 +832,15 @@ content = "# New Rule\n"
             project.join("skills/move-b").canonicalize().unwrap()
         );
         assert_eq!(
-            fs::read_to_string(ws.join(".agents/rules/rlt-keep-rule.md")).unwrap(),
+            fs::read_to_string(ws.join(".agents/rules/keep-rule.md")).unwrap(),
             "# Keep Rule v2\n"
         );
         assert_eq!(
-            fs::read_link(ws.join(".agents/rules/rlt-edit-rule.md")).unwrap(),
+            fs::read_link(ws.join(".agents/rules/edit-rule.md")).unwrap(),
             project.join("rules/edit-b.md").canonicalize().unwrap()
         );
         assert_eq!(
-            fs::read_to_string(ws.join(".agents/rules/rlt-new-rule.md")).unwrap(),
+            fs::read_to_string(ws.join(".agents/rules/new-rule.md")).unwrap(),
             "# New Rule\n"
         );
         let exclude = env.read_git_exclude(ws);
@@ -900,8 +900,8 @@ content = "# New Rule\n"
     for stale in [
         ".agents/skills/drop-skill",
         ".claude/skills/drop-skill",
-        ".agents/rules/rlt-drop-rule.md",
-        ".claude/rules/rlt-drop-rule.md",
+        ".agents/rules/drop-rule.md",
+        ".claude/rules/drop-rule.md",
     ] {
         assert!(
             !global_projected.contains(&stale),
@@ -915,9 +915,9 @@ content = "# New Rule\n"
     for current in [
         ".agents/skills/keep-skill",
         ".claude/skills/keep-skill",
-        ".agents/rules/rlt-keep-rule.md",
-        ".claude/rules/rlt-edit-rule.md",
-        ".agents/rules/rlt-new-rule.md",
+        ".agents/rules/keep-rule.md",
+        ".claude/rules/edit-rule.md",
+        ".agents/rules/new-rule.md",
     ] {
         assert!(
             global_projected.contains(&current),
@@ -930,7 +930,7 @@ content = "# New Rule\n"
             .contains("# Keep v2")
     );
     assert_eq!(
-        fs::read_to_string(env.home.join(".agents/rules/rlt-keep-rule.md")).unwrap(),
+        fs::read_to_string(env.home.join(".agents/rules/keep-rule.md")).unwrap(),
         "# Keep Rule v2\n"
     );
     assert!(
@@ -1067,11 +1067,10 @@ path = "rules/edit.md"
     let status_two_before = workspace_status(&env, &ws_two);
     let global_before = global_status(&env);
     let ws_alpha_before = fs::read_to_string(ws_one.join(".agents/skills/alpha/SKILL.md")).unwrap();
-    let ws_rule_before = fs::read_to_string(ws_one.join(".agents/rules/rlt-stored.md")).unwrap();
+    let ws_rule_before = fs::read_to_string(ws_one.join(".agents/rules/stored.md")).unwrap();
     let global_alpha_before =
         fs::read_to_string(env.home.join(".agents/skills/alpha/SKILL.md")).unwrap();
-    let global_rule_before =
-        fs::read_to_string(env.home.join(".agents/rules/rlt-stored.md")).unwrap();
+    let global_rule_before = fs::read_to_string(env.home.join(".agents/rules/stored.md")).unwrap();
 
     let cases: Vec<(&str, String, &[&str])> = vec![
         (
@@ -1192,7 +1191,7 @@ path = "rules/edit.md"
             "{label}"
         );
         assert_eq!(
-            fs::read_to_string(ws_one.join(".agents/rules/rlt-stored.md")).unwrap(),
+            fs::read_to_string(ws_one.join(".agents/rules/stored.md")).unwrap(),
             ws_rule_before,
             "{label}"
         );
@@ -1202,7 +1201,7 @@ path = "rules/edit.md"
             "{label}"
         );
         assert_eq!(
-            fs::read_to_string(env.home.join(".agents/rules/rlt-stored.md")).unwrap(),
+            fs::read_to_string(env.home.join(".agents/rules/stored.md")).unwrap(),
             global_rule_before,
             "{label}"
         );

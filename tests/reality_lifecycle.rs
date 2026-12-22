@@ -121,7 +121,7 @@ fn use_status_and_clean_git_exclude() {
     assert_eq!(unbound["bound"], false);
     assert!(unbound["reality"].is_null());
 
-    // Shift the workspace to the Reality with default targets (agents, claude).
+    // Shift the workspace to the Reality with all built-in default targets.
     env.rlt()
         .current_dir(&ws)
         .args(["shift", "work"])
@@ -148,7 +148,10 @@ fn use_status_and_clean_git_exclude() {
     let status: Value = serde_json::from_slice(&status_out.get_output().stdout).unwrap();
     assert_eq!(status["bound"], true);
     assert_eq!(status["reality"], "work");
-    assert_eq!(status["targets"], serde_json::json!(["agents", "claude"]));
+    assert_eq!(
+        status["targets"],
+        serde_json::json!(["agents", "claude", "codex", "gemini", "deepseek", "cursor"])
+    );
 
     // Shift with explicit --target override.
     env.rlt()
@@ -522,16 +525,16 @@ fn projection_engine_projects_symlinks_protects_git_tracked_and_fans_out() {
         "repo-owned\n"
     );
     assert!(ws1.join(".claude/skills/demo").is_symlink());
-    assert!(ws1.join(".agents/rules/rlt-concise.md").is_symlink());
-    assert!(ws1.join(".claude/rules/rlt-concise.md").is_symlink());
+    assert!(ws1.join(".agents/rules/concise.md").is_symlink());
+    assert!(ws1.join(".claude/rules/concise.md").is_symlink());
     assert!(env.read_git_exclude(&ws1).contains("*.local"));
     env.assert_git_clean(&ws1);
 
     // ws2: all 4 symlinks projected cleanly.
     assert!(ws2.join(".agents/skills/demo").is_symlink());
     assert!(ws2.join(".claude/skills/demo").is_symlink());
-    assert!(ws2.join(".agents/rules/rlt-concise.md").is_symlink());
-    assert!(ws2.join(".claude/rules/rlt-concise.md").is_symlink());
+    assert!(ws2.join(".agents/rules/concise.md").is_symlink());
+    assert!(ws2.join(".claude/rules/concise.md").is_symlink());
     env.assert_git_clean(&ws2);
 
     // Shifting ws2 to an empty Reality removes all previously projected symlinks cleanly.
@@ -543,16 +546,20 @@ fn projection_engine_projects_symlinks_protects_git_tracked_and_fans_out() {
         .success();
     assert!(!Path::new(&ws2.join(".agents/skills/demo")).exists());
     assert!(!Path::new(&ws2.join(".claude/skills/demo")).exists());
-    assert!(!Path::new(&ws2.join(".agents/rules/rlt-concise.md")).exists());
-    assert!(!Path::new(&ws2.join(".claude/rules/rlt-concise.md")).exists());
+    assert!(!Path::new(&ws2.join(".agents/rules/concise.md")).exists());
+    assert!(!Path::new(&ws2.join(".claude/rules/concise.md")).exists());
     env.assert_git_clean(&ws2);
 
-    // Direct reconcile_workspace call for codex-override target synthesizes AGENTS.override.md.
-    let report =
-        reconcile_workspace(&paths, &manifest, &ws2, &[AgentTarget::CodexOverride], None).unwrap();
+    // Direct reconcile_workspace call for the codex target synthesizes AGENTS.override.md.
+    let codex = AgentTarget::parse("codex").unwrap();
+    let report = reconcile_workspace(&paths, &manifest, &ws2, &[codex], None).unwrap();
     assert_eq!(
         report.projected_paths,
-        vec!["AGENTS.override.md".to_string()]
+        vec![
+            ".agents/skills/demo".to_string(),
+            "AGENTS.override.md".to_string()
+        ]
     );
+    assert!(ws2.join(".agents/skills/demo").is_symlink());
     assert!(ws2.join("AGENTS.override.md").is_file());
 }

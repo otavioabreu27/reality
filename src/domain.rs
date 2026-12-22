@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
-use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::XdgPaths;
+
+pub use crate::targets::AgentTarget;
 
 /// Canonical user-facing label for the explicit machine-wide scope.
 pub const GLOBAL_SCOPE_LABEL: &str = "Global Scope";
@@ -51,46 +51,6 @@ pub enum DomainError {
         count: usize,
         list: String,
     },
-}
-
-/// Supported AI coding agent runtime targets.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ValueEnum,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum AgentTarget {
-    /// `.agents`-compatible agents (`.agents/skills/`, `.agents/rules/`).
-    Agents,
-    /// Claude Code (`.claude/skills/`, `.claude/rules/`).
-    Claude,
-    /// Opt-in Codex local override instruction file synthesis.
-    #[value(name = "codex-override")]
-    CodexOverride,
-}
-
-impl AgentTarget {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            AgentTarget::Agents => "agents",
-            AgentTarget::Claude => "claude",
-            AgentTarget::CodexOverride => "codex-override",
-        }
-    }
-
-    /// Base dot-directory name for skill/rule projections inside a workspace.
-    pub fn dot_dir(&self) -> Option<&'static str> {
-        match self {
-            AgentTarget::Agents => Some(".agents"),
-            AgentTarget::Claude => Some(".claude"),
-            AgentTarget::CodexOverride => None,
-        }
-    }
-}
-
-impl fmt::Display for AgentTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 /// Validate a Reality name.

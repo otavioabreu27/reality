@@ -461,12 +461,12 @@ fn create_manifest_and_dot_with_shift_project_content_into_workspace() {
     for expected in [
         ".agents/skills/local-skill",
         ".agents/skills/edit-skill",
-        ".agents/rules/rlt-inline.md",
-        ".agents/rules/rlt-editable-rule.md",
+        ".agents/rules/inline.md",
+        ".agents/rules/editable-rule.md",
         ".claude/skills/local-skill",
         ".claude/skills/edit-skill",
-        ".claude/rules/rlt-inline.md",
-        ".claude/rules/rlt-editable-rule.md",
+        ".claude/rules/inline.md",
+        ".claude/rules/editable-rule.md",
     ] {
         assert!(
             projected.contains(&expected),
@@ -483,11 +483,11 @@ fn create_manifest_and_dot_with_shift_project_content_into_workspace() {
         project.join("skills/edit").canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_to_string(ws.join(".agents/rules/rlt-inline.md")).unwrap(),
+        fs::read_to_string(ws.join(".agents/rules/inline.md")).unwrap(),
         "# Inline Rule\n\nInline body\n"
     );
     assert_eq!(
-        fs::read_link(ws.join(".agents/rules/rlt-editable-rule.md")).unwrap(),
+        fs::read_link(ws.join(".agents/rules/editable-rule.md")).unwrap(),
         project
             .join("rules/editable-rule.md")
             .canonicalize()

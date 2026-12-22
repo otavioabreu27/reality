@@ -11,14 +11,15 @@ use crate::config::XdgPaths;
 use crate::domain::{
     write_atomic, AgentTarget, BindingsState, RealityManifest, SkillEntry, WorkspaceBinding,
 };
+use crate::targets::{ProjectionScope, RenderContext, RenderedFile, RENDERED_FILE_MARKER};
 
 pub const GIT_EXCLUDE_START: &str = "# >>> rlt managed projection";
 pub const GIT_EXCLUDE_END: &str = "# <<< rlt managed projection";
 
-/// A single desired projected entry relative to a workspace root.
+/// A single desired projected entry relative to a scope root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedEntry {
-    /// Relative path inside the workspace (e.g. `.agents/skills/my-skill`).
+    /// Relative path inside the scope (e.g. `.agents/skills/my-skill`).
     pub rel_path: String,
     /// Target filesystem path for the symlink.
     pub source_path: PathBuf,
@@ -42,38 +43,77 @@ pub struct ReconcileReport {
 }
 
 /// Compute desired granular symlink projections for a Reality and target list.
+///
+/// Identical relative paths produced by multiple adapters (for example the shared
+/// `.agents/skills/<name>` layout) are deduplicated while preserving first-seen order.
 pub fn compute_desired_entries(
     paths: &XdgPaths,
     reality: &RealityManifest,
     targets: &[AgentTarget],
 ) -> Vec<ProjectedEntry> {
     let mut entries = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
 
     for target in targets {
-        let Some(dot_dir) = target.dot_dir() else {
-            // `codex-override` is synthesized by the rules slice (#4), not granular symlinks.
-            continue;
-        };
+        let adapter = target.adapter();
 
         for skill in &reality.skills {
             if let Some(src) = resolve_skill_source(paths, &reality.name, skill) {
-                entries.push(ProjectedEntry {
-                    rel_path: format!("{dot_dir}/skills/{}", skill.name),
-                    source_path: src,
-                });
+                let rel_path = adapter.skill_rel_path(&skill.name);
+                if seen.insert(rel_path.clone()) {
+                    entries.push(ProjectedEntry {
+                        rel_path,
+                        source_path: src,
+                    });
+                }
             }
         }
 
         for rule in &reality.rules {
-            let src = crate::rules::resolve_rule_path(paths, &reality.name, rule);
-            entries.push(ProjectedEntry {
-                rel_path: format!("{dot_dir}/rules/rlt-{}.md", rule.slug),
-                source_path: src,
-            });
+            let Some(rel_path) = adapter.rule_rel_path(&rule.slug) else {
+                continue;
+            };
+            if seen.insert(rel_path.clone()) {
+                let src = crate::rules::resolve_rule_path(paths, &reality.name, rule);
+                entries.push(ProjectedEntry {
+                    rel_path,
+                    source_path: src,
+                });
+            }
         }
     }
 
     entries
+}
+
+/// Compute desired managed rendered files (for example Codex's `AGENTS.override.md`).
+///
+/// Adapters that share the same rendered path are deduplicated in first-seen order.
+pub fn compute_desired_rendered_files(
+    paths: &XdgPaths,
+    reality: &RealityManifest,
+    targets: &[AgentTarget],
+    scope: ProjectionScope,
+    scope_root: &Path,
+) -> Result<Vec<RenderedFile>> {
+    let mut files = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let ctx = RenderContext {
+        paths,
+        reality,
+        scope,
+        scope_root,
+    };
+
+    for target in targets {
+        for rendered in target.adapter().rendered_files(&ctx)? {
+            if seen.insert(rendered.rel_path.clone()) {
+                files.push(rendered);
+            }
+        }
+    }
+
+    Ok(files)
 }
 
 fn resolve_skill_source(
@@ -112,6 +152,7 @@ pub(crate) fn provider_store_path(
 /// - Removes any previously managed projected paths no longer desired.
 /// - Refuses to overwrite Git-tracked or unmanaged user files (recording a `Collision`).
 /// - Creates/replaces managed symlinks atomically (temp symlink + rename).
+/// - Writes managed rendered files atomically with the same collision policy.
 /// - Maintains the delimited managed block in `.git/info/exclude` without touching `.gitignore`.
 pub fn reconcile_workspace(
     paths: &XdgPaths,
@@ -121,11 +162,16 @@ pub fn reconcile_workspace(
     previous_binding: Option<&WorkspaceBinding>,
 ) -> Result<ReconcileReport> {
     let desired = compute_desired_entries(paths, reality, targets);
-    let synthesize_codex_override =
-        targets.contains(&AgentTarget::CodexOverride) && !reality.rules.is_empty();
-    let mut desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
-    if synthesize_codex_override {
-        desired_set.insert(crate::rules::CODEX_OVERRIDE_FILE);
+    let rendered = compute_desired_rendered_files(
+        paths,
+        reality,
+        targets,
+        ProjectionScope::Workspace,
+        workspace,
+    )?;
+    let mut desired_set: BTreeSet<String> = desired.iter().map(|e| e.rel_path.clone()).collect();
+    for file in &rendered {
+        desired_set.insert(file.rel_path.clone());
     }
 
     let mut report = ReconcileReport::default();
@@ -135,7 +181,7 @@ pub fn reconcile_workspace(
         for old_rel in &prev.projected_paths {
             if !desired_set.contains(old_rel.as_str()) {
                 let abs = workspace.join(old_rel);
-                if remove_managed_entry(&abs)? {
+                if remove_projected_entry(&abs)? {
                     report.removed.push(old_rel.clone());
                 }
                 cleanup_empty_ancestors(&abs, workspace);
@@ -143,7 +189,7 @@ pub fn reconcile_workspace(
         }
     }
 
-    // 2. Materialize desired entries atomically, respecting collisions.
+    // 2. Materialize desired symlink entries atomically, respecting collisions.
     for entry in desired {
         let abs = workspace.join(&entry.rel_path);
 
@@ -193,33 +239,28 @@ pub fn reconcile_workspace(
         report.projected_paths.push(entry.rel_path);
     }
 
-    // 2b. Synthesize opt-in `AGENTS.override.md` when `codex-override` is enabled.
-    if synthesize_codex_override {
+    // 3. Materialize desired managed rendered files with non-destructive collision handling.
+    for rendered_file in &rendered {
         let was_managed = previous_binding
             .map(|p| {
                 p.projected_paths
                     .iter()
-                    .any(|r| r == crate::rules::CODEX_OVERRIDE_FILE)
+                    .any(|r| r == &rendered_file.rel_path)
             })
             .unwrap_or(false);
-        match crate::rules::reconcile_codex_override(paths, reality, workspace, was_managed)? {
-            crate::rules::CodexOverrideOutcome::Written => {
+        let tracked = is_git_tracked(workspace, &rendered_file.rel_path);
+        match reconcile_rendered_file(workspace, rendered_file, was_managed, tracked)? {
+            RenderedOutcome::Written => {
                 if !was_managed {
-                    report
-                        .added
-                        .push(crate::rules::CODEX_OVERRIDE_FILE.to_string());
+                    report.added.push(rendered_file.rel_path.clone());
                 }
-                report
-                    .projected_paths
-                    .push(crate::rules::CODEX_OVERRIDE_FILE.to_string());
+                report.projected_paths.push(rendered_file.rel_path.clone());
             }
-            crate::rules::CodexOverrideOutcome::SkippedCollision(collision) => {
-                report.collisions.push(collision);
-            }
+            RenderedOutcome::SkippedCollision(collision) => report.collisions.push(collision),
         }
     }
 
-    // 3. Maintain the managed local `.git/info/exclude` block if inside a Git repo.
+    // 4. Maintain the managed local `.git/info/exclude` block if inside a Git repo.
     if let Some(exclude_path) = find_git_info_exclude(workspace) {
         let exclude_entries = compute_exclude_entries(targets, &report.projected_paths);
         write_managed_exclude_block(&exclude_path, &exclude_entries)?;
@@ -229,13 +270,72 @@ pub fn reconcile_workspace(
     Ok(report)
 }
 
+/// Outcome of reconciling a single managed rendered file.
+pub(crate) enum RenderedOutcome {
+    Written,
+    SkippedCollision(Collision),
+}
+
+/// Write or refresh a managed rendered file inside `root`.
+///
+/// Refuses to overwrite Git-tracked paths or existing unmanaged files/symlinks. Existing
+/// managed files (identified by their managed header) are refreshed atomically.
+pub(crate) fn reconcile_rendered_file(
+    root: &Path,
+    rendered_file: &RenderedFile,
+    was_managed: bool,
+    git_tracked: bool,
+) -> Result<RenderedOutcome> {
+    if git_tracked {
+        return Ok(RenderedOutcome::SkippedCollision(Collision {
+            rel_path: rendered_file.rel_path.clone(),
+            reason: "path is tracked in Git".to_string(),
+        }));
+    }
+
+    let abs = root.join(&rendered_file.rel_path);
+    match abs.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if !was_managed {
+                return Ok(RenderedOutcome::SkippedCollision(Collision {
+                    rel_path: rendered_file.rel_path.clone(),
+                    reason: "unmanaged symlink already exists".to_string(),
+                }));
+            }
+        }
+        Ok(meta) if meta.is_dir() => {
+            return Ok(RenderedOutcome::SkippedCollision(Collision {
+                rel_path: rendered_file.rel_path.clone(),
+                reason: "unmanaged file or directory already exists".to_string(),
+            }));
+        }
+        Ok(_) => {
+            let existing = fs::read(&abs).unwrap_or_default();
+            if !existing.starts_with(rendered_file.managed_header.as_bytes()) {
+                return Ok(RenderedOutcome::SkippedCollision(Collision {
+                    rel_path: rendered_file.rel_path.clone(),
+                    reason: format!("unmanaged {} already exists", rendered_file.rel_path),
+                }));
+            }
+        }
+        Err(_) => {}
+    }
+
+    if let Some(parent) = abs.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+    }
+    write_atomic(&abs, &rendered_file.content)?;
+    Ok(RenderedOutcome::Written)
+}
+
 /// Remove all managed projected entries and the local Git exclude block for a workspace.
 pub fn unproject_workspace(workspace: &Path, binding: &WorkspaceBinding) -> Result<Vec<String>> {
     let mut removed = Vec::new();
 
     for rel in &binding.projected_paths {
         let abs = workspace.join(rel);
-        if remove_managed_entry(&abs)? {
+        if remove_projected_entry(&abs)? {
             removed.push(rel.clone());
         }
         cleanup_empty_ancestors(&abs, workspace);
@@ -416,16 +516,34 @@ fn is_symlink(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn remove_managed_entry(path: &Path) -> Result<bool> {
-    if is_symlink(path) || path.is_file() {
+/// Whether a file's content carries the managed rendered-file marker on its first line.
+fn is_managed_rendered_content(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines()
+        .next()
+        .map(|line| line.contains(RENDERED_FILE_MARKER))
+        .unwrap_or(false)
+}
+
+/// Remove a managed projected entry (symlink or generated rendered file) non-destructively.
+pub(crate) fn remove_projected_entry(path: &Path) -> Result<bool> {
+    if is_symlink(path) {
         fs::remove_file(path)
             .with_context(|| format!("failed to remove managed entry {}", path.display()))?;
         return Ok(true);
     }
+    if path.is_file() {
+        let bytes = fs::read(path).unwrap_or_default();
+        if is_managed_rendered_content(&bytes) {
+            fs::remove_file(path)
+                .with_context(|| format!("failed to remove managed entry {}", path.display()))?;
+            return Ok(true);
+        }
+    }
     Ok(false)
 }
 
-fn cleanup_empty_ancestors(path: &Path, stop_at: &Path) {
+pub(crate) fn cleanup_empty_ancestors(path: &Path, stop_at: &Path) {
     let mut current = path.parent();
     while let Some(dir) = current {
         if dir == stop_at || !dir.starts_with(stop_at) {

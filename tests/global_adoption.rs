@@ -172,8 +172,8 @@ fn adopt_sweeps_new_unmanaged_global_artifacts_reconciles_workspace_and_preserve
     // Bound workspace immediately receives projected symlinks for both adopted items.
     assert!(is_symlink(&ws.join(".agents/skills/corp-deploy")));
     assert!(is_symlink(&ws.join(".claude/skills/corp-deploy")));
-    assert!(is_symlink(&ws.join(".agents/rules/rlt-corp-security.md")));
-    assert!(is_symlink(&ws.join(".claude/rules/rlt-corp-security.md")));
+    assert!(is_symlink(&ws.join(".agents/rules/corp-security.md")));
+    assert!(is_symlink(&ws.join(".claude/rules/corp-security.md")));
 }
 
 #[test]
@@ -227,8 +227,8 @@ fn shift_global_projects_with_leakage_warning_updates_prompt_and_off_global_clea
     // Symlinks are projected into both global Agent Target folders.
     assert!(is_symlink(&env.home.join(".agents/skills/git-flow")));
     assert!(is_symlink(&env.home.join(".claude/skills/git-flow")));
-    assert!(is_symlink(&env.home.join(".agents/rules/rlt-concise.md")));
-    assert!(is_symlink(&env.home.join(".claude/rules/rlt-concise.md")));
+    assert!(is_symlink(&env.home.join(".agents/rules/concise.md")));
+    assert!(is_symlink(&env.home.join(".claude/rules/concise.md")));
 
     // `rlt prompt` reflects `global:shared` outside bound workspaces.
     env.rlt()
@@ -260,8 +260,8 @@ fn shift_global_projects_with_leakage_warning_updates_prompt_and_off_global_clea
     );
     assert!(!env.home.join(".agents/skills/git-flow").exists());
     assert!(!env.home.join(".claude/skills/git-flow").exists());
-    assert!(!env.home.join(".agents/rules/rlt-concise.md").exists());
-    assert!(!env.home.join(".claude/rules/rlt-concise.md").exists());
+    assert!(!env.home.join(".agents/rules/concise.md").exists());
+    assert!(!env.home.join(".claude/rules/concise.md").exists());
 
     // `synced/` preserved and prompt is now empty outside workspaces.
     assert!(synced_file.is_file());
@@ -310,16 +310,14 @@ fn global_restore_unprojects_managed_links_and_restores_exact_real_files() {
         .assert()
         .success();
     assert!(is_symlink(&env.home.join(".agents/skills/alpha")));
-    assert!(is_symlink(
-        &env.home.join(".claude/rules/rlt-team-style.md")
-    ));
+    assert!(is_symlink(&env.home.join(".claude/rules/team-style.md")));
 
     // 3. Restore (defaults to `pre-reality-global`): unprojects managed links and restores real files.
     env.rlt().args(["global", "restore"]).assert().success();
 
-    // Managed global symlinks (including `rlt-` prefixed rules) are gone.
-    assert!(!env.home.join(".claude/rules/rlt-team-style.md").exists());
-    assert!(!env.home.join(".agents/rules/rlt-team-style.md").exists());
+    // Managed global symlinks are gone.
+    assert!(!env.home.join(".claude/rules/team-style.md").exists());
+    assert!(!env.home.join(".agents/rules/team-style.md").exists());
     assert!(!env.home.join(".claude/skills/alpha").exists());
     assert!(!env.home.join(".agents/skills/beta").exists());
 

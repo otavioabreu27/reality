@@ -470,7 +470,7 @@ fn doctor_audits_and_repairs_missing_codex_override() {
 
     env.rlt()
         .current_dir(&ws)
-        .args(["shift", "codex-reality", "--target", "codex-override"])
+        .args(["shift", "codex-reality", "--target", "codex"])
         .assert()
         .success();
 

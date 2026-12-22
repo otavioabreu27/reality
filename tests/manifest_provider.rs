@@ -1751,7 +1751,7 @@ content = "# Stored Mixed Rule\n"
         project.join("skills/edit").canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_to_string(ws.join(".agents/rules/rlt-stored.md")).unwrap(),
+        fs::read_to_string(ws.join(".agents/rules/stored.md")).unwrap(),
         "# Stored Mixed Rule\n"
     );
 

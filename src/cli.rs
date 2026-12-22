@@ -113,7 +113,7 @@ pub enum Commands {
         /// Shift the machine-global Global Scope instead of the current Workspace.
         #[arg(long)]
         global: bool,
-        /// Override Agent Targets for this binding (repeatable; `codex-override` is Workspace-only).
+        /// Override Agent Targets for this binding (repeatable; defaults to all built-in targets).
         #[arg(long = "target", value_enum)]
         targets: Vec<AgentTarget>,
     },
@@ -252,7 +252,7 @@ pub enum Commands {
         into: Option<String>,
     },
 
-    /// Manage machine-global snapshot restore for the Global Scope (`~/.agents`, `~/.claude`).
+    /// Manage machine-global snapshot restore for the Global Scope Agent Target directories.
     Global {
         #[command(subcommand)]
         command: GlobalCommands,

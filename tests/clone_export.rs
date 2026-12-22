@@ -173,12 +173,12 @@ fn clone_creates_independent_reality_without_affecting_source_or_bound_workspace
         "# Local\n"
     );
     assert!(ws_source.join(".agents/skills/deploy").is_symlink());
-    assert!(ws_source.join(".agents/rules/rlt-style.md").is_symlink());
+    assert!(ws_source.join(".agents/rules/style.md").is_symlink());
     assert!(!ws_source.join(".agents/skills/extra").exists());
 
     // Clone workspace reflects only the derived changes.
     assert!(!ws_clone.join(".agents/skills/deploy").exists());
-    assert!(!ws_clone.join(".agents/rules/rlt-style.md").exists());
+    assert!(!ws_clone.join(".agents/rules/style.md").exists());
     assert!(ws_clone.join(".agents/skills/extra").is_symlink());
 }
 
@@ -451,9 +451,9 @@ fn export_round_trips_into_create_from_file() {
         .success();
     assert!(ws.join(".agents/skills/deploy").is_symlink());
     assert!(ws.join(".agents/skills/lint").is_symlink());
-    assert!(ws.join(".agents/rules/rlt-style.md").is_symlink());
+    assert!(ws.join(".agents/rules/style.md").is_symlink());
     assert_eq!(
-        fs::read_to_string(ws.join(".agents/rules/rlt-style.md")).unwrap(),
+        fs::read_to_string(ws.join(".agents/rules/style.md")).unwrap(),
         "# Style\n\nCode style body\n"
     );
 
