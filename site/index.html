@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Reality — isolated Skills and Rules for every AI coding Workspace</title>
-  <meta name="description" content="Reality (rlt) keeps AI coding agent Skills and Rules isolated per Workspace. Create a Reality, shift your Workspace into it, and install Skills into the Current Reality.">
+  <title>Reality — isolated Skills, Rules, and Subagents for every AI coding Workspace</title>
+  <meta name="description" content="Reality (rlt) keeps AI coding agent Skills, Rules, and Subagents isolated per Workspace. Create a Reality, shift your Workspace into it, and install Skills, Rules, and Subagents into the Current Reality.">
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
@@ -67,7 +67,7 @@
 
         <div class="hero-bottom">
           <div class="hero-intro">
-            <p class="lede">Reality (<code>rlt</code>) is a command-line tool for AI coding agent Skills and Rules. Keep each Workspace isolated, shift it into a Reality, and project only that Reality&rsquo;s Skills and Rules into the project. Content commands then target the Workspace&rsquo;s Current Reality automatically.</p>
+            <p class="lede">Reality (<code>rlt</code>) is a command-line tool for AI coding agent Skills, Rules, and Subagents. Keep each Workspace isolated, shift it into a Reality, and project only that Reality&rsquo;s Skills, Rules, and Subagents into every built-in Agent Target. Content commands then target the Workspace&rsquo;s Current Reality automatically.</p>
             <div class="hero-actions">
               <a class="button button--primary" href="#install">Install rlt</a>
               <a class="text-link" href="getting-started/">Read the getting-started guide</a>
@@ -106,8 +106,8 @@
     <section class="section section--demo" id="reality-shift" aria-labelledby="reality-shift-title">
       <div class="container">
         <div class="section-head demo-head" data-reveal>
-          <h2 id="reality-shift-title">Your agent sees only this project&rsquo;s Skills and Rules.</h2>
-          <p>Every Workspace has its own Reality, so shifting one project changes only what its agent knows. No Skills or Rules leak in from other projects, no Git changes are made, and other Workspaces stay untouched.</p>
+          <h2 id="reality-shift-title">Your agent sees only this project&rsquo;s Skills, Rules, and Subagents.</h2>
+          <p>Every Workspace has its own Reality, so shifting one project changes only what its agent knows. No Skills, Rules, or Subagents leak in from other projects, no Git changes are made, and other Workspaces stay untouched.</p>
         </div>
         <div class="shift-demo" data-shift-demo>
           <div class="workspace-grid">
@@ -136,6 +136,10 @@
                   <ul class="target-badges" data-target-badges aria-label="Agent Targets">
                     <li class="target-badge"><code>.agents</code></li>
                     <li class="target-badge"><code>.claude</code></li>
+                    <li class="target-badge"><code>.codex</code></li>
+                    <li class="target-badge"><code>.gemini</code></li>
+                    <li class="target-badge"><code>.deepseek</code></li>
+                    <li class="target-badge"><code>.cursor</code></li>
                   </ul>
                 </div>
                 <ul class="agent-sees__chips" data-agent-chips>
@@ -151,6 +155,10 @@
                     <span class="agent-chip__kind">Rule</span>
                     <code class="agent-chip__name">release-checklist</code>
                   </li>
+                  <li class="agent-chip agent-chip--subagent">
+                    <span class="agent-chip__kind">Subagent</span>
+                    <code class="agent-chip__name">reviewer</code>
+                  </li>
                 </ul>
                 <details class="projection-details">
                   <summary class="projection-details__summary">Projection paths</summary>
@@ -161,7 +169,8 @@
                         <ul class="projection-list">
                           <li class="projection-entry"><span class="projection-kind">Skill</span><code>.agents/skills/code-review</code></li>
                           <li class="projection-entry"><span class="projection-kind">Skill</span><code>.agents/skills/deploy</code></li>
-                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.agents/rules/rlt-release-checklist.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.agents/rules/release-checklist.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.agents/agents/reviewer.md</code></li>
                         </ul>
                       </div>
                       <div class="projection-target">
@@ -169,7 +178,33 @@
                         <ul class="projection-list">
                           <li class="projection-entry"><span class="projection-kind">Skill</span><code>.claude/skills/code-review</code></li>
                           <li class="projection-entry"><span class="projection-kind">Skill</span><code>.claude/skills/deploy</code></li>
-                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.claude/rules/rlt-release-checklist.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.claude/rules/release-checklist.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.claude/agents/reviewer.md</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>codex</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>AGENTS.override.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.codex/agents/reviewer.toml</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>.gemini/</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.gemini/agents/reviewer.md</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>.deepseek/</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.deepseek/agents/reviewer.md</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>.cursor/</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.cursor/agents/reviewer.md</code></li>
                         </ul>
                       </div>
                     </div>
@@ -193,7 +228,7 @@
             <div class="isolation-cue" role="note">
               <span class="isolation-cue__line" aria-hidden="true"></span>
               <span class="isolation-cue__lock" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><use href="#icon-lock"></use></svg></span>
-              <p class="isolation-cue__text"><strong>Separate Workspaces</strong> <span>No shared Skills or Rules</span></p>
+              <p class="isolation-cue__text"><strong>Separate Workspaces</strong> <span>No shared Skills, Rules, or Subagents</span></p>
               <span class="isolation-cue__line" aria-hidden="true"></span>
             </div>
             <article class="reality-workspace" data-workspace="side" data-reality="personal" aria-labelledby="side-project-title">
@@ -221,6 +256,10 @@
                   <ul class="target-badges" data-target-badges aria-label="Agent Targets">
                     <li class="target-badge"><code>.agents</code></li>
                     <li class="target-badge"><code>.claude</code></li>
+                    <li class="target-badge"><code>.codex</code></li>
+                    <li class="target-badge"><code>.gemini</code></li>
+                    <li class="target-badge"><code>.deepseek</code></li>
+                    <li class="target-badge"><code>.cursor</code></li>
                   </ul>
                 </div>
                 <ul class="agent-sees__chips" data-agent-chips>
@@ -232,6 +271,10 @@
                     <span class="agent-chip__kind">Rule</span>
                     <code class="agent-chip__name">writing-voice</code>
                   </li>
+                  <li class="agent-chip agent-chip--subagent">
+                    <span class="agent-chip__kind">Subagent</span>
+                    <code class="agent-chip__name">editor</code>
+                  </li>
                 </ul>
                 <details class="projection-details">
                   <summary class="projection-details__summary">Projection paths</summary>
@@ -241,14 +284,41 @@
                         <p class="projection-heading"><code>.agents/</code></p>
                         <ul class="projection-list">
                           <li class="projection-entry"><span class="projection-kind">Skill</span><code>.agents/skills/frontend-design</code></li>
-                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.agents/rules/rlt-writing-voice.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.agents/rules/writing-voice.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.agents/agents/editor.md</code></li>
                         </ul>
                       </div>
                       <div class="projection-target">
                         <p class="projection-heading"><code>.claude/</code></p>
                         <ul class="projection-list">
                           <li class="projection-entry"><span class="projection-kind">Skill</span><code>.claude/skills/frontend-design</code></li>
-                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.claude/rules/rlt-writing-voice.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>.claude/rules/writing-voice.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.claude/agents/editor.md</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>codex</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Rule</span><code>AGENTS.override.md</code></li>
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.codex/agents/editor.toml</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>.gemini/</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.gemini/agents/editor.md</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>.deepseek/</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.deepseek/agents/editor.md</code></li>
+                        </ul>
+                      </div>
+                      <div class="projection-target">
+                        <p class="projection-heading"><code>.cursor/</code></p>
+                        <ul class="projection-list">
+                          <li class="projection-entry"><span class="projection-kind">Subagent</span><code>.cursor/agents/editor.md</code></li>
                         </ul>
                       </div>
                     </div>
@@ -273,7 +343,7 @@
           <ul class="benefit-strip" aria-label="Reality Shift benefits">
             <li class="benefit-item">
               <strong class="benefit-item__title">Focused context</strong>
-              <span class="benefit-item__copy">Your agent reads only the Skills and Rules of this Workspace&rsquo;s Current Reality.</span>
+              <span class="benefit-item__copy">Your agent reads only the Skills, Rules, and Subagents of this Workspace&rsquo;s Current Reality.</span>
             </li>
             <li class="benefit-item">
               <strong class="benefit-item__title">Other Workspaces untouched</strong>
@@ -293,12 +363,12 @@
                 <li class="demo-terminal__entry">
                   <span class="demo-terminal__workspace">Acme Web</span>
                   <code class="demo-terminal__command"><span class="terminal-prompt" aria-hidden="true">$</span> rlt shift work</code>
-                  <span class="demo-terminal__result">Shifted to 'work' (targets: agents, claude)</span>
+                  <span class="demo-terminal__result">Shifted to 'work' (targets: agents, claude, codex, gemini, deepseek, cursor)</span>
                 </li>
                 <li class="demo-terminal__entry">
                   <span class="demo-terminal__workspace">Side Project</span>
                   <code class="demo-terminal__command"><span class="terminal-prompt" aria-hidden="true">$</span> rlt shift personal</code>
-                  <span class="demo-terminal__result">Shifted to 'personal' (targets: agents, claude)</span>
+                  <span class="demo-terminal__result">Shifted to 'personal' (targets: agents, claude, codex, gemini, deepseek, cursor)</span>
                 </li>
               </ol>
             </div>
@@ -312,22 +382,22 @@
       <div class="container">
         <div class="section-head" data-reveal>
           <h2 id="features-title">Built for projects that run side by side.</h2>
-          <p>AI coding agents merge user-global directories into every project. Reality keeps that global layer clean and gives each Workspace exactly the Skills and Rules it needs.</p>
+          <p>AI coding agents merge user-global directories into every project. Reality keeps that global layer clean and gives each Workspace exactly the Skills, Rules, and Subagents it needs across every built-in Agent Target.</p>
         </div>
         <div class="feature-grid">
           <article class="feature-card" data-reveal>
             <h3>Isolated per Workspace</h3>
-            <p>Global Agent Target directories stay empty by default. Each bound Workspace projects only its own Reality, so projects open at the same time never share Skills or Rules.</p>
-            <p class="feature-detail"><code>.agents/</code> and <code>.claude/</code> stay project-local</p>
+            <p>Global Agent Target directories stay empty by default. Each bound Workspace projects only its own Reality, so projects open at the same time never share Skills, Rules, or Subagents.</p>
+            <p class="feature-detail"><code>.agents/</code>, <code>.claude/</code>, <code>.codex/</code>, <code>.gemini/</code>, <code>.deepseek/</code>, and <code>.cursor/</code> stay project-local</p>
           </article>
           <article class="feature-card" data-reveal>
             <h3>Shift between Realities</h3>
-            <p><code>rlt shift work</code> binds the current Workspace to a Reality and makes it the Workspace&rsquo;s Current Reality, projecting its Skills and Rules as symlinks hidden through <code>.git/info/exclude</code>. Repository-tracked files stay untouched, and content commands target the Current Reality without repeating <code>--reality</code>.</p>
+            <p><code>rlt shift work</code> binds the current Workspace to a Reality, refreshes external Sources to their shared latest revision, and projects its Skills, Rules, and Subagents as symlinks and managed files hidden through <code>.git/info/exclude</code>. Repository-tracked files stay untouched, content commands target the Current Reality without repeating <code>--reality</code>, and external Sources stay up to date automatically.</p>
             <p class="feature-detail">Non-destructive Projection; <code>--reality &lt;name&gt;</code> is only an optional override</p>
           </article>
           <article class="feature-card" data-reveal>
             <h3>Global Scope and Adoption</h3>
-            <p>Global Agent Target directories stay empty by default. <code>rlt init</code> snapshots unmanaged global Skills and Rules into <code>pre-reality-global</code> before adopting them, and <code>rlt global restore</code> puts the originals back. Opt into machine-wide projection deliberately with <code>rlt shift work --global</code>, target it with content commands using <code>--global</code>, inspect it with <code>rlt status --global</code>, and clear it with <code>rlt off --global</code>.</p>
+            <p>Global Agent Target directories stay empty by default. <code>rlt init</code> snapshots unmanaged global Skills and Rules into <code>pre-reality-global</code> before Adoption, and <code>rlt global restore</code> puts the originals back. Opt into machine-wide projection deliberately with <code>rlt shift work --global</code>, target it with content commands using <code>--global</code>, inspect it with <code>rlt status --global</code>, and clear it with <code>rlt off --global</code>.</p>
             <p class="feature-detail"><code>rlt adopt</code> sweeps up later global additions</p>
           </article>
         </div>
@@ -338,8 +408,8 @@
       <div class="container quickstart-inner">
         <div class="quickstart-intro" data-reveal>
           <h2 id="quickstart-title">Create, shift, then install.</h2>
-          <p>Run these inside your project directory after installing <code>rlt</code>. Shifting first makes <code>work</code> the Workspace&rsquo;s Current Reality, so content commands target it without <code>--reality</code>.</p>
-          <p class="quickstart-foot">Check what is active with <code>rlt status</code>, or detach the Workspace with <code>rlt off</code>. <code>--reality &lt;name&gt;</code> remains an optional override on content commands. For machine-wide Skills and Rules, opt into the Global Scope with <code>rlt shift work --global</code>, manage it with <code>--global</code> commands, inspect it with <code>rlt status --global</code>, and return to strict isolation with <code>rlt off --global</code>; <code>rlt global restore</code> restores a <code>pre-reality-global</code> adoption snapshot. <a class="text-link" href="getting-started/">Read the full getting-started guide</a>.</p>
+          <p>Run these inside your project directory after installing <code>rlt</code>. Shifting first makes <code>work</code> the Workspace&rsquo;s Current Reality, so content commands target it without <code>--reality</code> and project natively to Claude, Codex, Gemini, DeepSeek, Cursor, and generic `.agents` targets.</p>
+          <p class="quickstart-foot">Check what is active with <code>rlt status</code>, or detach the Workspace with <code>rlt off</code>. <code>--reality &lt;name&gt;</code> remains an optional override on content commands. For machine-wide Skills, Rules, and Subagents, opt into the Global Scope with <code>rlt shift work --global</code>, manage it with <code>--global</code> commands, inspect it with <code>rlt status --global</code>, and return to strict isolation with <code>rlt off --global</code>; <code>rlt global restore</code> restores a <code>pre-reality-global</code> snapshot. <a class="text-link" href="getting-started/">Read the full getting-started guide</a>.</p>
         </div>
         <ol class="steps">
           <li class="step" data-reveal>
@@ -353,7 +423,7 @@
             <span class="step-number" aria-hidden="true">2</span>
             <div class="step-content">
               <code class="step-command">rlt shift work</code>
-              <p>Perform a Reality Shift: bind the Workspace to <code>work</code> and project its Skills and Rules into the project. <code>work</code> is now the Workspace&rsquo;s Current Reality.</p>
+              <p>Perform a Reality Shift: bind the Workspace to <code>work</code>, refresh external Sources, and project its Skills, Rules, and Subagents into the project. <code>work</code> is now the Workspace&rsquo;s Current Reality.</p>
             </div>
           </li>
           <li class="step" data-reveal>
@@ -378,7 +448,7 @@
           </svg>
           <span>Reality</span>
         </a>
-        <p>Isolated Skills and Rules for AI coding agents, per Workspace.</p>
+        <p>Isolated Skills, Rules, and Subagents for AI coding agents, per Workspace.</p>
       </div>
       <div class="footer-links">
         <a class="button button--primary button--small" href="https://github.com/otavioabreu27/reality" target="_blank" rel="noopener noreferrer">GitHub repository</a>

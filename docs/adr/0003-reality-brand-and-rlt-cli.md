@@ -12,5 +12,5 @@ Before its first public release, the project adopts **Reality** as its product a
 ## Consequences
 
 - `rlt use` is removed in favor of `rlt shift <reality>`; `--env` becomes `--reality`, `{env}` becomes `{reality}`, JSON output fields `env` become `reality`, and `env.toml` becomes `reality.toml`. The explicit machine-global scope is later aligned with the same vocabulary through `rlt shift <reality> --global` and `rlt off --global` (see [ADR-0005](0005-current-reality-and-global-scope.md)); `rlt global restore` remains for snapshot restore.
-- There is no `ctx` compatibility alias: XDG directories move to `reality`, the snapshot `pre-ctx-global` becomes `pre-reality-global`, and managed markers and projected rule filenames use `rlt`.
+- There is no `ctx` compatibility alias: XDG directories move to `reality`, the snapshot `pre-ctx-global` becomes `pre-reality-global`, and managed markers keep the `rlt` identifier. Rule projection filenames use `<slug>.md` under the later adapter model (see [ADR-0009](0009-cross-vendor-agent-target-adapters.md)).
 - `cargo install` and `cargo binstall` by crate name are not supported while the package is not published; official distribution is GitHub Releases and the curl installer (Homebrew distribution is deferred beyond v0.1).

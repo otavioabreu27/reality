@@ -1107,6 +1107,15 @@ h2 {
   color: #ffffff;
 }
 
+.landing .agent-chip--subagent {
+  border-color: var(--accent);
+}
+
+.landing .agent-chip--subagent .agent-chip__kind {
+  background: var(--paper);
+  color: var(--ink);
+}
+
 .landing .agent-chip__name {
   min-width: 0;
   font-size: 0.78rem;
@@ -1180,7 +1189,7 @@ h2 {
 
 .landing .projection-entry {
   display: grid;
-  grid-template-columns: 3rem minmax(0, 1fr);
+  grid-template-columns: 4.2rem minmax(0, 1fr);
   gap: 0.5rem;
   align-items: baseline;
   min-width: 0;

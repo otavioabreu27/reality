@@ -2,16 +2,18 @@ mod common;
 
 use common::{
     assert_forbidden_terms_absent, assert_in_order, assert_no_legacy_vocabulary, read_at_root,
-    root, ADR_0007_PATH, ADR_0008_PATH, ALLOW_UNTRUSTED_FLAG, AUTO_UPDATE_CONFIG_FILE,
-    AUTO_UPDATE_FORCE_ENV, CANONICAL_INSTALL_COMMAND, GLOBAL_SCOPE_OFF_COMMAND,
-    GLOBAL_SCOPE_RESTORE_COMMAND, GLOBAL_SCOPE_SHIFT_COMMAND, GLOBAL_SCOPE_STATUS_COMMAND,
-    LEGACY_MANIFEST_IMPORT_PHRASES, MANIFEST_ALIAS_FLAG, MANIFEST_CREATE_DISCOVERY_COMMAND,
-    MANIFEST_CREATE_FROM_FILE_COMMAND, MANIFEST_EXPORT_COMMAND, MANIFEST_EXPORT_WORK_COMMAND,
-    MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND, MANIFEST_SHIFT_COMMAND,
-    NO_AUTO_UPDATE_ENV, PLANNED_PAGES_URL, PLANNED_REPO_URL, QUICKSTART_COMMANDS,
-    RELEASE_BASE_URL_ENV, REMOVED_GLOBAL_COMMANDS, SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND,
-    SKILLMD_API_BASE, SKILLMD_API_BASE_ENV, SKILLMD_INSTALL_COMMAND, SKILLMD_PROVIDER_ID,
-    SKILL_PROVIDER_TERM,
+    root, ADR_0006_PATH, ADR_0007_PATH, ADR_0008_PATH, ADR_0009_PATH, ADR_0010_PATH, AGENT_TARGETS,
+    AUTO_UPDATE_CONFIG_FILE, AUTO_UPDATE_FORCE_ENV, CANONICAL_INSTALL_COMMAND,
+    GLOBAL_SCOPE_OFF_COMMAND, GLOBAL_SCOPE_RESTORE_COMMAND, GLOBAL_SCOPE_SHIFT_COMMAND,
+    GLOBAL_SCOPE_STATUS_COMMAND, LEGACY_MANIFEST_IMPORT_PHRASES, MANIFEST_ALIAS_FLAG,
+    MANIFEST_CREATE_DISCOVERY_COMMAND, MANIFEST_CREATE_FROM_FILE_COMMAND, MANIFEST_EXPORT_COMMAND,
+    MANIFEST_EXPORT_WORK_COMMAND, MANIFEST_REPLACE_COMMAND, MANIFEST_REPLACE_SHIFT_COMMAND,
+    MANIFEST_SHIFT_COMMAND, NO_AUTO_UPDATE_ENV, OBSOLETE_DOC_TERMS, PLANNED_PAGES_URL,
+    PLANNED_REPO_URL, PLUGIN_LIST_COMMAND, PLUGIN_LOCAL_COMMAND, PLUGIN_PSTACK_COMMAND,
+    PLUGIN_REMOVE_COMMAND, PLUGIN_UPDATE_COMMAND, PSTACK_MODELS_RULE_COMMAND, QUICKSTART_COMMANDS,
+    RELEASE_BASE_URL_ENV, REMOVED_GLOBAL_COMMANDS, SKILLMD_API_BASE, SKILLMD_API_BASE_ENV,
+    SKILLMD_INSTALL_COMMAND, SKILLMD_PROVIDER_ID, SKILL_PROVIDER_TERM, SUBAGENT_ADD_COMMAND,
+    SUBAGENT_LIST_COMMAND, SUBAGENT_REMOVE_COMMAND,
 };
 
 #[test]
@@ -88,12 +90,20 @@ fn cargo_metadata_declares_v0_1_identity_and_distribution_links() {
 }
 
 #[test]
-fn readme_presents_pitch_isolation_quickstart_install_and_license() {
+fn readme_presents_cross_vendor_model_quickstart_install_and_license() {
     let readme = read_at_root("README.md");
     assert_no_legacy_vocabulary("README.md", &readme);
     let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
     forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
-    forbidden.extend(["brew install", "homebrew"]);
+    forbidden.extend(OBSOLETE_DOC_TERMS);
+    forbidden.extend([
+        "brew install",
+        "homebrew",
+        "pinned provenance",
+        "pinned `content_hash`",
+        "pinned `commit`",
+        "rlt-<slug>",
+    ]);
     assert_forbidden_terms_absent("README.md", &readme, &forbidden);
 
     for required in [
@@ -106,12 +116,14 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "rlt install ./skills/my-skill",
         "rlt packages --reality personal",
         "--reality",
+        "--target",
+        "--global",
         "Current Reality",
         "Global Scope",
         "rlt shift work --global",
         "rlt install owner/repo --global",
-        "codex-override",
         "Workspace-only",
+        "AGENTS.override.md",
         GLOBAL_SCOPE_SHIFT_COMMAND,
         GLOBAL_SCOPE_STATUS_COMMAND,
         GLOBAL_SCOPE_OFF_COMMAND,
@@ -129,25 +141,35 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "--name",
         "--replace",
         "--shift",
-        "local-store",
-        "editable",
-        "git",
-        "origin",
-        "content",
-        "commit",
-        "git_ref",
-        "content_hash",
+        "--from-file",
+        "--from",
+        "schema_version = 2",
+        "[[sources]]",
+        "[[skills]]",
+        "[[rules]]",
+        "[[subagents]]",
+        "kind = \"manual\"",
+        "kind = \"editable\"",
+        "kind = \"source\"",
+        "kind = \"git\"",
+        "kind = \"plugin\"",
         "kind = \"provider\"",
         "provider = \"skillmd\"",
         "locator = \"owner/name\"",
-        "content_hash = \"sha256:",
+        "source = \"",
+        "origin",
+        "path",
+        "content",
+        "git_ref",
+        "subpath",
+        "components",
+        "created_at",
+        "resolved_path",
         "ordinary binary assets",
-        "re-resolved through the provider strategy",
+        "preserved without network access",
         SKILL_PROVIDER_TERM,
         SKILLMD_PROVIDER_ID,
         SKILLMD_INSTALL_COMMAND,
-        SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND,
-        ALLOW_UNTRUSTED_FLAG,
         "verified",
         "license",
         "audit",
@@ -159,18 +181,18 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "unversioned",
         SKILLMD_API_BASE,
         SKILLMD_API_BASE_ENV,
-        "confirmation",
-        "interactive",
-        "ADR-0007",
-        "ADR-0008",
-        "0001–0008",
+        "no separate trust prompt",
+        "structural validation",
+        "non-destructive",
+        "ADR-0009",
+        "ADR-0010",
+        "0001–0010",
         "Auto-Update",
         "24 hours",
         "re-executes",
         "atomic",
         "best-effort",
         "silent",
-        "interactive",
         "CI",
         "--quiet",
         "--json",
@@ -196,8 +218,6 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "auto_update = false",
         "Git repository root",
         "filesystem root",
-        "created_at",
-        "resolved_path",
         "Open Anyway",
         "MIT OR Apache-2.0",
         "LICENSE-MIT",
@@ -209,6 +229,70 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "Projection",
         "Binding",
         "Adoption",
+        "Subagent",
+        "Source",
+        "Plugin Source",
+        "Agent Target",
+        "Manual",
+        "External",
+        "immutable snapshot",
+        "shared latest",
+        "registry.json",
+        "offline-fallback",
+        "cached snapshot",
+        "no cached snapshot",
+        "rollback",
+        "provenance",
+        "revision",
+        "snapshot_hash",
+        "lifecycle",
+        "<slug>.md",
+        "rlt rule add",
+        "rlt rule list",
+        "rlt rule remove",
+        SUBAGENT_ADD_COMMAND,
+        SUBAGENT_LIST_COMMAND,
+        SUBAGENT_REMOVE_COMMAND,
+        "rlt subagent add",
+        "frontmatter",
+        "developer_instructions",
+        PLUGIN_PSTACK_COMMAND,
+        PLUGIN_LOCAL_COMMAND,
+        PLUGIN_LIST_COMMAND,
+        PLUGIN_UPDATE_COMMAND,
+        PLUGIN_REMOVE_COMMAND,
+        PSTACK_MODELS_RULE_COMMAND,
+        "--subpath",
+        "--ref",
+        "--component",
+        "plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+        "pstack",
+        "60 Skills",
+        "poteto-agent",
+        "comment-sicko",
+        "pstack-models.md",
+        "pstack-target-adapters.md",
+        "vendor-specific",
+        "normalized",
+        "marketplace",
+        ".agents/skills/<name>/",
+        ".agents/rules/<slug>.md",
+        ".agents/agents/<name>.md",
+        ".claude/skills/<name>/",
+        ".claude/rules/<slug>.md",
+        ".claude/agents/<name>.md",
+        ".codex/agents/<name>.toml",
+        ".gemini/agents/<name>.md",
+        ".deepseek/agents/<name>.md",
+        ".cursor/agents/<name>.md",
+        "shared-path deduplication",
+        "status",
+        "doctor",
+        "packages",
+        "no backward compatibility",
+        "latest `rlt`",
     ] {
         assert!(
             readme.contains(required),
@@ -226,9 +310,15 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         );
     }
     assert!(
-        !readme.contains("0001–0007"),
-        "README.md should advertise the ADR range through 0008"
+        !readme.contains("0001–0008") && !readme.contains("0001–0007"),
+        "README.md should advertise the ADR range through 0010"
     );
+    for target in AGENT_TARGETS {
+        assert!(
+            readme.contains(target),
+            "README.md should document built-in Agent Target '{target}'"
+        );
+    }
     assert_in_order(
         "README.md",
         &readme,
@@ -253,10 +343,11 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
         "README.md",
         &readme,
         &[
-            "kind = \"provider\"",
-            "provider = \"skillmd\"",
-            "locator = \"owner/name\"",
-            "content_hash = \"sha256:",
+            "schema_version = 2",
+            "[[sources]]",
+            "[[skills]]",
+            "[[rules]]",
+            "[[subagents]]",
         ],
     );
     assert!(
@@ -298,6 +389,10 @@ fn readme_presents_pitch_isolation_quickstart_install_and_license() {
 fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
     let contributing = read_at_root("CONTRIBUTING.md");
     assert_no_legacy_vocabulary("CONTRIBUTING.md", &contributing);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
+    forbidden.extend(OBSOLETE_DOC_TERMS);
+    assert_forbidden_terms_absent("CONTRIBUTING.md", &contributing, &forbidden);
 
     for required in [
         "cargo build",
@@ -315,11 +410,18 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "Current Reality",
         "Global Scope",
         "Reality Manifest",
+        "Subagent",
+        "Source",
+        "Plugin Source",
         "0006",
         "0007",
         "0008",
-        "0001–0008",
+        "0009",
+        "0010",
+        "0001–0010",
         "ADR-0008",
+        "ADR-0009",
+        "ADR-0010",
         "Auto-Update",
         "tests/auto_update.rs",
         "tests/common/fake_release.rs",
@@ -337,7 +439,15 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         "skillmd:",
         SKILLMD_API_BASE_ENV,
         "tests/common/fake_skillmd.rs",
+        "tests/target_adapters.rs",
+        "tests/subagents.rs",
+        "tests/source_lifecycle.rs",
+        "tests/plugin_sources.rs",
+        "tests/common/plugin_fixture.rs",
+        "pstack",
+        "bare Git",
         "getting-started",
+        "target matrix",
     ] {
         assert!(
             contributing.contains(required),
@@ -345,16 +455,11 @@ fn contributing_explains_build_checks_hermetic_tests_and_domain_docs() {
         );
     }
     assert!(
-        !contributing.contains("0001–0007"),
-        "CONTRIBUTING.md should advertise the ADR range through 0008"
-    );
-    assert!(
-        !contributing.contains("0001–0006"),
-        "CONTRIBUTING.md should advertise the ADR range through 0008"
-    );
-    assert!(
-        !contributing.contains("0001–0005"),
-        "CONTRIBUTING.md should advertise the ADR range through 0008"
+        !contributing.contains("0001–0008")
+            && !contributing.contains("0001–0007")
+            && !contributing.contains("0001–0006")
+            && !contributing.contains("0001–0005"),
+        "CONTRIBUTING.md should advertise the ADR range through 0010"
     );
 }
 
@@ -376,17 +481,129 @@ fn operational_docs_point_issue_tracker_at_current_repository() {
 }
 
 #[test]
-fn changelog_records_v0_1_0_capabilities_and_identity() {
+fn changelog_records_releases_and_unreleased_cross_vendor_model() {
     let changelog = read_at_root("CHANGELOG.md");
     assert_no_legacy_vocabulary("CHANGELOG.md", &changelog);
     let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
     forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
     assert_forbidden_terms_absent("CHANGELOG.md", &changelog, &forbidden);
 
+    let unreleased = changelog
+        .find("## [Unreleased]")
+        .expect("CHANGELOG.md should have an Unreleased section");
+    let v0_2 = changelog
+        .find("## [0.2.0] - 2026-12-22")
+        .expect("CHANGELOG.md should have a 0.2.0 release section");
+    let v0_1 = changelog
+        .find("## [0.1.0] - 2026-12-21")
+        .expect("CHANGELOG.md should keep its 0.1.0 release section");
     assert!(
-        changelog.contains("0.2.0") && changelog.contains("0.1.0"),
-        "CHANGELOG.md should have v0.2.0 and v0.1.0 entries"
+        unreleased < v0_2 && v0_2 < v0_1,
+        "CHANGELOG.md should list Unreleased before 0.2.0 before 0.1.0"
     );
+    assert!(
+        !changelog.contains("## [0.0"),
+        "CHANGELOG.md should not invent pre-0.1 release history"
+    );
+
+    let section = &changelog[unreleased..v0_2];
+    assert_forbidden_terms_absent("CHANGELOG.md Unreleased", section, &OBSOLETE_DOC_TERMS);
+    for required in [
+        "Agent Target",
+        "agents",
+        "claude",
+        "codex",
+        "gemini",
+        "deepseek",
+        "cursor",
+        "Subagent",
+        "rlt subagent add",
+        "rlt subagent list",
+        "rlt subagent remove",
+        "name",
+        "description",
+        "Markdown",
+        "TOML",
+        "developer_instructions",
+        "AGENTS.override.md",
+        "<slug>.md",
+        "--name",
+        "--target",
+        "schema_version = 2",
+        "no backward compatibility",
+        "manual",
+        "editable",
+        "external",
+        "Source",
+        "External Source",
+        "Plugin Source",
+        "[[sources]]",
+        "shared latest",
+        "rlt shift",
+        "rlt update",
+        "rlt plugin add",
+        "rlt plugin list",
+        "rlt plugin remove",
+        "rlt plugin update",
+        "--subpath",
+        "--ref",
+        "--component",
+        "plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+        "skills/",
+        "agents/",
+        "rules/",
+        "pstack",
+        "60 Skills",
+        "poteto-agent",
+        "comment-sicko",
+        "pstack-models.md",
+        "immutable snapshot",
+        "offline",
+        "cached snapshot",
+        "no cached snapshot",
+        "rollback",
+        "structural validation",
+        "user-owned trust",
+        "read-only",
+        "ADR-0009",
+        "ADR-0010",
+        "glossary",
+        "contract tests",
+    ] {
+        assert!(
+            section.contains(required),
+            "CHANGELOG.md Unreleased section should mention '{required}'"
+        );
+    }
+
+    // Released sections keep their historical identity and Auto-Update record.
+    let v0_2_section = &changelog[v0_2..v0_1];
+    for required in [
+        SKILL_PROVIDER_TERM,
+        SKILLMD_PROVIDER_ID,
+        SKILLMD_INSTALL_COMMAND,
+        "Auto-Update",
+        "24 hours",
+        "RLT_NO_AUTO_UPDATE=1",
+        "auto_update = false",
+        AUTO_UPDATE_CONFIG_FILE,
+        "RLT_AUTO_UPDATE_FORCE=1",
+        "RLT_RELEASE_BASE_URL",
+        "dist-manifest.json",
+        "reality-<target>.tar.xz",
+        "tar -xJf",
+        "with xz support",
+        "update-check.json",
+        "update.lock",
+        "ADR-0008",
+    ] {
+        assert!(
+            v0_2_section.contains(required),
+            "CHANGELOG.md 0.2.0 section should mention '{required}'"
+        );
+    }
     for required in [
         "Reality",
         "rlt",
@@ -407,106 +624,20 @@ fn changelog_records_v0_1_0_capabilities_and_identity() {
         "--replace",
         "--shift",
         "--name",
-        "local-store",
-        "editable",
-        "inline",
-        "commit",
         GLOBAL_SCOPE_SHIFT_COMMAND,
         GLOBAL_SCOPE_STATUS_COMMAND,
         GLOBAL_SCOPE_OFF_COMMAND,
         GLOBAL_SCOPE_RESTORE_COMMAND,
     ] {
         assert!(
-            changelog.contains(required),
-            "CHANGELOG.md should mention '{required}'"
+            v0_1_section_contains(&changelog, v0_1, required),
+            "CHANGELOG.md history should mention '{required}'"
         );
     }
-    assert!(
-        !changelog.contains("## [0.0"),
-        "CHANGELOG.md should not invent pre-0.1 release history"
-    );
 }
 
-#[test]
-fn changelog_records_unreleased_skill_provider_integration() {
-    let changelog = read_at_root("CHANGELOG.md");
-    assert_no_legacy_vocabulary("CHANGELOG.md", &changelog);
-    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
-    forbidden.extend(LEGACY_MANIFEST_IMPORT_PHRASES);
-    assert_forbidden_terms_absent("CHANGELOG.md", &changelog, &forbidden);
-
-    let unreleased = changelog
-        .find("## [Unreleased]")
-        .expect("CHANGELOG.md should have an Unreleased section");
-    let v0_2 = changelog
-        .find("## [0.2.0] - 2026-12-22")
-        .expect("CHANGELOG.md should have a 0.2.0 release section");
-    let v0_1 = changelog
-        .find("## [0.1.0] - 2026-12-21")
-        .expect("CHANGELOG.md should keep its 0.1.0 release section");
-    assert!(
-        unreleased < v0_2 && v0_2 < v0_1,
-        "CHANGELOG.md should list Unreleased before 0.2.0 before 0.1.0"
-    );
-    let section = &changelog[v0_2..v0_1];
-    for required in [
-        SKILL_PROVIDER_TERM,
-        SKILLMD_PROVIDER_ID,
-        SKILLMD_INSTALL_COMMAND,
-        ALLOW_UNTRUSTED_FLAG,
-        "kind = \"provider\"",
-        "content_hash",
-        "SkillMD",
-        "200 files",
-        "20 MB",
-        "SHA-256",
-        "verified",
-        "license",
-        "audit",
-        "security",
-        "dependencies",
-        "closed",
-        "telemetry",
-        "GET",
-        "unversioned",
-        SKILLMD_API_BASE_ENV,
-        "update",
-        "rollback",
-        "fake SkillMD",
-        "ADR-0007",
-        "Auto-Update",
-        "24 hours",
-        "RLT_NO_AUTO_UPDATE=1",
-        "auto_update = false",
-        AUTO_UPDATE_CONFIG_FILE,
-        "RLT_AUTO_UPDATE_FORCE=1",
-        "RLT_RELEASE_BASE_URL",
-        "RLT_SELF_UPDATED=1",
-        "dist-manifest.json",
-        "reality-<target>.tar.xz",
-        "tar -xJf",
-        "with xz support",
-        "regular executable file",
-        "no checksum token",
-        ".sha256",
-        "sha256.sum",
-        "no signatures",
-        "atomic",
-        "re-executes",
-        "update-check.json",
-        "update.lock",
-        "best-effort",
-        "no authentication",
-        "Linux x86_64/aarch64",
-        "macOS arm64/x86_64",
-        "v0.1.0",
-        "ADR-0008",
-    ] {
-        assert!(
-            section.contains(required),
-            "CHANGELOG.md Unreleased section should mention '{required}'"
-        );
-    }
+fn v0_1_section_contains(changelog: &str, start: usize, needle: &str) -> bool {
+    changelog[start..].contains(needle)
 }
 
 fn definition_section<'a>(glossary: &'a str, term: &str) -> &'a str {
@@ -532,7 +663,9 @@ fn glossary_defines_current_reality_and_global_scope_without_implementation_deta
     );
     let global_scope = definition_section(&glossary, "Global Scope");
     assert!(
-        global_scope.contains("Reality") && global_scope.contains("Agent Target"),
+        global_scope.contains("Reality")
+            && global_scope.contains("Agent Target")
+            && global_scope.contains("Subagent"),
         "Global Scope should describe the machine-wide projection of a Reality"
     );
     let reality_shift = definition_section(&glossary, "Reality Shift");
@@ -542,7 +675,7 @@ fn glossary_defines_current_reality_and_global_scope_without_implementation_deta
     );
 
     assert!(
-        glossary.matches("_Avoid_:").count() >= 15,
+        glossary.matches("_Avoid_:").count() >= 18,
         "GLOSSARY.md should keep an _Avoid_ list for every canonical term"
     );
     for implementation_detail in [
@@ -560,6 +693,117 @@ fn glossary_defines_current_reality_and_global_scope_without_implementation_deta
 }
 
 #[test]
+fn glossary_defines_subagent_manual_external_source_and_plugin_source() {
+    let glossary = read_at_root("GLOSSARY.md");
+
+    let reality = definition_section(&glossary, "Reality");
+    assert!(
+        reality.contains("Skill") && reality.contains("Rule") && reality.contains("Subagent"),
+        "Reality should be redefined around Skills, Rules, and Subagents"
+    );
+    let manifest = definition_section(&glossary, "Reality Manifest");
+    assert!(
+        manifest.contains("Subagent") && manifest.contains("Source"),
+        "Reality Manifest should include Subagents and Sources"
+    );
+    let projection = definition_section(&glossary, "Projection");
+    assert!(
+        projection.contains("Subagent"),
+        "Projection should include Subagents"
+    );
+
+    let subagent = definition_section(&glossary, "Subagent");
+    for required in [
+        "Reality",
+        "Agent Target",
+        "native",
+        "description",
+        "instruction",
+        "Skill",
+        "Rule",
+        "_Avoid_:",
+    ] {
+        assert!(
+            subagent.contains(required),
+            "Subagent glossary definition should contain '{required}'"
+        );
+    }
+    for implementation_detail in [
+        "rlt ",
+        "Markdown",
+        "frontmatter",
+        "content_hash",
+        "kind =",
+        "TOML",
+        ".agents",
+    ] {
+        assert!(
+            !subagent.contains(implementation_detail),
+            "Subagent glossary definition must stay free of implementation detail '{implementation_detail}'"
+        );
+    }
+
+    let manual = definition_section(&glossary, "Manual Content");
+    assert!(
+        manual.contains("Skill")
+            && manual.contains("Rule")
+            && manual.contains("Subagent")
+            && manual.contains("editable")
+            && manual.contains("Source"),
+        "Manual Content should describe user-owned editable content"
+    );
+    let external = definition_section(&glossary, "External Content");
+    assert!(
+        external.contains("Source")
+            && external.contains("immutable")
+            && external.contains("latest")
+            && external.contains("Skill")
+            && external.contains("Rule")
+            && external.contains("Subagent"),
+        "External Content should describe immutable snapshots tracking shared latest"
+    );
+    let source = definition_section(&glossary, "Source");
+    for required in [
+        "external",
+        "repository",
+        "bundle",
+        "service",
+        "Reality",
+        "Subagent",
+        "immutable",
+        "latest",
+        "_Avoid_:",
+    ] {
+        assert!(
+            source.contains(required),
+            "Source glossary definition should contain '{required}'"
+        );
+    }
+    for implementation_detail in ["rlt ", "registry.json", "kind =", "content_hash", "XDG"] {
+        assert!(
+            !source.contains(implementation_detail),
+            "Source glossary definition must stay free of implementation detail '{implementation_detail}'"
+        );
+    }
+    let plugin = definition_section(&glossary, "Plugin Source");
+    for required in [
+        "Source", "bundle", "Skill", "Rule", "Subagent", "manifest", "install", "refresh",
+        "_Avoid_:",
+    ] {
+        assert!(
+            plugin.contains(required),
+            "Plugin Source glossary definition should contain '{required}'"
+        );
+    }
+    for implementation_detail in ["rlt ", "plugin.json", "--subpath", "kind ="] {
+        assert!(
+            !plugin.contains(implementation_detail),
+            "Plugin Source glossary definition must stay free of implementation detail '{implementation_detail}'"
+        );
+    }
+}
+
+#[test]
 fn glossary_defines_skill_provider_with_avoid_notes_and_no_implementation_details() {
     let glossary = read_at_root("GLOSSARY.md");
     let skill_provider = definition_section(&glossary, "Skill Provider");
@@ -567,7 +811,8 @@ fn glossary_defines_skill_provider_with_avoid_notes_and_no_implementation_detail
         "external service or protocol",
         "Skill",
         "explicit request",
-        "pinned provenance",
+        "provenance",
+        "shared latest",
         "SkillMD",
         "_Avoid_:",
         "Registry",
@@ -606,6 +851,8 @@ fn glossary_defines_reality_manifest_concisely_without_implementation_details() 
         "Reality",
         "Skill",
         "Rule",
+        "Subagent",
+        "Source",
         "Workspace",
         "machine",
         "_Avoid_:",
@@ -625,6 +872,8 @@ fn glossary_defines_reality_manifest_concisely_without_implementation_details() 
         "--shift",
         "--file",
         "local-store",
+        "schema_version",
+        "[[sources]]",
     ] {
         assert!(
             !manifest.contains(implementation_detail),
@@ -634,7 +883,7 @@ fn glossary_defines_reality_manifest_concisely_without_implementation_details() 
 }
 
 #[test]
-fn adr_0002_uses_reality_manifest_flow_instead_of_legacy_file_primary_wording() {
+fn adr_0002_uses_reality_manifest_flow_and_subagents_without_legacy_wording() {
     let adr2 = read_at_root("docs/adr/0002-closed-realities-without-runtime-inheritance.md");
     assert_no_legacy_vocabulary("ADR-0002", &adr2);
     for required in [
@@ -644,6 +893,8 @@ fn adr_0002_uses_reality_manifest_flow_instead_of_legacy_file_primary_wording() 
         MANIFEST_CREATE_FROM_FILE_COMMAND,
         MANIFEST_CREATE_DISCOVERY_COMMAND,
         "ADR-0006",
+        "Subagent",
+        "Source",
     ] {
         assert!(
             adr2.contains(required),
@@ -659,36 +910,44 @@ fn adr_0002_uses_reality_manifest_flow_instead_of_legacy_file_primary_wording() 
 }
 
 #[test]
-fn adr_0006_records_portable_reality_manifest_decisions_and_rejected_alternatives() {
-    let adr6 = read_at_root("docs/adr/0006-portable-reality-manifest.md");
+fn adr_0006_records_schema_v2_portable_manifest_decisions_and_rejected_alternatives() {
+    let adr6 = read_at_root(ADR_0006_PATH);
     assert_no_legacy_vocabulary("ADR-0006", &adr6);
-    assert_forbidden_terms_absent("ADR-0006", &adr6, &REMOVED_GLOBAL_COMMANDS);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(OBSOLETE_DOC_TERMS);
+    assert_forbidden_terms_absent("ADR-0006", &adr6, &forbidden);
     for required in [
         "Reality Manifest",
         "reality.toml",
         "source manifest",
         "bundle",
+        "schema_version = 2",
+        "sources",
         "skills",
         "rules",
-        "local-store",
-        "origin",
+        "subagents",
+        "manual",
         "editable",
+        "source",
+        "kind = \"manual\"",
+        "kind = \"editable\"",
+        "kind = \"source\"",
+        "kind = \"git\"",
+        "kind = \"provider\"",
+        "kind = \"plugin\"",
+        "origin",
         "path",
-        "git",
-        "url",
-        "subpath",
-        "git_ref",
-        "commit",
-        "content_hash",
+        "content",
+        "source",
         "provider",
         "locator",
-        "kind = \"provider\"",
         "Skill Provider",
         "ADR-0007",
-        "re-resolved through their Skill Provider adapter",
-        "never silently copy missing or stale provider content",
+        "ADR-0009",
+        "ADR-0010",
+        "preserved without network access",
+        "fails clearly when shared snapshot content is missing",
         "inline",
-        "content",
         "created_at",
         "resolved_path",
         "Skill Store",
@@ -715,6 +974,7 @@ fn adr_0006_records_portable_reality_manifest_decisions_and_rejected_alternative
         "`--force` as an alias",
         "ADR-0002",
         "--from",
+        "no backward compatibility",
         "`--file` accepts the portable schema only",
     ] {
         assert!(
@@ -722,19 +982,34 @@ fn adr_0006_records_portable_reality_manifest_decisions_and_rejected_alternative
             "ADR-0006 should contain '{required}'"
         );
     }
+    for obsolete_promise in [
+        "pinned provenance",
+        "pinned `content_hash`",
+        "pinned `commit`",
+        "Pinning is single file",
+        "allows `content_hash` pins",
+    ] {
+        assert!(
+            !adr6.contains(obsolete_promise),
+            "ADR-0006 should not document obsolete pinning promise '{obsolete_promise}'"
+        );
+    }
 }
 
 #[test]
-fn adr_0007_records_skill_provider_strategy_and_skillmd_adapter_decisions() {
+fn adr_0007_records_skill_provider_strategy_skillmd_and_shared_latest() {
     let adr7 = read_at_root(ADR_0007_PATH);
     assert_no_legacy_vocabulary("ADR-0007", &adr7);
-    assert_forbidden_terms_absent("ADR-0007", &adr7, &REMOVED_GLOBAL_COMMANDS);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(OBSOLETE_DOC_TERMS);
+    assert_forbidden_terms_absent("ADR-0007", &adr7, &forbidden);
     for required in [
         "Skill Provider",
         "SkillMD",
         "provider-neutral",
         "strategy",
         "adapter",
+        "[[sources]]",
         "kind = \"provider\"",
         "provider",
         "locator",
@@ -759,7 +1034,6 @@ fn adr_0007_records_skill_provider_strategy_and_skillmd_adapter_decisions() {
         "ordinary binary assets",
         "safe relative path names may include",
         "blank/whitespace-only flags are ignored",
-        "re-resolves provider entries",
         "SKILL.md",
         "SHA-256",
         "provenance",
@@ -771,10 +1045,12 @@ fn adr_0007_records_skill_provider_strategy_and_skillmd_adapter_decisions() {
         "closed",
         "ADR-0002",
         "ADR-0006",
-        ALLOW_UNTRUSTED_FLAG,
-        "interactive",
-        "never prompts",
-        "update",
+        "ADR-0010",
+        "no separate trust prompt",
+        "warning",
+        "shared latest",
+        "rlt shift",
+        "rlt update",
         "rollback",
         "up to date",
         "description override",
@@ -857,6 +1133,9 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
         "v0.2.0",
         "v0.1.0",
         "ADR-0007",
+        "ADR-0009",
+        "ADR-0010",
+        "0001–0010",
         "quiet",
         "JSON",
         "debug",
@@ -883,6 +1162,150 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
 }
 
 #[test]
+fn adr_0009_records_cross_vendor_adapters_and_first_class_subagents() {
+    let adr9 = read_at_root(ADR_0009_PATH);
+    assert_no_legacy_vocabulary("ADR-0009", &adr9);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(OBSOLETE_DOC_TERMS);
+    assert_forbidden_terms_absent("ADR-0009", &adr9, &forbidden);
+    for required in [
+        "Agent Target",
+        "adapter",
+        "registry",
+        "agents",
+        "claude",
+        "codex",
+        "gemini",
+        "deepseek",
+        "cursor",
+        ".agents/skills/<name>/",
+        ".agents/rules/<slug>.md",
+        ".agents/agents/<name>.md",
+        ".claude/skills/<name>/",
+        ".claude/rules/<slug>.md",
+        ".claude/agents/<name>.md",
+        ".codex/agents/<name>.toml",
+        ".gemini/agents/<name>.md",
+        ".deepseek/agents/<name>.md",
+        ".cursor/agents/<name>.md",
+        "AGENTS.override.md",
+        "AGENTS.md",
+        "developer_instructions",
+        "Markdown",
+        "TOML",
+        "Subagent",
+        "name",
+        "description",
+        "instruction",
+        "frontmatter",
+        "vendor-specific",
+        "normalized",
+        "dropped",
+        "rlt subagent add",
+        "rlt subagent list",
+        "rlt subagent remove",
+        "--editable",
+        "--name",
+        "--reality",
+        "--global",
+        "--target",
+        "shared-path deduplication",
+        ".git/info/exclude",
+        "non-destructive",
+        "<slug>.md",
+        "collision",
+        "schema",
+        "Manifest",
+        "ADR-0006",
+        "ADR-0010",
+        "no backward compatibility",
+        "## Considered Options",
+        "## Consequences",
+    ] {
+        assert!(
+            adr9.contains(required),
+            "ADR-0009 should contain '{required}'"
+        );
+    }
+}
+
+#[test]
+fn adr_0010_records_shared_source_lifecycle_plugins_pstack_and_trust() {
+    let adr10 = read_at_root(ADR_0010_PATH);
+    assert_no_legacy_vocabulary("ADR-0010", &adr10);
+    let mut forbidden: Vec<&str> = REMOVED_GLOBAL_COMMANDS.to_vec();
+    forbidden.extend(OBSOLETE_DOC_TERMS);
+    assert_forbidden_terms_absent("ADR-0010", &adr10, &forbidden);
+    for required in [
+        "Source",
+        "External Content",
+        "Manual Content",
+        "manual",
+        "editable",
+        "external",
+        "immutable snapshot",
+        "shared latest",
+        "registry",
+        "$XDG_DATA_HOME/reality/sources/registry.json",
+        "$XDG_DATA_HOME/reality/store",
+        "rlt shift",
+        "rlt update",
+        "rlt plugin add",
+        "rlt plugin list",
+        "rlt plugin remove",
+        "rlt plugin update",
+        "install",
+        "uninstall",
+        "refresh",
+        "--subpath",
+        "--ref",
+        "--component",
+        "--reality",
+        "--global",
+        "plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+        "skills/",
+        "agents/",
+        "rules/",
+        "Plugin Source",
+        "pstack",
+        "60 Skills",
+        "poteto-agent",
+        "comment-sicko",
+        "pstack-models.md",
+        "pstack-target-adapters.md",
+        "manual",
+        "Claude marketplace",
+        "reconcile",
+        "atomic",
+        "rollback",
+        "offline",
+        "cached snapshot",
+        "no cached snapshot",
+        "validation",
+        "integrity",
+        "no separate trust prompt",
+        "user-owned trust",
+        "structural validation",
+        "non-destructive",
+        "schema_version = 2",
+        "no backward compatibility",
+        "latest `rlt`",
+        "ADR-0006",
+        "ADR-0007",
+        "ADR-0009",
+        "## Considered Options",
+        "## Consequences",
+    ] {
+        assert!(
+            adr10.contains(required),
+            "ADR-0010 should contain '{required}'"
+        );
+    }
+}
+
+#[test]
 fn adr_0005_records_two_scope_model_and_removed_global_commands_are_aligned() {
     let adr5 = read_at_root("docs/adr/0005-current-reality-and-global-scope.md");
     for required in [
@@ -901,6 +1324,8 @@ fn adr_0005_records_two_scope_model_and_removed_global_commands_are_aligned() {
         "backward-compatible",
         "collisions",
         "Workspace-only",
+        "AGENTS.override.md",
+        "Subagent",
         "--shift",
         "by default",
     ] {
@@ -933,7 +1358,7 @@ fn adr_0005_records_two_scope_model_and_removed_global_commands_are_aligned() {
     }
 
     let adr3 = read_at_root("docs/adr/0003-reality-brand-and-rlt-cli.md");
-    for required in ["ADR-0005", "rlt shift <reality> --global"] {
+    for required in ["ADR-0005", "rlt shift <reality> --global", "ADR-0009"] {
         assert!(
             adr3.contains(required),
             "ADR-0003 should contain '{required}'"

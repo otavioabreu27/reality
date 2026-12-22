@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Getting started — Reality (rlt)</title>
-  <meta name="description" content="A step-by-step guide to managing a project's Skills and Rules with Reality (rlt): install rlt, create a Reality, shift your Workspace into it, install Skills from local paths, Git/GitHub, or a Skill Provider such as SkillMD, update, remove, or author Skills, share a portable Reality Manifest, and opt into the Global Scope.">
+  <meta name="description" content="A step-by-step guide to managing a project's Skills, Rules, and Subagents with Reality (rlt): install rlt, create a Reality, shift your Workspace into it across cross-vendor Agent Targets, install Skills, Rules, and Subagents from local paths, Git/GitHub, Skill Providers, or Plugin Sources, share a portable Reality Manifest, and opt into the Global Scope.">
   <meta name="theme-color" content="#f7f8fa">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="../assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
@@ -49,8 +49,8 @@
   <main id="main">
     <div class="container docs-hero">
       <p class="eyebrow">Getting started</p>
-      <h1 id="guide-title">Manage your project&rsquo;s Skills.</h1>
-      <p class="lede">Reality gives every project its own isolated set of <strong>Skills</strong> and optional <strong>Rules</strong>. In this guide you will create a <strong>Reality</strong>, shift your <strong>Workspace</strong> into it, install Skills into its <strong>Current Reality</strong>, keep them up to date, share a portable <strong>Reality Manifest</strong>, and opt into the <strong>Global Scope</strong> when you need machine-wide Skills and Rules.</p>
+      <h1 id="guide-title">Manage your project&rsquo;s Skills, Rules, and Subagents.</h1>
+      <p class="lede">Reality gives every project its own isolated set of <strong>Skills</strong>, <strong>Rules</strong>, and <strong>Subagents</strong>. In this guide you will create a <strong>Reality</strong>, shift your <strong>Workspace</strong> into it, install Skills, Rules, and Subagents into its <strong>Current Reality</strong>, keep external <strong>Sources</strong> on their shared latest revision, install full <strong>Plugin Source</strong> bundles such as pstack, share a portable <strong>Reality Manifest</strong>, and opt into the <strong>Global Scope</strong> when you need machine-wide content.</p>
     </div>
 
     <div class="container docs-layout">
@@ -61,11 +61,15 @@
             <li><a href="#install">Install rlt</a></li>
             <li><a href="#create-reality">Create a Reality</a></li>
             <li><a href="#shift">Shift and inspect</a></li>
+            <li><a href="#targets">Agent Targets</a></li>
             <li><a href="#install-skills">Install Skills</a></li>
             <li><a href="#skill-provider">Skill Provider</a></li>
+            <li><a href="#subagents">Subagents</a></li>
+            <li><a href="#plugins">Plugin Sources and pstack</a></li>
+            <li><a href="#sources">Manual and external Sources</a></li>
             <li><a href="#update-remove">Update and remove</a></li>
             <li><a href="#auto-update">Auto-Update</a></li>
-            <li><a href="#editable">Editable Skills</a></li>
+            <li><a href="#editable">Editable content</a></li>
             <li><a href="#manifest">Reality Manifest</a></li>
             <li><a href="#global-scope">Global Scope</a></li>
             <li><a href="#next-steps">Next steps</a></li>
@@ -140,7 +144,7 @@
         <section class="docs-section" id="create-reality" aria-labelledby="create-reality-title">
           <p class="docs-kicker">02</p>
           <h2 id="create-reality-title">Create a Reality</h2>
-          <p>A <strong>Reality</strong> is a named, self-contained collection of Skills and optional Rules. Create one per project or workflow; Realities are isolated from one another.</p>
+          <p>A <strong>Reality</strong> is a named, self-contained collection of Skills, Rules, and Subagents, plus references to external Sources. Create one per project or workflow; Realities are isolated from one another.</p>
           <p>Open your project directory and create a Reality named <code>work</code>:</p>
 
           <figure class="code-card">
@@ -156,13 +160,13 @@
 <span class="prompt" aria-hidden="true">$</span> rlt create work</code></pre>
           </figure>
 
-          <p><code>rlt list</code> shows every managed Reality with its Skill, Rule, and bound Workspace counts. Creating a Reality does not modify the project directory and does not set the Workspace&rsquo;s <strong>Current Reality</strong>; the next step shifts the Workspace into <code>work</code>.</p>
+          <p><code>rlt list</code> shows every managed Reality with its Skill, Rule, and Subagent counts and bound Workspace count. Creating a Reality does not modify the project directory and does not set the Workspace&rsquo;s <strong>Current Reality</strong>; the next step shifts the Workspace into <code>work</code>.</p>
         </section>
 
         <section class="docs-section" id="shift" aria-labelledby="shift-title">
           <p class="docs-kicker">03</p>
           <h2 id="shift-title">Shift and inspect</h2>
-          <p>A <strong>Reality Shift</strong> binds the current Workspace to a Reality and projects that Reality&rsquo;s Skills and Rules into the project. Run it from your project directory:</p>
+          <p>A <strong>Reality Shift</strong> binds the current Workspace to a Reality, refreshes every external Source referenced by that Reality to its shared latest revision, and projects that Reality&rsquo;s Skills, Rules, and Subagents into the project. Run it from your project directory:</p>
 
           <figure class="code-card">
             <div class="code-card__bar">
@@ -177,15 +181,22 @@
           </figure>
 
           <p>After the shift, <code>work</code> is the Workspace&rsquo;s <strong>Current Reality</strong>. Content commands run in this Workspace or any subdirectory target <code>work</code> automatically, so you do not need to pass <code>--reality</code>.</p>
-          <p>By default, Reality projects into <code>.agents</code>-compatible agents and Claude Code:</p>
-          <ul>
-            <li><code>.agents/skills/&lt;skill&gt;</code> and <code>.claude/skills/&lt;skill&gt;</code> symlinks for every installed Skill.</li>
-            <li>Rules project later as <code>.agents/rules/rlt-&lt;slug&gt;.md</code> and <code>.claude/rules/rlt-&lt;slug&gt;.md</code>.</li>
-          </ul>
-          <p>Projected paths are local symlinks hidden from Git through <code>.git/info/exclude</code>, so <code>git status</code> stays clean and repository-tracked files remain untouched. Other Workspaces open at the same time keep their own active Realities. Pass <code>--target</code> to override Agent Targets for this Workspace; possible values are <code>agents</code>, <code>claude</code>, and the opt-in <code>codex-override</code>.</p>
+          <p>By default, Reality projects into all six built-in <strong>Agent Target</strong> adapters with shared-path deduplication: <code>agents</code>, <code>claude</code>, <code>codex</code>, <code>gemini</code>, <code>deepseek</code>, and <code>cursor</code>. Projected paths are local symlinks or transactionally managed generated files hidden from Git through <code>.git/info/exclude</code>, so <code>git status</code> stays clean and repository-tracked files remain untouched. Other Workspaces open at the same time keep their own active Realities. Pass <code>--target</code> (repeatable) to override Agent Targets for this Workspace, for example:</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — narrow Agent Targets</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-targets" data-copy-text="rlt shift work --target claude --target codex" aria-label="Copy target subset command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-targets"><span class="prompt" aria-hidden="true">$</span> rlt shift work --target claude --target codex</code></pre>
+          </figure>
 
           <h3>Inspect the Current Reality</h3>
-          <p>Run <code>rlt status</code> to see the Current Reality, Agent Targets, and projected paths:</p>
+          <p>Run <code>rlt status</code> to see the Current Reality, Agent Targets, projected paths, Subagents, and Source refresh status:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal</span>
@@ -202,16 +213,17 @@
             <p class="output-card__label">Example output</p>
             <pre><code>Reality:     work
 Workspace:   /home/you/code/my-project
-Targets:     agents, claude
+Targets:     agents, claude, codex, gemini, deepseek, cursor
 Projected:
   - .agents/skills/my-skill
-  - .claude/skills/my-skill</code></pre>
+  - .claude/skills/my-skill
+  - AGENTS.override.md</code></pre>
           </figure>
 
-          <p><code>rlt status --json</code> returns the same information as structured data for scripts.</p>
+          <p><code>rlt status --json</code> returns the same information as structured data for scripts, including Subagents, Source provenance, and warnings.</p>
 
           <h3>Override the Current Reality</h3>
-          <p>To target a Reality other than the Workspace&rsquo;s Current Reality without shifting, pass <code>--reality &lt;name&gt;</code> to a content command. For example, this lists the Skills in <code>personal</code> without changing the Workspace:</p>
+          <p>To target a Reality other than the Workspace&rsquo;s Current Reality without shifting, pass <code>--reality &lt;name&gt;</code> to a content command. For example, this lists the packages in <code>personal</code> without changing the Workspace:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — explicit Reality override</span>
@@ -226,7 +238,7 @@ Projected:
           <p><code>--reality</code> is an optional explicit override for content commands; it conflicts with <code>--global</code>, so each command targets exactly one scope or Reality.</p>
 
           <h3>Shift between Realities</h3>
-          <p>For a different context, create and populate another Reality (for example <code>personal</code>), then run <code>rlt shift personal</code> from this Workspace. Reality removes the previous Projection and projects only the Skills and Rules of <code>personal</code>. Shift back with <code>rlt shift work</code>.</p>
+          <p>For a different context, create and populate another Reality (for example <code>personal</code>), then run <code>rlt shift personal</code> from this Workspace. Reality removes the previous Projection and projects only the Skills, Rules, and Subagents of <code>personal</code>. Shift back with <code>rlt shift work</code>.</p>
           <p>To detach the Workspace completely, run:</p>
           <figure class="code-card">
             <div class="code-card__bar">
@@ -239,11 +251,76 @@ Projected:
             </div>
             <pre class="code-card__pre"><code id="cmd-off"><span class="prompt" aria-hidden="true">$</span> rlt off</code></pre>
           </figure>
-          <p><code>rlt off</code> removes the active Binding and all managed projected paths and Git exclusion entries; the project returns to having no Skills or Rules projected by Reality.</p>
+          <p><code>rlt off</code> removes the active Binding and all managed projected paths and Git exclusion entries; the project returns to having no Skills, Rules, or Subagents projected by Reality.</p>
+        </section>
+
+        <section class="docs-section" id="targets" aria-labelledby="targets-title">
+          <p class="docs-kicker">04</p>
+          <h2 id="targets-title">Cross-vendor Agent Targets</h2>
+          <p>Every built-in Agent Target participates by default, and identical relative paths are deduplicated across adapters (<code>shared-path deduplication</code>). Shared Rules and Skills land in the shared <code>.agents/</code> compatibility tree once, while each vendor gets its native Subagent format. Repository-tracked or unmanaged destinations are never overwritten; a <code>collision</code> is skipped and reported by shift/status/doctor (<code>non-destructive</code> projection).</p>
+
+          <div class="docs-grid">
+            <div class="docs-card">
+              <h3><code>agents</code></h3>
+              <p>Generic <code>.agents</code>-compatible target.</p>
+              <ul>
+                <li>Skills: <code>.agents/skills/&lt;name&gt;/</code></li>
+                <li>Rules: <code>.agents/rules/&lt;slug&gt;.md</code></li>
+                <li>Subagents: <code>.agents/agents/&lt;name&gt;.md</code></li>
+              </ul>
+            </div>
+            <div class="docs-card">
+              <h3><code>claude</code></h3>
+              <p>Claude Code target.</p>
+              <ul>
+                <li>Skills: <code>.claude/skills/&lt;name&gt;/</code></li>
+                <li>Rules: <code>.claude/rules/&lt;slug&gt;.md</code></li>
+                <li>Subagents: <code>.claude/agents/&lt;name&gt;.md</code></li>
+              </ul>
+            </div>
+            <div class="docs-card">
+              <h3><code>codex</code></h3>
+              <p>OpenAI Codex target.</p>
+              <ul>
+                <li>Skills: shared <code>.agents/skills/&lt;name&gt;/</code></li>
+                <li>Rules: synthesized <code>AGENTS.override.md</code> merging <code>AGENTS.md</code> (Workspace-only)</li>
+                <li>Subagents: <code>.codex/agents/&lt;name&gt;.toml</code> with <code>developer_instructions</code></li>
+              </ul>
+            </div>
+            <div class="docs-card">
+              <h3><code>gemini</code></h3>
+              <p>Google Gemini target.</p>
+              <ul>
+                <li>Skills: shared <code>.agents/skills/&lt;name&gt;/</code></li>
+                <li>Rules: shared <code>.agents/rules/&lt;slug&gt;.md</code></li>
+                <li>Subagents: <code>.gemini/agents/&lt;name&gt;.md</code></li>
+              </ul>
+            </div>
+            <div class="docs-card">
+              <h3><code>deepseek</code></h3>
+              <p>DeepSeek target.</p>
+              <ul>
+                <li>Skills: shared <code>.agents/skills/&lt;name&gt;/</code></li>
+                <li>Rules: shared <code>.agents/rules/&lt;slug&gt;.md</code></li>
+                <li>Subagents: <code>.deepseek/agents/&lt;name&gt;.md</code></li>
+              </ul>
+            </div>
+            <div class="docs-card">
+              <h3><code>cursor</code></h3>
+              <p>Cursor target.</p>
+              <ul>
+                <li>Skills: shared <code>.agents/skills/&lt;name&gt;/</code></li>
+                <li>Rules: shared <code>.agents/rules/&lt;slug&gt;.md</code></li>
+                <li>Subagents: <code>.cursor/agents/&lt;name&gt;.md</code></li>
+              </ul>
+            </div>
+          </div>
+
+          <p>Rules always use the exact filename <code>&lt;slug&gt;.md</code> in rule-directory targets, with no namespace prefix. Use <code>rlt rule add &lt;path&gt; --name &lt;slug&gt;</code> to choose an explicit slug. Codex&rsquo;s <code>AGENTS.override.md</code> is generated transactionally and only in the Workspace; its shared Skills and Subagents project globally too. Adding a future vendor is an adapter, not a domain, Manifest, or CLI change.</p>
         </section>
 
         <section class="docs-section" id="install-skills" aria-labelledby="install-skills-title">
-          <p class="docs-kicker">04</p>
+          <p class="docs-kicker">05</p>
           <h2 id="install-skills-title">Install Skills</h2>
           <p>Reality installs Skills into a Reality, not directly into your project folder. Because the Workspace is shifted to <code>work</code>, content commands target its <strong>Current Reality</strong> automatically; omit <code>--reality</code> in normal commands. Each mutation also refreshes the Workspace Projection.</p>
 
@@ -276,7 +353,7 @@ Instructions the agent should follow.</code></pre>
             <pre class="code-card__pre"><code id="cmd-install-local"><span class="prompt" aria-hidden="true">$</span> rlt install ./skills/my-skill</code></pre>
           </figure>
 
-          <p>Reality stores a copy of the Skill in the shared <strong>Skill Store</strong> and records it in <code>work</code>. Editing the source folder later does not change this stored copy; use an <strong>Editable Skill</strong> when you are iterating on a Skill.</p>
+          <p>Reality stores a copy of the Skill in the shared <strong>Skill Store</strong> and records it in <code>work</code> as Manual Content. Editing the source folder later does not change this stored copy; use an <strong>Editable Skill</strong> when you are iterating on a Skill.</p>
 
           <h3>From Git or GitHub</h3>
           <p>Install a Skill directly from a repository. For example, Anthropic&rsquo;s public <a href="https://github.com/anthropics/skills">Skills repository</a> includes the <code>frontend-design</code> Skill:</p>
@@ -307,11 +384,11 @@ Instructions the agent should follow.</code></pre>
             <pre class="code-card__pre"><code id="cmd-install-matt"><span class="prompt" aria-hidden="true">$</span> rlt install mattpocock/skills@code-review</code></pre>
           </figure>
 
-          <p>Both repositories contain multiple Skills, so <code>@&lt;skill&gt;</code> chooses which one to install. The general form is <code>owner/repo[@skill1,skill2][#ref]</code>: omit <code>@skill</code> for a single-Skill repository, choose several with a comma-separated list, install all with <code>--all</code>, and add <code>#</code> to pin a tag, branch, or commit. In an interactive terminal, omitting <code>@skill</code> when several Skills are found opens a selector.</p>
+          <p>Both repositories contain multiple Skills, so <code>@&lt;skill&gt;</code> chooses which one to install. The general form is <code>owner/repo[@skill1,skill2][#ref]</code>: omit <code>@skill</code> for a single-Skill repository, choose several with a comma-separated list, install all with <code>--all</code>, and add <code>#</code> to select a tag, branch, or commit. In an interactive terminal, omitting <code>@skill</code> when several Skills are found opens a selector.</p>
 
           <figure class="code-card">
             <div class="code-card__bar">
-              <span class="code-card__label">Terminal — select and pin Skills</span>
+              <span class="code-card__label">Terminal — select or reference Skills</span>
               <button class="copy-button" type="button" data-copy-target="cmd-install-multi" data-copy-text="rlt install owner/repo@skill-one,skill-two#v1.2.0" aria-label="Copy multi-Skill install command">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
@@ -321,10 +398,10 @@ Instructions the agent should follow.</code></pre>
             <pre class="code-card__pre"><code id="cmd-install-multi"><span class="prompt" aria-hidden="true">$</span> rlt install owner/repo@skill-one,skill-two#v1.2.0</code></pre>
           </figure>
 
-          <p>These commands install into <code>work</code>, the Current Reality, and project the new Skills into your Workspace immediately. Skills can also come from a <strong>Skill Provider</strong> such as SkillMD; see <a href="#skill-provider">Install from a Skill Provider</a> below.</p>
+          <p>These commands install external Git Skills into <code>work</code>, the Current Reality, as immutable snapshots and project the new Skills into your Workspace immediately. Skills can also come from a <strong>Skill Provider</strong> such as SkillMD or from a <strong>Plugin Source</strong>; see below.</p>
 
-          <h3>Check installed Skills</h3>
-          <p>List the Skills in the Current Reality (<code>work</code>):</p>
+          <h3>Check installed content</h3>
+          <p>List the Skills, Rules, and Subagents in the Current Reality (<code>work</code>):</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal</span>
@@ -339,17 +416,19 @@ Instructions the agent should follow.</code></pre>
 
           <figure class="output-card">
             <p class="output-card__label">Example output</p>
-            <pre><code>my-skill        [store]             Example Skill for the getting-started guide
-frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual design when building new UI</code></pre>
+            <pre><code>my-skill        [manual]             Example Skill for the getting-started guide
+frontend-design [git@c82f95bc9d46]   Guidance for distinctive, intentional visual design when building new UI
+reviewer        [subagent:manual]    Reviews pull requests for correctness
+  targets: .agents/agents/reviewer.md, .claude/agents/reviewer.md, .codex/agents/reviewer.toml, .gemini/agents/reviewer.md, .deepseek/agents/reviewer.md, .cursor/agents/reviewer.md</code></pre>
           </figure>
 
-          <p>The source tag is <code>[store]</code> for a cached copy, <code>[git@&lt;commit&gt;]</code> for a Git-backed Skill, <code>[provider:&lt;id&gt;]</code> for a Skill Provider Skill, and <code>[editable]</code> for an Editable Skill. Provider-sourced Skills print their provider metadata below the entry.</p>
+          <p>The source tag is <code>[manual]</code> for a stored manual copy, <code>[editable]</code> for linked authoring content, <code>[git@&lt;commit&gt;]</code> for a Git Source, <code>[provider:&lt;id&gt;]</code> for a Skill Provider, <code>[plugin:&lt;name&gt;@&lt;revision&gt;]</code> for a Plugin Source, and <code>[rule:&lt;source&gt;]</code> or <code>[subagent:&lt;source&gt;]</code> for Rules and Subagents. Source-backed entries print provenance, latest status, and target paths.</p>
         </section>
 
         <section class="docs-section" id="skill-provider" aria-labelledby="skill-provider-title">
-          <p class="docs-kicker">05</p>
+          <p class="docs-kicker">06</p>
           <h2 id="skill-provider-title">Install from a Skill Provider</h2>
-          <p>A <strong>Skill Provider</strong> is an external service or protocol from which Reality acquires complete Skill packages on explicit request and records pinned provenance. SkillMD is the first supported Skill Provider. Provider sources use an explicit <code>skillmd:owner/name</code> scheme, so they remain distinct from GitHub shorthand <code>owner/repo</code>, full Git URLs, and local paths. In this release <code>skillmd</code> is the only supported provider id; an unknown provider fails with a clear error listing supported providers. Provider installs reject <code>--editable</code> and <code>--all</code>.</p>
+          <p>A <strong>Skill Provider</strong> is an external service or protocol from which Reality acquires complete Skill packages on explicit request and records provenance while tracking the shared latest revision. SkillMD is the first supported Skill Provider. Provider sources use an explicit <code>skillmd:owner/name</code> scheme, so they remain distinct from GitHub shorthand <code>owner/repo</code>, full Git URLs, and local paths. In this release <code>skillmd</code> is the only supported provider id; an unknown provider fails with a clear error listing supported providers. Provider installs reject <code>--editable</code> and <code>--all</code>.</p>
 
           <h3>Install from SkillMD</h3>
           <p>Install a Skill directly from SkillMD into the Current Reality (<code>work</code>):</p>
@@ -364,47 +443,179 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             </div>
             <pre class="code-card__pre"><code id="cmd-install-provider"><span class="prompt" aria-hidden="true">$</span> rlt install skillmd:owner/name</code></pre>
           </figure>
-          <p>The provider fetches the full package — either a single-file Skill or a multi-file pack with its scripts, assets, and companion files — validates it, and stores the complete copy in the shared <strong>Skill Store</strong> pinned by an immutable <code>content_hash</code>.</p>
+          <p>The provider fetches the full package — either a single-file Skill or a multi-file pack with its scripts, assets, and companion files — validates it, and stores the complete copy in the shared <strong>Skill Store</strong> under its immutable <code>content_hash</code>. Provider Sources are shared external Sources, so <code>rlt shift</code> and <code>rlt update</code> keep them on the shared latest revision across every Reality that references them.</p>
 
           <h3>Full packages and validation</h3>
           <p>Validation runs before anything is written to the Skill Store or a Reality:</p>
           <ul>
             <li><code>SKILL.md</code> must exist at the package root with valid <code>name</code> and <code>description</code> frontmatter, and the frontmatter name must match the Skill identity. Invalid names fail clearly instead of renaming the Skill.</li>
-            <li>Package paths must be safe relative paths: absolute paths, traversal segments, backslashes, control characters, reserved <code>.git</code> components, and symlinks are rejected; safe relative names may contain <code>:</code>.</li>
-            <li>Packages are capped at 200 files and 20 MB total decoded size; provided per-file <code>SHA-256</code> values and declared sizes are verified, ordinary binary assets such as fonts, images, archives, and PDFs are allowed, and native executable or program payloads are rejected.</li>
+            <li>Package paths must be safe relative paths: absolute paths, traversal segments, backslashes, control characters, reserved <code>.git</code> components, and symlinks are rejected; safe relative names may include <code>:</code>.</li>
+            <li>Packages are capped at 200 files and 20 MB total decoded size; provided per-file SHA-256 values and declared sizes are verified, ordinary binary assets such as fonts, images, archives, and PDFs are allowed, and native executable or program payloads are rejected.</li>
             <li>The canonical Skill identity is the <code>SKILL.md</code> name, while the provider locator <code>owner/name</code> is recorded as provenance. A same-name collision inside one Reality fails; different Realities may bind the same Skill name from different providers or content.</li>
           </ul>
 
-          <h3>Safety metadata and consent</h3>
-          <p>Before installing, Reality prints the provider metadata: provider id, locator, pinned <code>content_hash</code>, publisher <code>verified</code> status, <code>license</code>, audit verdict, capability and security flags, optional upstream source repository and commit, and any declared <code>dependencies</code>. A package is risky when any security flag is present or its audit verdict is not exactly <code>pass</code>, including a missing or unknown verdict; publisher verification is shown but does not by itself block installation.</p>
-          <p>Interactive installs ask for explicit confirmation before installing a risky package (default no). Non-interactive installs, manifest imports/replace/clone, and <code>rlt update</code> never prompt and require <code>--allow-untrusted</code> for risky packages:</p>
+          <h3>Safety metadata and user-owned trust</h3>
+          <p>Reality prints provider metadata: provider id, locator, <code>content_hash</code>, publisher <code>verified</code> status, <code>license</code>, audit verdict, capability and security flags, optional upstream source repository and commit, and any declared <code>dependencies</code>. A package is risky when any security flag is present or its audit verdict is not exactly <code>pass</code>, including a missing or unknown verdict; publisher verification is shown but does not by itself block installation. Trust is user-owned: there is no separate trust prompt or consent gate, so a risky package installs with a clear warning and recorded provenance. Structural validation, non-destructive projection, immutable snapshots, and transactional rollback keep projection safe; any fetch, validation, integrity, or write failure leaves no partial Reality, Skill Store entry, snapshot, binding, or Projection change. Downloaded scripts are never executed during install or update.</p>
+
+          <h3>Closed Realities, offline use, and read-only access</h3>
+          <p>SkillMD-declared <code>dependencies</code> are never auto-installed; Reality prints a warning when dependencies are reported so Realities stay closed. After installation, the immutable local snapshot lets <code>rlt off</code>, <code>rlt status</code>, Projection, and <code>rlt packages</code> operations work offline; <code>rlt shift</code> and <code>rlt update</code> refresh from upstream when available and fall back to the latest cached snapshot with a warning when the provider is unreachable, failing cleanly when no cached snapshot exists.</p>
+          <p>The SkillMD adapter uses SkillMD&rsquo;s unversioned public API with default base <code>https://api.skillmd.com</code>; set <code>RLT_SKILLMD_API_BASE</code> to point it at a compatible test server or proxy. It sends only read-only <code>GET</code> requests, never sends telemetry or install counts, excludes <code>POST</code> install endpoints and authentication tokens, and supports no private Skills. <code>rlt search</code>, <code>rlt info</code>, and publishing to SkillMD are out of scope for this release.</p>
+        </section>
+
+        <section class="docs-section" id="subagents" aria-labelledby="subagents-title">
+          <p class="docs-kicker">07</p>
+          <h2 id="subagents-title">Manage Subagents</h2>
+          <p>A <strong>Subagent</strong> is a named, reusable delegation definition bound to a Reality with canonical Markdown <code>name</code> and <code>description</code> frontmatter plus a non-empty instruction body:</p>
+
           <figure class="code-card">
             <div class="code-card__bar">
-              <span class="code-card__label">Terminal — allow a risky Skill Provider package</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-install-provider-untrusted" data-copy-text="rlt install skillmd:owner/name --allow-untrusted" aria-label="Copy allow-untrusted Skill Provider install command">
+              <span class="code-card__label">agents/reviewer.md</span>
+            </div>
+            <pre class="code-card__pre"><code>---
+name: reviewer
+description: Reviews pull requests for correctness
+---
+
+# Reviewer
+
+Review changes carefully and report concrete issues.</code></pre>
+          </figure>
+
+          <p>Add, list, and remove Subagents in the Current Reality:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — add a Subagent</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-subagent-add" data-copy-text="rlt subagent add ./agents/reviewer.md" aria-label="Copy Subagent add command">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
               </button>
             </div>
-            <pre class="code-card__pre"><code id="cmd-install-provider-untrusted"><span class="prompt" aria-hidden="true">$</span> rlt install skillmd:owner/name --allow-untrusted</code></pre>
+            <pre class="code-card__pre"><code id="cmd-subagent-add"><span class="prompt" aria-hidden="true">$</span> rlt subagent add ./agents/reviewer.md</code></pre>
           </figure>
-          <p><code>--allow-untrusted</code> is available on <code>install</code>, on <code>create</code> for manifest imports and <code>--from</code> cloning, and on <code>update</code>; creating an empty Reality rejects it. Declining or failing leaves no partial Reality, Skill Store entry, binding, or Projection change, and updates use atomic rollback. Downloaded scripts are never executed during install or update.</p>
 
-          <h3>Closed Realities, offline use, and read-only access</h3>
-          <p>SkillMD-declared <code>dependencies</code> are never auto-installed; Reality prints a warning when dependencies are reported so Realities stay closed. After installation, the immutable local store copy lets <code>rlt shift</code>, <code>rlt off</code>, <code>rlt status</code>, Projection, and <code>rlt packages</code> operations work offline; only install, manifest provider resolution, <code>--from</code> cloning of provider sources, and <code>rlt update</code> contact the provider.</p>
-          <p>The SkillMD adapter uses SkillMD's unversioned public API with default base <code>https://api.skillmd.com</code>; set <code>RLT_SKILLMD_API_BASE</code> to point it at a compatible test server or proxy. It sends only read-only <code>GET</code> requests, never sends telemetry or install counts, excludes <code>POST</code> install endpoints and authentication tokens, and supports no private Skills. <code>rlt search</code>, <code>rlt info</code>, and publishing to SkillMD are out of scope for this release.</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — list Subagents</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-subagent-list" data-copy-text="rlt subagent list" aria-label="Copy Subagent list command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-subagent-list"><span class="prompt" aria-hidden="true">$</span> rlt subagent list</code></pre>
+          </figure>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — remove a Subagent</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-subagent-remove" data-copy-text="rlt subagent remove reviewer" aria-label="Copy Subagent remove command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-subagent-remove"><span class="prompt" aria-hidden="true">$</span> rlt subagent remove reviewer</code></pre>
+          </figure>
+
+          <p><code>rlt subagent add &lt;path&gt;</code> stores a canonical copy by default; <code>--editable</code> links the source file directly, <code>--name</code> overrides the canonical name, and <code>--reality</code>/<code>--global</code> select the scope. Source-specific fields such as <code>model</code>, <code>is_background</code>, <code>readonly</code>, or <code>tools</code> are vendor-specific, normalized out of the canonical model, and dropped on render; the instruction body is preserved semantically. The same definition renders natively for every target: Markdown frontmatter plus body at <code>.agents/agents/&lt;name&gt;.md</code>, <code>.claude/agents/&lt;name&gt;.md</code>, <code>.gemini/agents/&lt;name&gt;.md</code>, <code>.deepseek/agents/&lt;name&gt;.md</code>, and <code>.cursor/agents/&lt;name&gt;.md</code>, or Codex TOML at <code>.codex/agents/&lt;name&gt;.toml</code> with <code>name</code>, <code>description</code>, and <code>developer_instructions</code>. Subagents appear in <code>rlt status</code>, <code>rlt doctor</code>, <code>rlt packages</code>, and JSON output with target paths and provenance.</p>
+        </section>
+
+        <section class="docs-section" id="plugins" aria-labelledby="plugins-title">
+          <p class="docs-kicker">08</p>
+          <h2 id="plugins-title">Plugin Sources and full pstack</h2>
+          <p>A <strong>Plugin Source</strong> is a Source that exposes a complete plugin bundle of Skills, Rules, and Subagents. Discovery recognizes a plugin manifest at <code>plugin.json</code>, <code>.cursor-plugin/plugin.json</code>, or <code>.claude-plugin/plugin.json</code> and/or standard <code>skills/</code>, <code>agents/</code>, and <code>rules/</code> directories. All components resolve into one immutable snapshot with duplicate, symlink, path-safety, and frontmatter validation; existing manual or external content collisions are rejected. Manage bundles with <code>rlt plugin add</code> (alias <code>install</code>), <code>rlt plugin list</code>, <code>rlt plugin remove</code> (alias <code>uninstall</code>), and <code>rlt plugin update</code> (alias <code>refresh</code>), using <code>--subpath</code>, <code>--ref</code>, <code>--component</code>, and <code>--reality</code>/<code>--global</code>. Refresh adds, updates, and removes upstream components across all referencing Realities with atomic rollback; removal never touches manual/editable content, other Realities, or shared caches.</p>
+
+          <h3>Install the full pstack plugin</h3>
+          <p>Point a Plugin Source at the pstack plugin directory to install the full bundle — 60 Skills plus the <code>poteto-agent</code> and <code>comment-sicko</code> Subagents and any repository Rules — without a Claude marketplace plugin:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — install the full pstack plugin</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-plugin-pstack" data-copy-text="rlt plugin add owner/repo --subpath pstack" aria-label="Copy pstack plugin install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-plugin-pstack"><span class="prompt" aria-hidden="true">$</span> rlt plugin add owner/repo --subpath pstack</code></pre>
+          </figure>
+
+          <p>The plugin's Skills, Subagents, and Rules are immutable snapshots projected through every Agent Target adapter, with Subagents rendered natively for Claude, Codex, Gemini, DeepSeek, Cursor, and generic <code>.agents</code> layouts; vendor-specific fields in the source definitions are normalized and dropped. pstack&rsquo;s model roles and target adapter guidance stay as manual, editable Rules in the Reality instead of inside the plugin snapshot.</p>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — add manual pstack Rules with exact names</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-rule-pstack-models" data-copy-text="rlt rule add ./pstack-models.md --name pstack-models" aria-label="Copy pstack models rule add command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-rule-pstack-models"><span class="prompt" aria-hidden="true">$</span> rlt rule add ./pstack-models.md --name pstack-models</code></pre>
+          </figure>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — add manual pstack target guidance</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-rule-pstack-adapters" data-copy-text="rlt rule add ./pstack-target-adapters.md --name pstack-target-adapters" aria-label="Copy pstack target adapter rule add command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-rule-pstack-adapters"><span class="prompt" aria-hidden="true">$</span> rlt rule add ./pstack-target-adapters.md --name pstack-target-adapters</code></pre>
+          </figure>
+
+          <p>The manual <code>pstack-models.md</code> Rule holds your model-role choices and <code>pstack-target-adapters.md</code> carries target adapter guidance; both land at exact <code>&lt;slug&gt;.md</code> paths, stay editable, and are never overwritten by plugin refresh. The full pstack experience therefore works through a Reality without a Claude marketplace plugin.</p>
+
+          <h3>Local bundles and plugin lifecycle</h3>
+          <p>Local bundles follow the same discovery and validation rules:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — install a local Plugin Source</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-plugin-local" data-copy-text="rlt plugin add ./local-plugin" aria-label="Copy local plugin install command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-plugin-local"><span class="prompt" aria-hidden="true">$</span> rlt plugin add ./local-plugin</code></pre>
+          </figure>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — inspect, refresh, and remove Plugin Sources</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-plugin-list" data-copy-text="rlt plugin list&#10;rlt plugin update&#10;rlt plugin remove pstack" aria-label="Copy plugin management commands">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-plugin-list"><span class="prompt" aria-hidden="true">$</span> rlt plugin list
+<span class="prompt" aria-hidden="true">$</span> rlt plugin update
+<span class="prompt" aria-hidden="true">$</span> rlt plugin remove pstack</code></pre>
+          </figure>
+          <p><code>rlt plugin list</code> shows component counts, revisions, cache state, and offline warnings. <code>rlt plugin update</code> refreshes Plugin Sources for the Reality; <code>rlt plugin remove</code> removes the source and all of its components while preserving manual/editable content and other Realities.</p>
+        </section>
+
+        <section class="docs-section" id="sources" aria-labelledby="sources-title">
+          <p class="docs-kicker">09</p>
+          <h2 id="sources-title">Manual and external Sources</h2>
+          <p>Every piece of content has one of two lifecycles. <strong>Manual</strong> Content (including editable linked content) is owned inside the Reality and never auto-updated: <code>rlt install &lt;local-dir&gt;</code> stores a manual Skill, <code>rlt rule add</code> and <code>rlt subagent add</code> create manual Rules and Subagents (with <code>--editable</code> for direct links), and source refresh never touches them.</p>
+          <p><strong>External</strong> Content comes from a <strong>Source</strong> — a Git repository, a <strong>Skill Provider</strong>, or a <strong>Plugin Source</strong>. Each Source identity has one shared latest pointer in the registry at <code>$XDG_DATA_HOME/reality/sources/registry.json</code> and immutable snapshots in <code>$XDG_DATA_HOME/reality/store</code> (<code>store/sources/&lt;key&gt;/&lt;snapshot-hash&gt;.json</code> plus content-addressed component copies). Every resolution records provenance, <code>revision</code>, <code>content_hash</code>, and <code>snapshot_hash</code> for audit and rollback.</p>
+          <p><code>rlt shift</code> refreshes every external Source referenced by the target Reality before projecting; <code>rlt update [name]</code> triggers the same shared engine explicitly for all external Sources in the Reality or one named external entry (manual/editable targets are rejected). When any Reality resolves a newer revision, every Reality referencing that same Source <strong>reconciles</strong> its manifest and bound Workspace/Global Scope projections <strong>atomic</strong>ally inside one transaction with <strong>rollback</strong>. An already-latest shift is a no-op that reuses the shared snapshot without a redundant fetch. Removing content or a Reality prunes only its own references and projections; shared caches remain for other Realities.</p>
+          <p><strong>Offline</strong> and failure behavior: if upstream is unreachable, shift/update uses the latest <strong>cached snapshot</strong> with a warning and records <code>offline-fallback</code> status; if <strong>no cached snapshot</strong> exists for a required Source, the command fails cleanly before mutating manifests, store state, or projections. Validation and integrity failures always abort and roll back. <code>rlt status</code>, <code>rlt doctor</code>, <code>rlt plugin list</code>, and <code>rlt packages</code> expose lifecycle, Source provenance, revision, snapshot status, warnings, component counts, and target paths in human and JSON output.</p>
         </section>
 
         <section class="docs-section" id="update-remove" aria-labelledby="update-remove-title">
-          <p class="docs-kicker">06</p>
-          <h2 id="update-remove-title">Update and remove Skills</h2>
+          <p class="docs-kicker">10</p>
+          <h2 id="update-remove-title">Update and remove content</h2>
 
-          <h3>Refresh Git-backed and Skill Provider Skills</h3>
-          <p>Git-backed and Skill Provider Skills can be refreshed from their upstream sources:</p>
+          <h3>Refresh external Sources</h3>
+          <p><code>rlt shift</code> already refreshes external Sources automatically. Use <code>rlt update</code> for an explicit refresh of the same shared latest engine, or name one external entry:</p>
           <figure class="code-card">
             <div class="code-card__bar">
-              <span class="code-card__label">Terminal — update Git-backed Skills</span>
+              <span class="code-card__label">Terminal — update external Sources</span>
               <button class="copy-button" type="button" data-copy-target="cmd-update" data-copy-text="rlt update&#10;rlt update my-skill" aria-label="Copy update commands">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
@@ -414,30 +625,33 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             <pre class="code-card__pre"><code id="cmd-update"><span class="prompt" aria-hidden="true">$</span> rlt update
 <span class="prompt" aria-hidden="true">$</span> rlt update my-skill</code></pre>
           </figure>
-          <p>The first command refreshes every Git-backed and Skill Provider Skill in the Current Reality (<code>work</code>); the second refreshes only <code>my-skill</code>. Both refresh every Workspace bound to the Reality. Stored local copies and Editable Skills are not fetched from upstream; when no Git-backed or Skill Provider Skills are installed, <code>rlt update</code> reports that and exits successfully.</p>
-          <p>For a provider Skill, <code>rlt update</code> re-resolves the package, displays metadata and dependency warnings, and requires <code>--allow-untrusted</code> if the newly resolved package is risky; updates never prompt. Changed content atomically updates the immutable Skill Store revision, Reality manifest, provenance snapshot, and every bound Projection; unchanged content reports <code>up to date</code> with no store or projection mutation (only a metadata snapshot refresh is a no-op change). A package whose <code>SKILL.md</code> name changed is rejected instead of renaming the Skill, an explicit description override is preserved across updates, and failures use atomic rollback. Old immutable store revisions may remain after an update because Reality does not run automatic garbage collection. After installation, shift, off, status, and Projection operations use the local store copy and work offline.</p>
+          <p>The first command refreshes every external Source referenced by the Current Reality (<code>work</code>); the second refreshes only the Source contributing <code>my-skill</code>. Both reconcile every Reality referencing those Sources and refresh all bound projections. Manual and Editable content are never fetched from upstream or modified; naming manual content fails with a clear error. When no external Source content is installed, <code>rlt update</code> reports that and exits successfully.</p>
+          <p>For a Skill Provider, refresh re-resolves the package through the shared Source engine, displays metadata and dependency warnings, and accepts risky packages with a warning because there is no separate trust prompt. Changed content atomically updates the immutable snapshot, Reality manifests, provenance, and every bound Projection; unchanged content reports <code>up to date</code> with no store or projection mutation. A package whose <code>SKILL.md</code> name changed is rejected instead of renaming the Skill, an explicit description override is preserved across updates, and failures use atomic rollback. Old immutable snapshots may remain after an update because Reality does not run automatic garbage collection. <code>rlt plugin update</code> refreshes Plugin Sources through the same engine.</p>
 
-          <h3>Remove a Skill</h3>
-          <p>Uninstall a Skill from a Reality when it no longer belongs in the project&rsquo;s context:</p>
+          <h3>Remove content</h3>
+          <p>Uninstall a Skill, remove a Rule or Subagent, or remove a Plugin Source when it no longer belongs in the Reality&rsquo;s context:</p>
           <figure class="code-card">
             <div class="code-card__bar">
-              <span class="code-card__label">Terminal — uninstall a Skill</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-uninstall" data-copy-text="rlt uninstall my-skill" aria-label="Copy uninstall command">
+              <span class="code-card__label">Terminal — remove content</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-uninstall" data-copy-text="rlt uninstall my-skill&#10;rlt rule remove my-rule&#10;rlt subagent remove reviewer&#10;rlt plugin remove pstack" aria-label="Copy removal commands">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
               </button>
             </div>
-            <pre class="code-card__pre"><code id="cmd-uninstall"><span class="prompt" aria-hidden="true">$</span> rlt uninstall my-skill</code></pre>
+            <pre class="code-card__pre"><code id="cmd-uninstall"><span class="prompt" aria-hidden="true">$</span> rlt uninstall my-skill
+<span class="prompt" aria-hidden="true">$</span> rlt rule remove my-rule
+<span class="prompt" aria-hidden="true">$</span> rlt subagent remove reviewer
+<span class="prompt" aria-hidden="true">$</span> rlt plugin remove pstack</code></pre>
           </figure>
-          <p>Reality removes the Skill from the Current Reality (<code>work</code>) and cleans up its projected symlinks in every bound Workspace. Cached revisions in the Skill Store remain available to other Realities.</p>
+          <p>Removal cleans up projected symlinks and generated files in every bound Workspace, leaves manual/editable content and other Realities untouched, and keeps shared snapshot caches available for other Realities.</p>
         </section>
 
         <section class="docs-section" id="auto-update" aria-labelledby="auto-update-title">
-          <p class="docs-kicker">07</p>
+          <p class="docs-kicker">11</p>
           <h2 id="auto-update-title">Keep rlt up to date</h2>
           <p>In interactive terminals, <code>rlt</code> uses <strong>Auto-Update</strong> to stay current: at most once every 24 hours it checks for a newer stable release; when one exists for Linux x86_64/aarch64 or macOS arm64/x86_64 (v0.2.0 ships Linux archives only for now while GitHub-hosted macOS runners are unavailable), it downloads the matching release archive, verifies its SHA-256 checksum, extracts it with the host <code>tar -xJf</code>, validates that the extracted <code>rlt</code> is a regular executable file, atomically replaces the running binary while preserving permissions, then re-executes once with the same arguments. The check runs after CLI parsing and before your command, so <code>rlt prompt</code>, <code>--help</code>, <code>--version</code>, and usage errors skip it and stay fast and side-effect-free.</p>
-          <p>Auto-Update is silent and best-effort: network, checksum, extraction, or replacement failures are ignored and your command runs with the current binary. It is interactive-only and skipped in CI, non-interactive shells (stderr not a TTY), debug builds, <code>--quiet</code>, and <code>--json</code>. The check state is cached in <code>$XDG_DATA_HOME/reality/update-check.json</code>, so most invocations make no network request, and a best-effort lock prevents concurrent replacement races. Release archives are verified with SHA-256 checksums published with the release (a <code>.sha256</code> sidecar, falling back to <code>sha256.sum</code> only when the sidecar is unavailable or has no checksum token; an invalid sidecar checksum fails the update), not cryptographic signatures. Extraction uses the host <code>tar -xJf</code> with xz support, like the installer; no shell is required at runtime. The updater sends no authentication token or telemetry and never issues <code>POST</code> requests; it only issues read-only <code>GET</code> requests.</p>
+          <p>Auto-Update is silent and best-effort: network, checksum, extraction, or replacement failures are ignored and your command runs with the current binary. It is interactive-only and skipped in CI, non-interactive shells (stderr not a TTY), debug builds, <code>--quiet</code>, and <code>--json</code>. The check state is cached in <code>$XDG_DATA_HOME/reality/update-check.json</code>, so most invocations make no network request, and a best-effort lock prevents concurrent replacement races. Release archives are verified with SHA-256 checksums published with the release (a <code>.sha256</code> sidecar, falling back to <code>sha256.sum</code> only when the sidecar is unavailable or has no checksum token; an invalid sidecar checksum fails the update), not cryptographic signatures. Extraction uses the host <code>tar -xJf</code> with xz support, like the installer; no shell is required at runtime. The updater sends no authentication token or telemetry and never issues <code>POST</code> requests; it only issues read-only <code>GET</code> requests. Auto-Update refreshes only the binary; Reality content Sources refresh through the separate shared latest lifecycle on <code>rlt shift</code>/<code>rlt update</code>.</p>
 
           <h3>Disable Auto-Update</h3>
           <p>Pin an exact <code>rlt</code> version for benchmarks, CI, or reproducible scripts by opting out. Set <code>RLT_NO_AUTO_UPDATE=1</code> in the shell, or set <code>auto_update = false</code> in the global config file (<code>$XDG_CONFIG_HOME/reality/config.toml</code>, default <code>~/.config/reality/config.toml</code>); new and existing config files default to <code>auto_update = true</code>.</p>
@@ -471,10 +685,11 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
         </section>
 
         <section class="docs-section" id="editable" aria-labelledby="editable-title">
-          <p class="docs-kicker">08</p>
-          <h2 id="editable-title">Author an Editable Skill</h2>
-          <p>When you are authoring or iterating on a Skill, install it as an <strong>Editable Skill</strong>. Reality links directly to your authoring directory instead of copying it into the Skill Store:</p>
+          <p class="docs-kicker">12</p>
+          <h2 id="editable-title">Author Editable content</h2>
+          <p>When you are authoring or iterating on content, link it as editable so Reality points directly at your authoring source instead of copying it. Editable content is Manual Content and is never auto-updated by Source refresh.</p>
 
+          <h3>Editable Skill</h3>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — link an Editable Skill</span>
@@ -486,15 +701,41 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             </div>
             <pre class="code-card__pre"><code id="cmd-editable"><span class="prompt" aria-hidden="true">$</span> rlt install --editable ./skills/my-skill</code></pre>
           </figure>
+          <p>If <code>my-skill</code> was already installed as a stored copy, the <code>--editable</code> command replaces that entry with a direct link to the authoring directory. Save changes in <code>./skills/my-skill</code> and they take effect immediately in every Workspace bound to <code>work</code> — no reinstall or update required. Editable mode is for local directories only; Git, Skill Provider, and Plugin Source installs remain immutable external snapshots.</p>
 
-          <p>If <code>my-skill</code> was already installed as a stored copy, the <code>--editable</code> command replaces that entry with a direct link to the authoring directory. Save changes in <code>./skills/my-skill</code> and they take effect immediately in every Workspace bound to <code>work</code> — no reinstall or update required.</p>
-          <p>Check the source tag with <code>rlt packages</code>; Editable Skills show <code>[editable]</code>. Editable mode is for local directories only; Git/GitHub installs remain cached <code>[store]</code> entries.</p>
+          <h3>Editable Rules and Subagents</h3>
+          <p>Rules and Subagents can link local authoring files the same way:</p>
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — link an Editable Rule</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-editable-rule" data-copy-text="rlt rule add --editable ./rules/style.md" aria-label="Copy editable Rule add command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-editable-rule"><span class="prompt" aria-hidden="true">$</span> rlt rule add --editable ./rules/style.md</code></pre>
+          </figure>
+
+          <figure class="code-card">
+            <div class="code-card__bar">
+              <span class="code-card__label">Terminal — link an Editable Subagent</span>
+              <button class="copy-button" type="button" data-copy-target="cmd-editable-subagent" data-copy-text="rlt subagent add --editable ./agents/reviewer.md" aria-label="Copy editable Subagent add command">
+                <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
+                <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
+                <span class="copy-button-label">Copy</span>
+              </button>
+            </div>
+            <pre class="code-card__pre"><code id="cmd-editable-subagent"><span class="prompt" aria-hidden="true">$</span> rlt subagent add --editable ./agents/reviewer.md</code></pre>
+          </figure>
+
+          <p>Check the source tag with <code>rlt packages</code>; Editable content shows <code>[editable]</code>. Removing an editable Rule or Subagent removes only the Reality entry and never deletes your authoring source file.</p>
         </section>
 
         <section class="docs-section" id="manifest" aria-labelledby="manifest-title">
-          <p class="docs-kicker">09</p>
+          <p class="docs-kicker">13</p>
           <h2 id="manifest-title">Share a Reality Manifest</h2>
-          <p>A <strong>Reality Manifest</strong> is a portable, declarative <code>reality.toml</code> file you can commit to a project. It describes a <strong>Reality</strong>&rsquo;s <strong>Skills</strong>, <strong>Rules</strong>, and their sources so teammates or another machine can recreate or reconcile the same Reality. It contains only portable source descriptors: no machine-local <strong>Skill Store</strong> or cache paths, no <code>resolved_path</code>, and no <code>created_at</code>.</p>
+          <p>A <strong>Reality Manifest</strong> is a portable, declarative <code>reality.toml</code> file you can commit to a project. It describes a <strong>Reality</strong>&rsquo;s <strong>Skills</strong>, <strong>Rules</strong>, <strong>Subagents</strong>, and external <strong>Sources</strong> so teammates or another machine can recreate or reconcile the same Reality. It contains only portable source descriptors: no machine-local <strong>Skill Store</strong> or snapshot paths, no <code>resolved_path</code>, and no <code>created_at</code>. Current exports declare <code>schema_version = 2</code>.</p>
 
           <h3>Export a Reality</h3>
           <p>Export the Current Reality (<code>work</code>) to a project-root manifest:</p>
@@ -509,7 +750,7 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             </div>
             <pre class="code-card__pre"><code id="cmd-manifest-export"><span class="prompt" aria-hidden="true">$</span> rlt export work --output reality.toml</code></pre>
           </figure>
-          <p>Without <code>--output</code>, <code>rlt export work</code> writes pure TOML to standard output, suitable for piping. Relative <code>local-store</code> and <code>editable</code> paths are computed relative to the output file&rsquo;s directory (or the current directory for standard output), stored Rules are written inline as Markdown <code>content</code>, Git entries include their <code>url</code>, <code>subpath</code>, <code>git_ref</code>, resolved <code>commit</code>, and available hashes such as <code>content_hash</code>, and provider entries include their resolved <code>provider</code> id, <code>locator</code>, and pinned <code>content_hash</code>. Export fails clearly when a local or Editable source path no longer exists.</p>
+          <p>Without <code>--output</code>, <code>rlt export work</code> writes pure TOML to standard output, suitable for piping. Relative manual, editable, and local plugin <code>path</code> values are computed relative to the output file&rsquo;s directory (or the current directory for standard output); stored Rules and Subagents travel inline as Markdown <code>content</code>; manual Skills carry <code>origin</code>; editable entries carry <code>path</code>; and external Sources are declared once in <code>[[sources]]</code> while their Skills, Rules, and Subagents use <code>kind = "source"</code> entries that reference the Source id without resolved revisions or hash pins. Exports fail clearly when a local or Editable source path no longer exists.</p>
 
           <h3>Create or reconcile from a manifest</h3>
           <p>Commit <code>reality.toml</code> and run one command from the project root or any subdirectory:</p>
@@ -525,9 +766,10 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
             <pre class="code-card__pre"><code id="cmd-manifest-create"><span class="prompt" aria-hidden="true">$</span> rlt create .
 <span class="prompt" aria-hidden="true">$</span> rlt create --from-file=&lt;path&gt;</code></pre>
           </figure>
-          <p><code>rlt create .</code> discovers the nearest regular <code>reality.toml</code> starting in the current directory and walking ancestors up to the nearest Git repository root (or the filesystem root outside Git). The nearest manifest wins, and finding none within that boundary fails with a clear error. Relative <code>local-store</code> and <code>editable</code> paths resolve against the manifest&rsquo;s directory, regardless of the subdirectory you invoke it from. <code>rlt create --from-file=&lt;path&gt;</code> reads an explicit manifest path instead; <code>--file</code> remains a silent alias for <code>--from-file</code> and is hidden from help.</p>
-          <p>The manifest&rsquo;s required <code>name</code> is the default Reality name. Pass <code>--name &lt;reality&gt;</code> to override it, or a positional name, which takes precedence over the manifest name while <code>--name</code> wins over both. Creating from a manifest does not shift the Workspace by default and never modifies the Global Scope. Importing validates and fetches every source before mutating installed state, so a failed import leaves no partial Reality; without <code>--replace</code>, an existing Reality with the resolved name fails with <code>already exists</code>. Manifest imports never prompt: importing a risky provider package requires <code>--allow-untrusted</code>, which is accepted for manifest sources and <code>--from</code> cloning and rejected when creating an empty Reality.</p>
+          <p><code>rlt create .</code> discovers the nearest regular <code>reality.toml</code> starting in the current directory and walking ancestors up to the nearest Git repository root (or the filesystem root outside Git). The nearest manifest wins, and finding none within that boundary fails with a clear error. Relative manual, editable, and plugin paths resolve against the manifest&rsquo;s directory, regardless of the subdirectory you invoke it from. <code>rlt create --from-file=&lt;path&gt;</code> reads an explicit manifest path instead; <code>--file</code> remains a silent alias for <code>--from-file</code> and is hidden from help.</p>
+          <p>The manifest&rsquo;s required <code>name</code> is the default Reality name. Pass <code>--name &lt;reality&gt;</code> to override it, or a positional name, which takes precedence over the manifest name while <code>--name</code> wins over both. Creating from a manifest does not shift the Workspace by default and never modifies the Global Scope. Importing validates and resolves every Source before mutating installed state, so a failed import leaves no partial Reality and rolls back staged store/snapshot artifacts; without <code>--replace</code>, an existing Reality with the resolved name fails with <code>already exists</code>. There is no separate trust prompt for provider or plugin content: structural validation and provenance warnings apply instead.</p>
           <p>Use <code>--replace</code> when you want the Reality to match the manifest as exact desired state. It creates the Reality when missing, and otherwise adds missing entries, updates changed entries, and removes entries absent from the manifest, refreshing every bound Workspace Projection and the Global Scope Projection when the Reality is active there. Reconciliation preserves <code>created_at</code> and preserves the existing description when the manifest omits it. <code>--replace</code> is valid only with a manifest source, has no <code>--force</code> alias, and leaves existing state untouched when validation or fetching fails. Add <code>--shift</code> to perform a Workspace Reality Shift after success; it is opt-in, never runs on failure, and never affects the Global Scope. Combine them as <code>rlt create . --replace --shift</code>.</p>
+          <p>Cloning with <code>rlt create &lt;new&gt; --from &lt;reality&gt;</code> copies manual and editable content; shared Source references and immutable snapshots are preserved without network access or re-pinning, failing clearly when shared snapshot content is missing, and the next shift or update refreshes Source latest.</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — reconcile and optionally shift</span>
@@ -542,70 +784,88 @@ frontend-design [git@c82f95bc9d46]  Guidance for distinctive, intentional visual
 <span class="prompt" aria-hidden="true">$</span> rlt create . --replace --shift</code></pre>
           </figure>
 
-          <h3>Manifest sources and inline Rules</h3>
-          <p>A manifest has a required <code>name</code>, an optional <code>description</code>, and optional <code>skills</code> and <code>rules</code> arrays. Here is a short example with local, Editable, Git, and Skill Provider Skills plus stored and Editable Rules:</p>
+          <h3>Manifest sources and content kinds</h3>
+          <p>A manifest has a required <code>name</code>, optional <code>description</code>, optional <code>sources</code>, and optional <code>skills</code>, <code>rules</code>, and <code>subagents</code> arrays. Here is a complete example with local manual, editable, and external content:</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">reality.toml</span>
             </div>
-            <pre class="code-card__pre"><code>name = "work"
-description = "Project Skills and Rules"
+            <pre class="code-card__pre"><code>schema_version = 2
+name = "work"
+description = "Project Skills, Rules, and Subagents"
 
-[[skills]]
-name = "my-skill"
-description = "Example local Skill"
-kind = "local-store"
-origin = "skills/my-skill"
-
-[[skills]]
-name = "my-editable"
-description = "Skill under active authoring"
-kind = "editable"
-path = "skills/my-editable"
-
-[[skills]]
-name = "frontend-design"
-description = "Guidance for visual design"
-kind = "git"
-url = "https://github.com/anthropics/skills"
-subpath = "skills/frontend-design"
-git_ref = "main"
-commit = "c82f95bc9d46"
-
-[[skills]]
-name = "skillmd-skill"
+[[sources]]
+id = "skillmd-src"
 kind = "provider"
 provider = "skillmd"
 locator = "owner/name"
-content_hash = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+[[sources]]
+id = "pstack-src"
+kind = "plugin"
+url = "https://github.com/owner/repo"
+subpath = "pstack"
+
+[[sources]]
+id = "git-src"
+kind = "git"
+url = "https://github.com/anthropics/skills"
+git_ref = "main"
+subpath = "skills"
+
+[[skills]]
+name = "manual-skill"
+description = "Example local Skill"
+kind = "manual"
+origin = "skills/manual-skill"
+
+[[skills]]
+name = "editable-skill"
+description = "Skill under active authoring"
+kind = "editable"
+path = "skills/editable-skill"
+
+[[skills]]
+name = "provider-skill"
+kind = "source"
+source = "skillmd-src"
 
 [[rules]]
 slug = "style"
 description = "Project style rule"
-kind = "store"
+kind = "manual"
 content = "# Style\n\nFollow the project style guide.\n"
 
 [[rules]]
 slug = "authoring"
 description = "Editable authoring rule"
 kind = "editable"
-path = "rules/authoring.md"</code></pre>
+path = "rules/authoring.md"
+
+[[subagents]]
+name = "reviewer"
+description = "Reviews pull requests for correctness"
+kind = "manual"
+content = "---\nname: reviewer\ndescription: Reviews pull requests for correctness\n---\n\nReview carefully.\n"
+
+[[subagents]]
+name = "poteto-agent"
+kind = "source"
+source = "pstack-src"</code></pre>
           </figure>
           <ul>
-            <li><strong>Git sources</strong> (<code>kind = "git"</code>) are fetched from <code>url</code> at the pinned <code>commit</code> when present, otherwise <code>git_ref</code>, otherwise the repository&rsquo;s default branch, and cached in the Skill Store. Multiple Skills from one repository share the fetch and cache. Missing or unresolvable upstream sources fail clearly.</li>
-            <li><strong>Skill Provider sources</strong> (<code>kind = "provider"</code>) acquire complete packages through the named provider (currently <code>skillmd</code>) from <code>locator</code> and validate them like direct provider installs. An optional pinned <code>content_hash</code> is verified against the fetched package before any change and a mismatch fails; when omitted, Reality resolves current content and records the hash. Exports always emit the resolved provider id, locator, and pinned <code>content_hash</code>. Importing a risky provider package requires <code>--allow-untrusted</code>. <code>--from</code> cloning re-resolves provider sources through their provider, verifies the source Reality&rsquo;s pinned <code>content_hash</code>, validates the full package, requires <code>--allow-untrusted</code> for risky packages without prompting, and stores the re-verified immutable copy with rollback so clones never dangle.</li>
-            <li><strong>Local store Skills</strong> (<code>kind = "local-store"</code>) copy the directory at <code>origin</code> into the Skill Store and Reality like a normal stored install; relative paths resolve from the manifest directory and absolute paths are accepted. A missing path fails validation.</li>
-            <li><strong>Editable Skills and Rules</strong> (<code>kind = "editable"</code>, with <code>path</code> for rules) link directly to the local authoring source; relative paths resolve from the manifest directory and absolute paths are accepted. Local-store and Editable Skills are validated as Skill packages: <code>SKILL.md</code> frontmatter must provide <code>name</code> and <code>description</code>, the frontmatter name must match the manifest entry name, and an omitted manifest description is derived from <code>SKILL.md</code>. A missing path fails validation, and Git sources are never Editable.</li>
-            <li><strong>Stored Rules</strong> travel inline as Markdown <code>content</code> with <code>kind = "store"</code> and are written into the Reality as stored Rules. Every Skill and Rule entry requires an explicit <code>kind</code>; unknown fields, absent or unknown kinds, legacy nested <code>source</code> tables, duplicate slugs or names, malformed TOML, and unknown <code>extends</code> inheritance are rejected.</li>
+            <li><strong>Sources</strong> declare shared external content once under <code>[[sources]]</code>: <code>kind = "git"</code> carries <code>url</code> plus optional <code>git_ref</code>, <code>subpath</code>, and <code>components</code>; <code>kind = "provider"</code> carries <code>provider</code> and <code>locator</code>; <code>kind = "plugin"</code> carries exactly one of <code>url</code> or <code>path</code> plus optional <code>git_ref</code>, <code>subpath</code>, and <code>components</code>. Sources resolve to immutable snapshots and track the shared latest revision.</li>
+            <li><strong>Manual content</strong> uses <code>kind = "manual"</code>: Skills carry <code>origin</code> copied into the Skill Store, while Rules and Subagents travel inline as Markdown <code>content</code>. <strong>Editable content</strong> uses <code>kind = "editable"</code> with <code>path</code> linked directly. <strong>External content</strong> uses <code>kind = "source"</code> with a <code>source</code> id reference and no resolved revision or hash.</li>
+            <li>Every entry requires an explicit <code>kind</code>. Unknown fields, absent or unknown kinds, unknown source references, duplicate names/slugs/source ids, unsupported schema versions, malformed local content, and unknown <code>extends</code> inheritance are rejected. There is no backward compatibility with old manifest kinds or pins; use the latest <code>rlt</code>.</li>
           </ul>
-          <p>Exported manifests pin resolved Git commits and hashes and provider locators and <code>content_hash</code> values directly in the single file, so there is no separate lockfile to commit. Relative path dependencies are portable when the manifest and referenced folders travel together; Git and Skill Provider sources are portable across machines because import fetches missing Skills into the Skill Store.</p>
+          <p>Because external entries follow the shared latest Source revision, exported manifests never pin resolved commits or provider hashes and there is no separate lockfile to commit. Relative path dependencies are portable when the manifest and referenced folders travel together; Git, Skill Provider, and Plugin Sources are portable across machines because import resolves missing snapshots through the shared Source engine.</p>
         </section>
 
         <section class="docs-section" id="global-scope" aria-labelledby="global-scope-title">
-          <p class="docs-kicker">10</p>
+          <p class="docs-kicker">14</p>
           <h2 id="global-scope-title">Use the Global Scope</h2>
-          <p>The <strong>Global Scope</strong> is the explicit machine-global scope for one Reality. It starts unset, and global <strong>Agent Target</strong> directories (<code>~/.agents/</code> and <code>~/.claude/</code>) stay empty by default, so Reality never leaks Skills or Rules into every Workspace on its own.</p>
-          <p>Opt in deliberately from any directory with <code>rlt shift &lt;reality&gt; --global</code>. For example, to project <code>work</code> into the global Agent Target directories:</p>
+          <p>The <strong>Global Scope</strong> is the explicit machine-global scope for one Reality. It starts unset, and global <strong>Agent Target</strong> directories (<code>~/.agents/</code>, <code>~/.claude/</code>, <code>~/.codex/</code>, <code>~/.gemini/</code>, <code>~/.deepseek/</code>, and <code>~/.cursor/</code>) stay empty by default, so Reality never leaks Skills, Rules, or Subagents into every Workspace on its own.</p>
+          <p>Opt in deliberately from any directory with <code>rlt shift &lt;reality&gt; --global</code>. For example, to refresh Sources and project <code>work</code> into the global Agent Target directories:</p>
 
           <figure class="code-card">
             <div class="code-card__bar">
@@ -619,13 +879,13 @@ path = "rules/authoring.md"</code></pre>
             <pre class="code-card__pre"><code id="cmd-global-shift"><span class="prompt" aria-hidden="true">$</span> rlt shift work --global</code></pre>
           </figure>
 
-          <p>A global shift projects that Reality&rsquo;s Skills and Rules into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace&rsquo;s Current Reality. As with a Workspace shift, pass <code>--target</code> to choose applicable global Agent Targets explicitly (<code>agents</code> or <code>claude</code>); <code>codex-override</code> is Workspace-only.</p>
+          <p>A global shift projects that Reality&rsquo;s Skills, Rules, and Subagents into the global Agent Target directories and prints a leakage warning, because AI coding agents union global directories with every Workspace. It does not bind or change the current Workspace&rsquo;s Current Reality. As with a Workspace shift, pass <code>--target</code> to choose built-in Agent Targets explicitly; Codex&rsquo;s <code>AGENTS.override.md</code> synthesis is Workspace-only while its shared Skills and <code>.codex/agents/</code> Subagents project globally.</p>
           <p>While the Global Scope is active, content commands with <code>--global</code> target its Current Reality instead of the Workspace&rsquo;s Current Reality:</p>
 
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — Global Scope content commands</span>
-              <button class="copy-button" type="button" data-copy-target="cmd-global-content" data-copy-text="rlt install ./skills/my-skill --global&#10;rlt update --global&#10;rlt packages --global&#10;rlt rule list --global" aria-label="Copy Global Scope content commands">
+              <button class="copy-button" type="button" data-copy-target="cmd-global-content" data-copy-text="rlt install ./skills/my-skill --global&#10;rlt update --global&#10;rlt packages --global&#10;rlt rule list --global&#10;rlt subagent list --global&#10;rlt plugin list --global" aria-label="Copy Global Scope content commands">
                 <svg class="copy-icon icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-copy"/></svg>
                 <svg class="copy-icon icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><use href="#icon-check"/></svg>
                 <span class="copy-button-label">Copy</span>
@@ -634,7 +894,9 @@ path = "rules/authoring.md"</code></pre>
             <pre class="code-card__pre"><code id="cmd-global-content"><span class="prompt" aria-hidden="true">$</span> rlt install ./skills/my-skill --global
 <span class="prompt" aria-hidden="true">$</span> rlt update --global
 <span class="prompt" aria-hidden="true">$</span> rlt packages --global
-<span class="prompt" aria-hidden="true">$</span> rlt rule list --global</code></pre>
+<span class="prompt" aria-hidden="true">$</span> rlt rule list --global
+<span class="prompt" aria-hidden="true">$</span> rlt subagent list --global
+<span class="prompt" aria-hidden="true">$</span> rlt plugin list --global</code></pre>
           </figure>
 
           <p><code>--global</code> cannot be combined with <code>--reality</code>. If the Global Scope is unset, these commands fail with guidance to run <code>rlt shift &lt;reality&gt; --global</code> instead of falling back to the Workspace Current Reality.</p>
@@ -658,13 +920,14 @@ path = "rules/authoring.md"</code></pre>
             <pre><code>Scope:       Global Scope
 Status:      active
 Reality:     work
-Targets:     agents, claude
+Targets:     agents, claude, codex, gemini, deepseek, cursor
 Projected:
   - .agents/skills/my-skill
-  - .claude/skills/my-skill</code></pre>
+  - .claude/skills/my-skill
+  - AGENTS.override.md</code></pre>
           </figure>
 
-          <p>Return to strict per-Workspace isolation with <code>rlt off --global</code>. It removes every managed global projected link and leaves the Global Scope unset; running it again when the Global Scope is already unset is a safe no-op.</p>
+          <p>Return to strict per-Workspace isolation with <code>rlt off --global</code>. It removes every managed global projected link and generated file and leaves the Global Scope unset; running it again when the Global Scope is already unset is a safe no-op.</p>
           <figure class="code-card">
             <div class="code-card__bar">
               <span class="code-card__label">Terminal — clear the Global Scope</span>
@@ -692,26 +955,26 @@ Projected:
         </section>
 
         <section class="docs-section" id="next-steps" aria-labelledby="next-steps-title">
-          <p class="docs-kicker">11</p>
+          <p class="docs-kicker">15</p>
           <h2 id="next-steps-title">Next steps</h2>
-          <p>You now have a project-specific Reality with its own Skills. From here:</p>
+          <p>You now have a project-specific Reality with its own Skills, Rules, and Subagents. From here:</p>
 
           <div class="docs-next-grid">
             <article class="docs-next-card">
-              <h3>Add Rules</h3>
-              <p>Rules are persistent Markdown instructions bound to a Reality and projected as <code>rlt-&lt;slug&gt;.md</code>. Add one to the Current Reality with <code>rlt rule add ./rules/style.md</code> and inspect them with <code>rlt rule list</code>. Stored Rules travel inline in a Reality Manifest; see <a href="#manifest">Reality Manifest</a>.</p>
+              <h3>Add Rules and Subagents</h3>
+              <p>Rules are persistent Markdown instructions projected as <code>&lt;slug&gt;.md</code>, and Subagents are canonical delegation definitions rendered natively per Agent Target. Add them with <code>rlt rule add ./rules/style.md</code> and <code>rlt subagent add ./agents/reviewer.md</code>; inspect them with <code>rlt rule list</code> and <code>rlt subagent list</code>.</p>
             </article>
             <article class="docs-next-card">
               <h3>Share a Reality</h3>
-              <p>Export a portable Reality Manifest with <code>rlt export work --output reality.toml</code>, then recreate or reconcile it anywhere with <code>rlt create .</code> or <code>rlt create --from-file=&lt;path&gt;</code>, using <code>--replace</code> for desired-state reconciliation and <code>--shift</code> to shift the Workspace. Provider Skills travel with <code>kind = "provider"</code>, their locator, and a pinned <code>content_hash</code>. You can also clone a Reality with <code>rlt create work-copy --from work</code>, which re-resolves any provider Skills and verifies their pinned <code>content_hash</code>.</p>
+              <p>Export a portable Reality Manifest with <code>rlt export work --output reality.toml</code>, then recreate or reconcile it anywhere with <code>rlt create .</code> or <code>rlt create --from-file=&lt;path&gt;</code>, using <code>--replace</code> for desired-state reconciliation and <code>--shift</code> to shift the Workspace. External Sources travel as schema_version = 2 declarations and follow shared latest; manual and editable content travel inline or as relative paths. There is no backward compatibility with earlier manifest shapes.</p>
             </article>
             <article class="docs-next-card">
-              <h3>Onboard existing Skills</h3>
-              <p>If global Agent Target folders already contain unmanaged Skills or Rules, <code>rlt init</code> snapshots them into <code>pre-reality-global</code> and adopts them; <code>rlt adopt</code> sweeps up later additions. <code>rlt global restore</code> restores the snapshot; see <a href="#global-scope">Global Scope</a> above for opting into machine-wide projection with <code>--global</code>.</p>
+              <h3>Install Plugin Sources</h3>
+              <p>Bring in a full plugin bundle such as pstack with <code>rlt plugin add owner/repo --subpath pstack</code>; list, refresh, and remove it with <code>rlt plugin list</code>, <code>rlt plugin update</code>, and <code>rlt plugin remove</code>. Manual Rules such as <code>pstack-models.md</code> stay editable and outside plugin snapshots.</p>
             </article>
             <article class="docs-next-card">
               <h3>Check health and shell integration</h3>
-              <p><code>rlt doctor</code> audits Realities, Bindings, projections, and Git exclusions; <code>rlt doctor --fix</code> repairs drift. Use <code>rlt prompt --format "({reality})"</code> in a shell prompt and <code>rlt completions bash|zsh|fish</code> for completions.</p>
+              <p><code>rlt doctor</code> audits Realities, Source snapshots, Bindings, Subagents, projections, and Git exclusions; <code>rlt doctor --fix</code> repairs drift. Use <code>rlt prompt --format "({reality})"</code> in a shell prompt and <code>rlt completions bash|zsh|fish</code> for completions.</p>
             </article>
           </div>
 
@@ -731,7 +994,7 @@ Projected:
           </svg>
           <span>Reality</span>
         </a>
-        <p>Isolated Skills and Rules for AI coding agents, per Workspace.</p>
+        <p>Isolated Skills, Rules, and Subagents for AI coding agents, per Workspace.</p>
       </div>
       <div class="footer-links">
         <a class="button button--primary button--small" href="https://github.com/otavioabreu27/reality" target="_blank" rel="noopener noreferrer">GitHub repository</a>
