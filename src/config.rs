@@ -85,6 +85,11 @@ impl XdgPaths {
         self.reality_dir(name).join("rules")
     }
 
+    /// Directory for stored Subagent definitions belonging to a Reality.
+    pub fn reality_subagents_dir(&self, name: &str) -> PathBuf {
+        self.reality_dir(name).join("subagents")
+    }
+
     /// Central skill/rule content store (`$XDG_DATA_HOME/reality/store`).
     pub fn store_dir(&self) -> PathBuf {
         self.data_dir.join("store")
@@ -103,6 +108,16 @@ impl XdgPaths {
     /// Best-effort auto-update concurrency lock (`$XDG_DATA_HOME/reality/update.lock`).
     pub fn update_lock_file(&self) -> PathBuf {
         self.data_dir.join(UPDATE_LOCK_FILE_NAME)
+    }
+
+    /// Shared external Source registry directory (`$XDG_DATA_HOME/reality/sources`).
+    pub fn sources_dir(&self) -> PathBuf {
+        self.data_dir.join("sources")
+    }
+
+    /// Shared external Source registry/latest state file.
+    pub fn source_registry_file(&self) -> PathBuf {
+        self.sources_dir().join("registry.json")
     }
 
     /// Ensure core data directories exist on disk.
@@ -135,15 +150,6 @@ impl XdgPaths {
         let path = self.config_file();
         let raw = toml::to_string_pretty(config).context("failed to serialize config")?;
         write_atomic(&path, raw.as_bytes())
-    }
-
-    /// Global agent directory path for a given target (e.g. `~/.agents`, `~/.claude`).
-    pub fn global_agent_dir(&self, target: AgentTarget) -> Option<PathBuf> {
-        match target {
-            AgentTarget::Agents => Some(self.home_dir.join(".agents")),
-            AgentTarget::Claude => Some(self.home_dir.join(".claude")),
-            AgentTarget::CodexOverride => None,
-        }
     }
 }
 
@@ -211,7 +217,7 @@ impl Config {
 }
 
 fn default_targets() -> Vec<AgentTarget> {
-    vec![AgentTarget::Agents, AgentTarget::Claude]
+    AgentTarget::all().to_vec()
 }
 
 fn default_ignored_global_patterns() -> Vec<String> {
@@ -225,6 +231,14 @@ fn default_auto_update() -> bool {
 #[cfg(test)]
 mod tests {
     use super::Config;
+
+    #[test]
+    fn default_targets_include_all_builtin_adapters() {
+        assert_eq!(
+            Config::default().default_targets,
+            crate::targets::AgentTarget::all().to_vec()
+        );
+    }
 
     #[test]
     fn auto_update_defaults_to_true_for_new_and_existing_configs() {

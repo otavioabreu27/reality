@@ -15,7 +15,7 @@ description = "Project Reality"
 [[skills]]
 name = "local-skill"
 description = "Local skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[skills]]
@@ -27,7 +27,7 @@ path = "skills/edit"
 [[rules]]
 slug = "inline"
 description = "Inline rule"
-kind = "store"
+kind = "manual"
 content = "# Inline Rule\n\nInline body\n"
 
 [[rules]]
@@ -91,7 +91,7 @@ fn create_dot_from_project_root_discovers_manifest_like_from_file() {
 
     let skills = discovered["skills"].as_array().expect("skills array");
     let local = find_entry(skills, "name", "local-skill");
-    assert_eq!(local["source"]["kind"].as_str(), Some("local-store"));
+    assert_eq!(local["source"]["kind"].as_str(), Some("manual"));
     assert_eq!(
         local["source"]["origin"].as_str(),
         Some(
@@ -119,7 +119,7 @@ fn create_dot_from_project_root_discovers_manifest_like_from_file() {
 
     let rules = discovered["rules"].as_array().expect("rules array");
     let inline = find_entry(rules, "slug", "inline");
-    assert_eq!(inline["source"]["kind"].as_str(), Some("store"));
+    assert_eq!(inline["source"]["kind"].as_str(), Some("manual"));
     let editable_rule = find_entry(rules, "slug", "editable-rule");
     assert_eq!(editable_rule["source"]["kind"].as_str(), Some("editable"));
     assert_eq!(
@@ -461,12 +461,12 @@ fn create_manifest_and_dot_with_shift_project_content_into_workspace() {
     for expected in [
         ".agents/skills/local-skill",
         ".agents/skills/edit-skill",
-        ".agents/rules/rlt-inline.md",
-        ".agents/rules/rlt-editable-rule.md",
+        ".agents/rules/inline.md",
+        ".agents/rules/editable-rule.md",
         ".claude/skills/local-skill",
         ".claude/skills/edit-skill",
-        ".claude/rules/rlt-inline.md",
-        ".claude/rules/rlt-editable-rule.md",
+        ".claude/rules/inline.md",
+        ".claude/rules/editable-rule.md",
     ] {
         assert!(
             projected.contains(&expected),
@@ -483,11 +483,11 @@ fn create_manifest_and_dot_with_shift_project_content_into_workspace() {
         project.join("skills/edit").canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_to_string(ws.join(".agents/rules/rlt-inline.md")).unwrap(),
+        fs::read_to_string(ws.join(".agents/rules/inline.md")).unwrap(),
         "# Inline Rule\n\nInline body\n"
     );
     assert_eq!(
-        fs::read_link(ws.join(".agents/rules/rlt-editable-rule.md")).unwrap(),
+        fs::read_link(ws.join(".agents/rules/editable-rule.md")).unwrap(),
         project
             .join("rules/editable-rule.md")
             .canonicalize()

@@ -13,12 +13,13 @@ use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::domain::ProviderProvenance;
+use crate::domain::{ContentHash, ProviderProvenance};
 use crate::http::{self, HttpResponse};
 use crate::provider::{
     create_staging_dir, validate_package_path, ProviderPackage, ProviderRequest,
     SkillProviderAdapter, MAX_PACKAGE_FILES, MAX_PACKAGE_TOTAL_BYTES,
 };
+use crate::source::UpstreamUnavailableError;
 use crate::store::{compute_dir_hash, validate_skill_dir};
 
 /// SkillMD provider id.
@@ -199,7 +200,7 @@ impl SkillProviderAdapter for SkillmdProvider {
         })?;
 
         // 5. Compute the immutable rlt content hash over the validated package directory.
-        let content_hash = format!("sha256:{}", compute_dir_hash(&staging_dir)?);
+        let content_hash = ContentHash::prefixed_hex(&compute_dir_hash(&staging_dir)?);
 
         let provenance = ProviderProvenance {
             provider: SKILLMD_PROVIDER_ID.to_string(),
@@ -225,8 +226,11 @@ impl SkillProviderAdapter for SkillmdProvider {
 }
 
 fn get_checked(url: &str, max_body_bytes: usize, label: &str) -> Result<Vec<u8>> {
-    let response =
-        http::get(url, max_body_bytes).with_context(|| format!("failed to fetch {label}"))?;
+    let response = http::get(url, max_body_bytes).map_err(|err| {
+        anyhow::Error::new(UpstreamUnavailableError(format!(
+            "failed to fetch {label}: {err:#}"
+        )))
+    })?;
     check_http_status(&response, label)?;
     Ok(response.body)
 }
@@ -245,10 +249,12 @@ fn check_http_status(response: &HttpResponse, label: &str) -> Result<()> {
     } else {
         format!(": {preview}")
     };
-    if response.status == 404 {
-        bail!("{label} was not found (HTTP 404){suffix}");
-    }
-    bail!("{label} failed with HTTP {}{suffix}", response.status);
+    let message = if response.status == 404 {
+        format!("{label} was not found (HTTP 404){suffix}")
+    } else {
+        format!("{label} failed with HTTP {}{suffix}", response.status)
+    };
+    Err(anyhow::Error::new(UpstreamUnavailableError(message)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -535,7 +541,8 @@ fn resolve_file_url(base: &str, raw: &str) -> String {
 
 fn verify_sha256(expected: &str, bytes: &[u8], path: &str, locator: &str) -> Result<()> {
     let trimmed = expected.trim();
-    let normalized = trimmed.strip_prefix("sha256:").unwrap_or(trimmed);
+    let hash = ContentHash::new(trimmed);
+    let normalized = hash.hex();
     if normalized.len() != 64 || !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("malformed sha256 '{expected}' for file '{path}' in SkillMD package '{locator}'");
     }

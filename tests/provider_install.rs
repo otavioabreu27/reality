@@ -92,22 +92,25 @@ fn install_single_skill_projects_records_provenance_and_lists_packages() {
         "provider install must store SKILL.md byte-for-byte"
     );
 
-    // Internal provenance records the pinned content hash and metadata snapshot.
+    // Runtime manifest records shared Source identity, revision, and content hash;
+    // provenance lives in the shared snapshot and is surfaced by packages/doctor.
     let manifest = parse_toml_file(&env.reality_manifest_path("work"));
-    let entry = &manifest["skills"][0];
-    assert_eq!(entry["name"].as_str(), Some("single-skill"));
-    assert_eq!(entry["source"]["kind"].as_str(), Some("provider"));
-    assert_eq!(entry["source"]["provider"].as_str(), Some("skillmd"));
+    assert_eq!(manifest["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(manifest["sources"][0]["kind"].as_str(), Some("provider"));
+    assert_eq!(manifest["sources"][0]["provider"].as_str(), Some("skillmd"));
     assert_eq!(
-        entry["source"]["locator"].as_str(),
+        manifest["sources"][0]["locator"].as_str(),
         Some("acme/single-skill")
     );
-    assert_eq!(entry["source"]["verified"].as_bool(), Some(true));
-    assert_eq!(entry["source"]["license"].as_str(), Some("MIT"));
-    assert_eq!(entry["source"]["ai_audit_verdict"].as_str(), Some("pass"));
+    let source_id = manifest["sources"][0]["id"].as_str().unwrap().to_string();
+    let entry = &manifest["skills"][0];
+    assert_eq!(entry["name"].as_str(), Some("single-skill"));
+    assert_eq!(entry["source"]["kind"].as_str(), Some("source"));
+    assert_eq!(entry["source"]["source"].as_str(), Some(source_id.as_str()));
     let content_hash = entry["source"]["content_hash"]
         .as_str()
         .expect("content_hash string");
+    assert_eq!(entry["source"]["revision"].as_str(), Some(content_hash));
     let hex = content_hash
         .strip_prefix("sha256:")
         .expect("sha256 content hash");
@@ -364,7 +367,12 @@ fn install_supports_explicit_reality_and_global_scope() {
     assert_eq!(alpha["skills"][0]["name"].as_str(), Some("scoped-skill"));
     assert_eq!(
         alpha["skills"][0]["source"]["kind"].as_str(),
-        Some("provider")
+        Some("source")
+    );
+    assert_eq!(alpha["sources"][0]["provider"].as_str(), Some("skillmd"));
+    assert_eq!(
+        alpha["sources"][0]["locator"].as_str(),
+        Some("acme/scoped-skill")
     );
     assert_eq!(
         parse_toml_file(&env.reality_manifest_path("beta"))["skills"]
@@ -467,7 +475,7 @@ fn provider_flags_unknown_provider_and_invalid_locators_fail_clearly_without_req
 }
 
 #[test]
-fn risky_noninteractive_install_requires_allow_untrusted_and_leaves_state_untouched() {
+fn risky_provider_install_is_accepted_with_warnings_and_provenance() {
     let env = TestEnv::new();
     let ws = setup_reality(&env);
     let (server, routes) = dynamic_server();
@@ -489,9 +497,6 @@ fn risky_noninteractive_install_requires_allow_untrusted_and_leaves_state_untouc
         ),
     );
 
-    let data_before = snapshot_tree(&env.data_home);
-    let ws_before = snapshot_tree(&ws);
-
     let out = run_install(
         &env,
         &server.base_url(),
@@ -499,17 +504,14 @@ fn risky_noninteractive_install_requires_allow_untrusted_and_leaves_state_untouc
         &["install", "skillmd:acme/risky-skill"],
     );
     assert!(
-        !out.status.success(),
-        "risky install should fail without flag"
+        out.status.success(),
+        "risky install should succeed without a consent gate: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("--allow-untrusted"),
-        "stderr should suggest --allow-untrusted, got:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("risky") || stderr.contains("caution"),
-        "stderr should explain risk, got:\n{stderr}"
+        stderr.contains("risky") && stderr.contains("caution"),
+        "stderr should warn about risk:\n{stderr}"
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     for expected in [
@@ -523,32 +525,9 @@ fn risky_noninteractive_install_requires_allow_untrusted_and_leaves_state_untouc
     ] {
         assert!(
             stdout.contains(expected),
-            "metadata summary should be displayed before consent; missing '{expected}' in:\n{stdout}"
+            "metadata summary missing '{expected}':\n{stdout}"
         );
     }
-    assert_eq!(
-        snapshot_tree(&env.data_home),
-        data_before,
-        "declined/failed risky install must not mutate data/store"
-    );
-    assert_eq!(
-        snapshot_tree(&ws),
-        ws_before,
-        "declined/failed risky install must not mutate workspace projection"
-    );
-
-    // Explicit --allow-untrusted commits the risky package.
-    let out = run_install(
-        &env,
-        &server.base_url(),
-        &ws,
-        &["install", "skillmd:acme/risky-skill", "--allow-untrusted"],
-    );
-    assert!(
-        out.status.success(),
-        "risky install with --allow-untrusted failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
     assert!(is_symlink(&ws.join(".agents/skills/risky-skill")));
     let packages_out = env
         .rlt()
@@ -564,10 +543,11 @@ fn risky_noninteractive_install_requires_allow_untrusted_and_leaves_state_untouc
     assert_eq!(packages[0]["provenance"]["ai_audit_verdict"], "caution");
     assert_eq!(packages[0]["provenance"]["verified"], false);
     assert_eq!(packages[0]["provenance"]["license"], "Apache-2.0");
+    assert_eq!(packages[0]["lifecycle"], "external");
 }
 
 #[test]
-fn missing_audit_verdict_or_flags_alone_define_risk() {
+fn missing_audit_verdict_or_flags_still_emit_risk_warnings_without_blocking() {
     let env = TestEnv::new();
     let ws = setup_reality(&env);
     let (server, routes) = dynamic_server();
@@ -596,17 +576,29 @@ fn missing_audit_verdict_or_flags_alone_define_risk() {
         bundle_json("acme/flagged", vec![inline_entry("SKILL.md", &flagged_md)]),
     );
 
-    let before = snapshot_tree(&env.data_home);
     for locator in ["skillmd:acme/no-verdict", "skillmd:acme/flagged"] {
         let out = run_install(&env, &server.base_url(), &ws, &["install", locator]);
-        assert!(!out.status.success(), "{locator} should be risky");
+        assert!(
+            out.status.success(),
+            "{locator} should install without a consent gate: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("--allow-untrusted"),
-            "expected --allow-untrusted suggestion for {locator}: {stderr}"
+            stderr.contains("risky"),
+            "expected risk warning for {locator}: {stderr}"
         );
     }
-    assert_eq!(snapshot_tree(&env.data_home), before);
+    let packages = parse_json(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["packages", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(packages.as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -658,7 +650,17 @@ fn deps_are_warned_about_never_installed_and_never_fetched() {
     let skills = manifest["skills"].as_array().unwrap();
     assert_eq!(skills.len(), 1, "dependencies must not be auto-installed");
     assert_eq!(skills[0]["name"].as_str(), Some("deps-skill"));
-    let dependencies: Vec<&str> = skills[0]["source"]["dependencies"]
+    assert_eq!(skills[0]["source"]["kind"].as_str(), Some("source"));
+    let packages = parse_json(
+        &env.rlt()
+            .current_dir(&ws)
+            .args(["packages", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    let dependencies: Vec<&str> = packages[0]["provenance"]["dependencies"]
         .as_array()
         .expect("dependencies array")
         .iter()
@@ -1317,7 +1319,7 @@ fn duplicate_skill_names_are_rejected_within_one_reality_but_allowed_across_real
 }
 
 #[test]
-fn interactive_risky_install_prompts_in_pty_and_decline_rolls_back_everything() {
+fn interactive_risky_install_succeeds_in_pty_without_prompting() {
     let env = TestEnv::new();
     let ws = setup_reality(&env);
     let (server, routes) = dynamic_server();
@@ -1339,95 +1341,37 @@ fn interactive_risky_install_prompts_in_pty_and_decline_rolls_back_everything() 
         ),
     );
 
-    let data_before = snapshot_tree(&env.data_home);
-    let ws_before = snapshot_tree(&ws);
-
-    // Real PTY invocation: declining the prompt must fail and roll back everything.
-    let mut decline_cmd = env.rlt_std();
-    decline_cmd
-        .env("RLT_SKILLMD_API_BASE", server.base_url())
+    let mut cmd = env.rlt_std();
+    cmd.env("RLT_SKILLMD_API_BASE", server.base_url())
         .current_dir(&ws)
         .args(["install", "skillmd:acme/prompt-skill"]);
-    let decline = run_in_pty(decline_cmd, "n\n", Duration::from_secs(15));
+    let installed = run_in_pty(cmd, "", Duration::from_secs(15));
     assert!(
-        !decline.success(),
-        "declining risky install must fail:\n{}",
-        decline.output
-    );
-    assert!(
-        decline.output.contains("risky") && decline.output.contains("executes_scripts"),
-        "prompt should describe the risk:\n{}",
-        decline.output
+        installed.success(),
+        "risky install should succeed without a prompt:\n{}",
+        installed.output
     );
     assert!(
-        decline.output.contains("declined"),
-        "decline error should be clear:\n{}",
-        decline.output
-    );
-    assert_eq!(
-        snapshot_tree(&env.data_home),
-        data_before,
-        "interactive decline must leave no store/reality/binding state"
-    );
-    assert_eq!(
-        snapshot_tree(&ws),
-        ws_before,
-        "interactive decline must leave workspace projection untouched"
-    );
-
-    // Accepting the PTY prompt installs and projects the risky package.
-    let mut accept_cmd = env.rlt_std();
-    accept_cmd
-        .env("RLT_SKILLMD_API_BASE", server.base_url())
-        .current_dir(&ws)
-        .args(["install", "skillmd:acme/prompt-skill"]);
-    let accept = run_in_pty(accept_cmd, "y\n", Duration::from_secs(15));
-    assert!(
-        accept.success(),
-        "accepting risky install should succeed:\n{}",
-        accept.output
+        !installed.output.contains("Install anyway?"),
+        "risky install must not prompt for consent:\n{}",
+        installed.output
     );
     assert!(
-        accept.output.contains("risky") && accept.output.contains("executes_scripts"),
-        "accept prompt should describe the risk:\n{}",
-        accept.output
+        installed.output.contains("executes_scripts"),
+        "metadata summary should show risk flags:\n{}",
+        installed.output
     );
     let manifest = parse_toml_file(&env.reality_manifest_path("work"));
     assert_eq!(manifest["skills"][0]["name"].as_str(), Some("prompt-skill"));
+    assert_eq!(
+        manifest["skills"][0]["source"]["kind"].as_str(),
+        Some("source")
+    );
     assert!(env
         .data_home
         .join("reality/store/skills/prompt-skill")
         .is_dir());
     assert!(is_symlink(&ws.join(".agents/skills/prompt-skill")));
-
-    // Explicit `--allow-untrusted` skips the prompt entirely, even on a TTY.
-    env.rlt().args(["create", "skip-prompt"]).assert().success();
-    let mut skip_cmd = env.rlt_std();
-    skip_cmd
-        .env("RLT_SKILLMD_API_BASE", server.base_url())
-        .args([
-            "install",
-            "skillmd:acme/prompt-skill",
-            "--reality",
-            "skip-prompt",
-            "--allow-untrusted",
-        ]);
-    let skip = run_in_pty(skip_cmd, "n\n", Duration::from_secs(15));
-    assert!(
-        skip.success(),
-        "allow-untrusted should install without prompting:\n{}",
-        skip.output
-    );
-    assert!(
-        !skip.output.contains("Install anyway?"),
-        "allow-untrusted must not prompt:\n{}",
-        skip.output
-    );
-    let skip_manifest = parse_toml_file(&env.reality_manifest_path("skip-prompt"));
-    assert_eq!(
-        skip_manifest["skills"][0]["name"].as_str(),
-        Some("prompt-skill")
-    );
 }
 
 #[test]

@@ -15,10 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
-use crate::domain::{ProviderProvenance, RealityManifest, SkillEntry, SkillSource};
+use crate::domain::{ContentHash, ProviderProvenance};
 use crate::store::store_skill_dir_txn;
 use crate::store_txn::StoreTxn;
-use crate::ui::{Prompter, Ui};
+use crate::ui::Ui;
 
 /// Maximum number of files accepted in a provider Skill package.
 pub const MAX_PACKAGE_FILES: usize = 200;
@@ -120,10 +120,9 @@ pub fn validate_provider_id(provider: &str) -> Result<()> {
 
 /// Validate the canonical immutable package content hash format `sha256:<64 hex>`.
 pub fn validate_content_hash(value: &str) -> Result<()> {
-    let Some(hex) = value.strip_prefix("sha256:") else {
-        bail!("invalid content hash '{value}': expected 'sha256:' followed by 64 hex characters");
-    };
-    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    let hash = ContentHash::new(value);
+    let hex = hash.hex();
+    if !hash.is_prefixed() || hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         bail!("invalid content hash '{value}': expected 'sha256:' followed by 64 hex characters");
     }
     Ok(())
@@ -176,7 +175,6 @@ pub fn validate_provider_locator(raw: &str) -> Result<ProviderLocator> {
 /// Request handed to a provider adapter.
 pub struct ProviderRequest<'a> {
     pub locator: &'a ProviderLocator,
-    pub expected_content_hash: Option<&'a str>,
 }
 
 /// Provider-neutral staged package returned by an adapter.
@@ -235,11 +233,10 @@ pub(crate) fn create_staging_dir(prefix: &str) -> Result<StagedPackage> {
     Ok(StagedPackage { dir, _guard: guard })
 }
 
-/// Resolve and validate a provider package into staging, keyed by provider id.
+/// Resolve and validate the latest provider package into staging, keyed by provider id.
 pub fn resolve_provider_package(
     provider_id: &str,
     locator: &ProviderLocator,
-    expected_content_hash: Option<&str>,
 ) -> Result<ProviderPackage> {
     let Some(adapter) = find_adapter(provider_id) else {
         let supported = supported_providers();
@@ -248,28 +245,14 @@ pub fn resolve_provider_package(
             supported.join(", ")
         );
     };
-    let package = adapter
-        .resolve(&ProviderRequest {
-            locator,
-            expected_content_hash,
-        })
+    adapter
+        .resolve(&ProviderRequest { locator })
         .with_context(|| {
             format!(
                 "failed to resolve Skill Provider package '{}:{}'",
                 provider_id, locator
             )
-        })?;
-    if let Some(expected) = expected_content_hash {
-        if package.content_hash != expected {
-            bail!(
-                "content hash mismatch for '{}:{}': expected '{expected}', got '{}'",
-                provider_id,
-                locator,
-                package.content_hash
-            );
-        }
-    }
-    Ok(package)
+        })
 }
 
 /// Validate a package-relative file path from a provider bundle.
@@ -311,14 +294,6 @@ pub(crate) fn validate_package_path(raw: &str, locator: &str) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Outcome of a successful provider Skill install.
-#[derive(Debug)]
-pub struct ProviderInstallOutcome {
-    pub entry: SkillEntry,
-    pub reused_cache: bool,
-    pub provenance: ProviderProvenance,
 }
 
 /// Print the provider-neutral metadata snapshot to a `Ui` (human output only).
@@ -369,7 +344,7 @@ pub fn print_provider_provenance<U: Ui>(ui: &U, provenance: &ProviderProvenance)
     }
 }
 
-/// Display provider metadata and dependency/risk warnings before install consent.
+/// Display provider metadata and dependency/risk warnings (trust is user-owned; never blocks).
 pub fn display_provider_metadata<U: Ui>(ui: &U, provenance: &ProviderProvenance) {
     ui.println("Skill Provider metadata:");
     print_provider_provenance(ui, provenance);
@@ -391,108 +366,15 @@ pub fn display_provider_metadata<U: Ui>(ui: &U, provenance: &ProviderProvenance)
     }
 }
 
-/// Context for enforcing risk consent for a resolved provider package.
-pub enum ProviderConsentContext<'a> {
-    /// `rlt install`: prompt interactively when possible, otherwise require the flag.
-    Install {
-        interactive: bool,
-        prompter: &'a dyn Prompter,
-    },
-    /// Manifest import/replace or clone: never prompts, requires the flag.
-    ManifestImport,
-    /// `rlt update`: never prompts, requires the flag.
-    Update,
-    /// `rlt create --from` clone of a Reality containing provider sources.
-    Clone { source_reality: &'a str },
-}
-
-/// Enforce risk consent for a resolved provider package.
-///
-/// Safe packages or packages with `--allow-untrusted` need no prompt. Risky packages prompt
-/// interactively with a default of "no" only in the interactive install flow; non-interactive
-/// installs, manifests, cloning, and updates fail clearly before any mutation.
-pub fn ensure_provider_consent(
-    provenance: &ProviderProvenance,
-    allow_untrusted: bool,
-    context: ProviderConsentContext<'_>,
-) -> Result<()> {
-    if !provenance.is_risky() || allow_untrusted {
-        return Ok(());
-    }
-    let summary = provenance.risk_summary();
-    match context {
-        ProviderConsentContext::Install {
-            interactive,
-            prompter,
-        } => {
-            if interactive {
-                let message = format!(
-                    "Skill Provider package '{}:{}' is risky ({}). Install anyway?",
-                    provenance.provider, provenance.locator, summary
-                );
-                let confirmed = prompter
-                    .confirm(&message, false)
-                    .context("failed to read confirmation for risky Skill Provider package")?;
-                if !confirmed {
-                    bail!(
-                        "installation of risky Skill Provider package '{}:{}' was declined; no changes were made",
-                        provenance.provider,
-                        provenance.locator
-                    );
-                }
-                Ok(())
-            } else {
-                bail!(
-                    "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to install it in a non-interactive environment",
-                    provenance.provider,
-                    provenance.locator,
-                    summary
-                );
-            }
-        }
-        ProviderConsentContext::ManifestImport => bail!(
-            "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to allow risky Skill Provider packages",
-            provenance.provider,
-            provenance.locator,
-            summary
-        ),
-        ProviderConsentContext::Update => bail!(
-            "Skill Provider package '{}:{}' is risky ({}); re-run `rlt update` with --allow-untrusted to allow risky Skill Provider updates",
-            provenance.provider,
-            provenance.locator,
-            summary
-        ),
-        ProviderConsentContext::Clone { source_reality } => bail!(
-            "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to clone Reality '{}'",
-            provenance.provider,
-            provenance.locator,
-            summary,
-            source_reality
-        ),
-    }
-}
-
-/// Stored/verified provider package ready to be referenced by a Reality manifest entry.
+/// Stored provider package content in the central content-addressed Store.
 pub(crate) struct StoredProviderPackage {
     pub store_path: PathBuf,
     pub content_hash: String,
     pub reused_cache: bool,
-    pub source: SkillSource,
-}
-
-impl StoredProviderPackage {
-    pub(crate) fn into_entry(self, name: String, description: Option<String>) -> SkillEntry {
-        SkillEntry {
-            name,
-            description,
-            source: self.source,
-            resolved_path: Some(self.store_path),
-        }
-    }
 }
 
 /// Store a resolved provider package immutably in the Skill Store, verify the computed hash
-/// matches the resolved package hash, and build its persisted provider source entry.
+/// matches the resolved package hash, and return its content-addressed location.
 pub(crate) fn store_provider_package(
     paths: &XdgPaths,
     package: &ProviderPackage,
@@ -513,83 +395,9 @@ pub(crate) fn store_provider_package(
         );
     }
     Ok(StoredProviderPackage {
-        source: SkillSource::from_provider_provenance(&stored.content_hash, &package.provenance),
         store_path: stored.store_path,
         content_hash: stored.content_hash,
         reused_cache: stored.reused_cache,
-    })
-}
-
-/// Resolve, validate, consent, store, and bind a provider Skill without partially mutating
-/// the Reality or Skill Store on failure or decline.
-pub fn install_provider_skill<P: Prompter, U: Ui>(
-    paths: &XdgPaths,
-    reality_name: &str,
-    spec: &ProviderInstallSpec,
-    allow_untrusted: bool,
-    interactive: bool,
-    prompter: &P,
-    ui: &U,
-) -> Result<ProviderInstallOutcome> {
-    let locator = &spec.locator;
-    // Fail fast before network work if the target Reality does not exist.
-    let mut manifest = RealityManifest::load(paths, reality_name)?;
-
-    ui.step(&format!(
-        "Resolving Skill Provider package '{}:{}'",
-        spec.provider, locator
-    ));
-    let package = ui.with_spinner(
-        &format!(
-            "Fetching Skill Provider package '{}:{}'",
-            spec.provider, locator
-        ),
-        || resolve_provider_package(&spec.provider, locator, None),
-    )?;
-
-    display_provider_metadata(ui, &package.provenance);
-
-    if manifest
-        .skills
-        .iter()
-        .any(|skill| skill.name == package.name)
-    {
-        bail!(
-            "skill '{}' already exists in Reality '{}' (duplicate Skill name); Skill Provider package '{}:{}' was not installed",
-            package.name,
-            reality_name,
-            spec.provider,
-            locator
-        );
-    }
-
-    ensure_provider_consent(
-        &package.provenance,
-        allow_untrusted,
-        ProviderConsentContext::Install {
-            interactive,
-            prompter,
-        },
-    )?;
-
-    let txn = StoreTxn::new();
-    let stored = store_provider_package(paths, &package, &txn)?;
-    let reused_cache = stored.reused_cache;
-    let entry = stored.into_entry(package.name.clone(), Some(package.description.clone()));
-    manifest.skills.push(entry.clone());
-    manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
-
-    let manifest_toml = manifest.to_toml_string()?;
-    txn.write_atomic(
-        &paths.reality_manifest_file(reality_name),
-        manifest_toml.as_bytes(),
-    )?;
-    txn.commit();
-
-    Ok(ProviderInstallOutcome {
-        entry,
-        reused_cache,
-        provenance: package.provenance,
     })
 }
 

@@ -3,21 +3,19 @@
 
   const doc = document;
   const MAX_TERMINAL_ENTRIES = 8;
-  // Shared demo data: Agent Target list, Reality identities and sample
-  // Skills/Rules, and Workspace names with their initial Realities. The
-  // Reality key is also its identity/palette modifier (e.g.
-  // reality-chip--work).
-  const TARGETS = ["agents", "claude"];
+  const TARGETS = ["agents", "claude", "codex", "gemini", "deepseek", "cursor"];
   const REALITIES = {
     work: {
       icon: "icon-briefcase",
       skills: ["code-review", "deploy"],
-      rules: [{ name: "release-checklist", file: "rlt-release-checklist.md" }],
+      rules: [{ name: "release-checklist", file: "release-checklist.md" }],
+      subagents: ["reviewer"],
     },
     personal: {
       icon: "icon-moon",
       skills: ["frontend-design"],
-      rules: [{ name: "writing-voice", file: "rlt-writing-voice.md" }],
+      rules: [{ name: "writing-voice", file: "writing-voice.md" }],
+      subagents: ["editor"],
     },
   };
   const WORKSPACES = {
@@ -37,12 +35,9 @@
     }
   };
 
-  // Reality Shift demo: progressive enhancement for the two concrete
-  // Workspace mockups. The markup ships each Workspace's initial Reality,
-  // Agent sees chips, target badges, Projection details, and terminal entries
-  // so the section stays readable without JavaScript; this script rebuilds
-  // that state from the shared data on init and after each explicit click.
-  // There are no timers or automatic rotations.
+  // Progressive enhancement for the two Workspace mockups: static markup
+  // ships the initial state, and this script rebuilds it on each explicit
+  // click. There are no timers or automatic rotations.
   const initShiftDemo = () => {
     const demo = doc.querySelector("[data-shift-demo]");
     if (!demo) return;
@@ -60,7 +55,6 @@
 
     const log = demo.querySelector("[data-demo-log]");
     const status = demo.querySelector("[data-demo-status]");
-    const targetDirs = TARGETS.map((target) => "." + target);
     const targetNames = TARGETS.join(", ");
 
     const formatCommand = (reality) => "rlt shift " + reality;
@@ -98,29 +92,36 @@
       const projection = doc.createElement("div");
       projection.className = "demo-projection";
       projection.setAttribute("data-projection", reality);
-      targetDirs.forEach((target) => {
+      const block = (heading, entries) => {
         const targetBlock = doc.createElement("div");
         targetBlock.className = "projection-target";
-
-        const heading = doc.createElement("p");
-        heading.className = "projection-heading";
+        const headingEl = doc.createElement("p");
+        headingEl.className = "projection-heading";
         const headingCode = doc.createElement("code");
-        headingCode.textContent = target + "/";
-        heading.append(headingCode);
-        targetBlock.append(heading);
-
+        headingCode.textContent = heading;
+        headingEl.append(headingCode);
+        targetBlock.append(headingEl);
         const list = doc.createElement("ul");
         list.className = "projection-list";
-        data.skills.forEach((skill) =>
-          appendProjectionEntry(list, "Skill", target + "/skills/" + skill)
-        );
-        data.rules.forEach((rule) =>
-          appendProjectionEntry(list, "Rule", target + "/rules/" + rule.file)
-        );
-
+        entries.forEach(([kind, path]) => appendProjectionEntry(list, kind, path));
         targetBlock.append(list);
         projection.append(targetBlock);
-      });
+      };
+      const skills = (root) =>
+        data.skills.map((skill) => ["Skill", root + "/skills/" + skill]);
+      const rules = (root) =>
+        data.rules.map((rule) => ["Rule", root + "/rules/" + rule.file]);
+      const subagents = (root) =>
+        data.subagents.map((name) => ["Subagent", root + "/agents/" + name + ".md"]);
+      block(".agents/", [...skills(".agents"), ...rules(".agents"), ...subagents(".agents")]);
+      block(".claude/", [...skills(".claude"), ...rules(".claude"), ...subagents(".claude")]);
+      block("codex", [
+        ...data.rules.map(() => ["Rule", "AGENTS.override.md"]),
+        ...data.subagents.map((name) => ["Subagent", ".codex/agents/" + name + ".toml"]),
+      ]);
+      block(".gemini/", data.subagents.map((name) => ["Subagent", ".gemini/agents/" + name + ".md"]));
+      block(".deepseek/", data.subagents.map((name) => ["Subagent", ".deepseek/agents/" + name + ".md"]));
+      block(".cursor/", data.subagents.map((name) => ["Subagent", ".cursor/agents/" + name + ".md"]));
       return projection;
     };
 
@@ -156,6 +157,7 @@
       chips.replaceChildren();
       data.skills.forEach((skill) => appendChip(chips, "Skill", skill));
       data.rules.forEach((rule) => appendChip(chips, "Rule", rule.name));
+      data.subagents.forEach((name) => appendChip(chips, "Subagent", name));
 
       renderTargetBadges(workspace);
 

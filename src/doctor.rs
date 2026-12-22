@@ -7,13 +7,15 @@ use serde::Serialize;
 
 use crate::config::XdgPaths;
 use crate::domain::{
-    AgentTarget, BindingsState, RealityManifest, RuleSource, SkillSource, WorkspaceBinding,
+    BindingsState, ContentEntry, ContentSource, RealityManifest, RuleEntry, SkillEntry,
+    SourceDeclaration, SubagentEntry, WorkspaceBinding,
 };
 use crate::projection::{
-    compute_desired_entries, find_git_info_exclude, is_git_tracked, reconcile_workspace,
-    GIT_EXCLUDE_END, GIT_EXCLUDE_START,
+    compute_desired_entries, compute_desired_rendered_files, find_git_info_exclude, is_git_tracked,
+    reconcile_workspace, GIT_EXCLUDE_END, GIT_EXCLUDE_START,
 };
-use crate::rules::{CODEX_OVERRIDE_FILE, CODEX_OVERRIDE_HEADER};
+use crate::source::{load_latest_snapshot, load_registry};
+use crate::targets::ProjectionScope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -303,68 +305,113 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
             }
         }
 
-        // Check opt-in `AGENTS.override.md` when `codex-override` is active and reality has rules.
-        if binding.targets.contains(&AgentTarget::CodexOverride) && !reality.rules.is_empty() {
-            let override_abs = ws_path.join(CODEX_OVERRIDE_FILE);
-            let path_str = override_abs.display().to_string();
+        // Check adapter-generated managed files (for example Codex's AGENTS.override.md).
+        let rendered = match compute_desired_rendered_files(
+            paths,
+            reality,
+            &binding.targets,
+            ProjectionScope::Workspace,
+            &ws_path,
+        ) {
+            Ok(rendered) => rendered,
+            Err(err) => {
+                findings.push(DiagnosticFinding {
+                    code: "render_error".to_string(),
+                    status: CheckStatus::Error,
+                    scope: scope.clone(),
+                    message: format!(
+                        "Failed to render managed projections for Reality '{}': {err:#}",
+                        binding.reality
+                    ),
+                    path: None,
+                    hint: Some(
+                        "Fix the invalid or missing content source and re-run `rlt doctor`."
+                            .to_string(),
+                    ),
+                });
+                Vec::new()
+            }
+        };
+        for rendered_file in &rendered {
+            let abs = ws_path.join(&rendered_file.rel_path);
+            let path_str = abs.display().to_string();
+            let rel = &rendered_file.rel_path;
+            let key = rendered_file.diagnostic_key;
 
-            if is_git_tracked(&ws_path, CODEX_OVERRIDE_FILE) {
+            if is_git_tracked(&ws_path, rel) {
                 findings.push(DiagnosticFinding {
                     code: "git_tracked_collision".to_string(),
                     status: CheckStatus::Warning,
                     scope: scope.clone(),
                     message: format!(
-                        "Projected path '{CODEX_OVERRIDE_FILE}' is tracked in Git and will not be overwritten"
+                        "Projected path '{rel}' is tracked in Git and will not be overwritten"
                     ),
                     path: Some(path_str),
                     hint: None,
                 });
-            } else if !override_abs.exists() {
-                if fix {
-                    needs_reconcile = true;
-                    findings.push(DiagnosticFinding {
-                        code: "missing_codex_override".to_string(),
-                        status: CheckStatus::Fixed,
-                        scope: scope.clone(),
-                        message: format!("Re-synthesized missing '{CODEX_OVERRIDE_FILE}'"),
-                        path: Some(path_str),
-                        hint: None,
-                    });
-                } else {
-                    findings.push(DiagnosticFinding {
-                        code: "missing_codex_override".to_string(),
-                        status: CheckStatus::Error,
-                        scope: scope.clone(),
-                        message: format!("Managed '{CODEX_OVERRIDE_FILE}' is missing"),
-                        path: Some(path_str),
-                        hint: Some("Run `rlt doctor --fix` to re-synthesize it.".to_string()),
-                    });
+                continue;
+            }
+
+            match abs.symlink_metadata() {
+                Err(_) => {
+                    if fix {
+                        needs_reconcile = true;
+                        findings.push(DiagnosticFinding {
+                            code: format!("missing_{key}"),
+                            status: CheckStatus::Fixed,
+                            scope: scope.clone(),
+                            message: format!("Re-synthesized missing '{rel}'"),
+                            path: Some(path_str),
+                            hint: None,
+                        });
+                    } else {
+                        findings.push(DiagnosticFinding {
+                            code: format!("missing_{key}"),
+                            status: CheckStatus::Error,
+                            scope: scope.clone(),
+                            message: format!("Managed '{rel}' is missing"),
+                            path: Some(path_str),
+                            hint: Some("Run `rlt doctor --fix` to re-synthesize it.".to_string()),
+                        });
+                    }
                 }
-            } else {
-                let content = fs::read_to_string(&override_abs).unwrap_or_default();
-                if !content.starts_with(CODEX_OVERRIDE_HEADER) {
+                Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
                     findings.push(DiagnosticFinding {
-                        code: "unmanaged_codex_override".to_string(),
+                        code: format!("unmanaged_{key}"),
                         status: CheckStatus::Error,
                         scope: scope.clone(),
-                        message: format!(
-                            "'{CODEX_OVERRIDE_FILE}' exists but is not managed by rlt"
-                        ),
+                        message: format!("'{rel}' exists but is not managed by rlt"),
                         path: Some(path_str),
                         hint: Some(
                             "Move or remove the unmanaged file so `rlt` can synthesize it safely."
                                 .to_string(),
                         ),
                     });
-                } else {
-                    findings.push(DiagnosticFinding {
-                        code: "codex_override_ok".to_string(),
-                        status: CheckStatus::Ok,
-                        scope: scope.clone(),
-                        message: format!("Managed '{CODEX_OVERRIDE_FILE}' is healthy"),
-                        path: Some(path_str),
-                        hint: None,
-                    });
+                }
+                Ok(_) => {
+                    let content = fs::read(&abs).unwrap_or_default();
+                    if content.starts_with(rendered_file.managed_header.as_bytes()) {
+                        findings.push(DiagnosticFinding {
+                            code: format!("{key}_ok"),
+                            status: CheckStatus::Ok,
+                            scope: scope.clone(),
+                            message: format!("Managed '{rel}' is healthy"),
+                            path: Some(path_str),
+                            hint: None,
+                        });
+                    } else {
+                        findings.push(DiagnosticFinding {
+                            code: format!("unmanaged_{key}"),
+                            status: CheckStatus::Error,
+                            scope: scope.clone(),
+                            message: format!("'{rel}' exists but is not managed by rlt"),
+                            path: Some(path_str),
+                            hint: Some(
+                                "Move or remove the unmanaged file so `rlt` can synthesize it safely."
+                                    .to_string(),
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -436,98 +483,360 @@ pub fn run_doctor(paths: &XdgPaths, fix: bool) -> Result<DoctorReport> {
     Ok(DoctorReport::from_findings(fix, findings))
 }
 
+trait DoctorContentEntry: ContentEntry {
+    const NOUN: &'static str;
+    const OK_CODE: &'static str;
+
+    fn missing_code(source: &ContentSource) -> &'static str;
+    fn missing_hint(source: &ContentSource) -> &'static str;
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf;
+    fn validate_source(&self, source_path: Option<&PathBuf>) -> Result<()>;
+}
+
+impl DoctorContentEntry for SkillEntry {
+    const NOUN: &'static str = "Skill";
+    const OK_CODE: &'static str = "skill_source_ok";
+
+    fn missing_code(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => "missing_editable_skill",
+            ContentSource::Manual { .. } => "missing_manual_skill",
+            ContentSource::Source { .. } => "missing_source_skill",
+        }
+    }
+
+    fn missing_hint(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => {
+                "Restore the editable skill directory or uninstall it from the reality."
+            }
+            ContentSource::Manual { .. } => {
+                "Reinstall the skill into the reality to restore its stored copy."
+            }
+            ContentSource::Source { .. } => {
+                "Run `rlt shift` or `rlt update` while online to restore the shared snapshot."
+            }
+        }
+    }
+
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        _reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf {
+        let fallback = match source {
+            ContentSource::Editable { path } => path.clone(),
+            ContentSource::Manual { origin, .. } => origin.clone(),
+            ContentSource::Source { .. } => paths.store_dir().join("skills").join(&self.name),
+        };
+        self.resolved_path.clone().unwrap_or(fallback)
+    }
+
+    fn validate_source(&self, _source_path: Option<&PathBuf>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl DoctorContentEntry for RuleEntry {
+    const NOUN: &'static str = "Rule";
+    const OK_CODE: &'static str = "rule_source_ok";
+
+    fn missing_code(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => "missing_editable_rule",
+            ContentSource::Manual { .. } => "missing_manual_rule",
+            ContentSource::Source { .. } => "missing_source_rule",
+        }
+    }
+
+    fn missing_hint(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => {
+                "Restore the editable rule file or remove it from the reality."
+            }
+            ContentSource::Manual { .. } => {
+                "Re-add the rule to the reality to restore its stored copy."
+            }
+            ContentSource::Source { .. } => {
+                "Run `rlt shift` or `rlt update` while online to restore the shared snapshot."
+            }
+        }
+    }
+
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        _reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf {
+        let fallback = match source {
+            ContentSource::Editable { path } => path.clone(),
+            ContentSource::Manual { origin, .. } => origin.clone(),
+            ContentSource::Source { .. } => paths.store_dir().join("rules").join(&self.slug),
+        };
+        self.resolved_path.clone().unwrap_or(fallback)
+    }
+
+    fn validate_source(&self, _source_path: Option<&PathBuf>) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl DoctorContentEntry for SubagentEntry {
+    const NOUN: &'static str = "Subagent";
+    const OK_CODE: &'static str = "subagent_source_ok";
+
+    fn missing_code(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => "missing_editable_subagent",
+            ContentSource::Manual { .. } => "missing_manual_subagent",
+            ContentSource::Source { .. } => "missing_source_subagent",
+        }
+    }
+
+    fn missing_hint(source: &ContentSource) -> &'static str {
+        match source {
+            ContentSource::Editable { .. } => {
+                "Restore the editable subagent file or remove it from the reality."
+            }
+            ContentSource::Manual { .. } => {
+                "Re-add the subagent to the reality to restore its stored copy."
+            }
+            ContentSource::Source { .. } => {
+                "Run `rlt shift` or `rlt update` while online to restore the shared snapshot."
+            }
+        }
+    }
+
+    fn source_path(
+        &self,
+        paths: &XdgPaths,
+        _reality: &RealityManifest,
+        source: &ContentSource,
+    ) -> PathBuf {
+        if let ContentSource::Editable { path } = source {
+            return path.clone();
+        }
+        let fallback = match source {
+            ContentSource::Editable { path } => path.clone(),
+            ContentSource::Manual { origin, .. } => origin.clone(),
+            ContentSource::Source { .. } => paths.store_dir().join("subagents").join(&self.name),
+        };
+        self.resolved_path.clone().unwrap_or(fallback)
+    }
+
+    fn validate_source(&self, source_path: Option<&PathBuf>) -> Result<()> {
+        let source_path = source_path.ok_or_else(|| anyhow::anyhow!("missing source path"))?;
+        match &self.source {
+            ContentSource::Editable { .. } => {
+                crate::subagents::parse_editable_subagent(source_path, &self.name)?;
+            }
+            _ => {
+                let raw = fs::read_to_string(source_path)?;
+                let parsed = crate::subagents::parse_subagent(&raw)?;
+                if parsed.name != self.name {
+                    anyhow::bail!(
+                        "subagent '{}' does not match frontmatter name '{}'",
+                        self.name,
+                        parsed.name
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_content_entries<E: DoctorContentEntry>(
+    entries: &[E],
+    paths: &XdgPaths,
+    reality: &RealityManifest,
+    scope: &str,
+    findings: &mut Vec<DiagnosticFinding>,
+) {
+    for entry in entries {
+        let source = entry.content_source();
+        if let ContentSource::Source { source, .. } = source {
+            if !reality.sources.iter().any(|decl| decl.id() == source) {
+                findings.push(DiagnosticFinding {
+                    code: "unknown_source_reference".to_string(),
+                    status: CheckStatus::Error,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{} '{}' references unknown source '{}'",
+                        E::NOUN,
+                        entry.content_name(),
+                        source
+                    ),
+                    path: None,
+                    hint: Some(
+                        "Re-import or recreate the Reality from a valid manifest.".to_string(),
+                    ),
+                });
+            }
+        }
+        let source_path = entry.source_path(paths, reality, source);
+        if source_path.exists() {
+            match entry.validate_source(Some(&source_path)) {
+                Ok(()) => findings.push(DiagnosticFinding {
+                    code: E::OK_CODE.to_string(),
+                    status: CheckStatus::Ok,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{} '{}' source path is present",
+                        E::NOUN,
+                        entry.content_name()
+                    ),
+                    path: Some(source_path.display().to_string()),
+                    hint: None,
+                }),
+                Err(err) => findings.push(DiagnosticFinding {
+                    code: "invalid_subagent_source".to_string(),
+                    status: CheckStatus::Error,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{} '{}' definition is invalid: {err:#}",
+                        E::NOUN,
+                        entry.content_name()
+                    ),
+                    path: Some(source_path.display().to_string()),
+                    hint: Some(
+                        "Restore a valid canonical Subagent markdown definition with name, description, and body."
+                            .to_string(),
+                    ),
+                }),
+            }
+        } else {
+            findings.push(DiagnosticFinding {
+                code: E::missing_code(source).to_string(),
+                status: CheckStatus::Error,
+                scope: scope.to_string(),
+                message: format!(
+                    "{} '{}' source path does not exist",
+                    E::NOUN,
+                    entry.content_name()
+                ),
+                path: Some(source_path.display().to_string()),
+                hint: Some(E::missing_hint(source).to_string()),
+            });
+        }
+    }
+}
+
 fn check_reality_sources(
     paths: &XdgPaths,
     reality: &RealityManifest,
     findings: &mut Vec<DiagnosticFinding>,
 ) {
     let scope = format!("reality:{}", reality.name);
+    let registry = load_registry(paths).ok();
 
-    for skill in &reality.skills {
-        let (code_missing, source_path, hint) = match &skill.source {
-            SkillSource::Editable { path } => (
-                "missing_editable_skill",
-                skill.resolved_path.clone().unwrap_or_else(|| path.clone()),
-                "Restore the editable skill directory or uninstall it from the reality.",
-            ),
-            SkillSource::LocalStore { .. } | SkillSource::Git { .. } => (
-                "missing_store_skill",
-                skill
-                    .resolved_path
-                    .clone()
-                    .unwrap_or_else(|| paths.reality_skills_dir(&reality.name).join(&skill.name)),
-                "Reinstall the skill into the reality to restore its store entry.",
-            ),
-            SkillSource::Provider(provenance) => (
-                "missing_store_skill",
-                skill.resolved_path.clone().unwrap_or_else(|| {
-                    crate::projection::provider_store_path(
-                        paths,
-                        &skill.name,
-                        &provenance.content_hash,
-                    )
-                }),
-                "Reinstall the provider Skill into the reality to restore its store entry.",
-            ),
-        };
-
-        if source_path.exists() {
-            findings.push(DiagnosticFinding {
-                code: "skill_source_ok".to_string(),
-                status: CheckStatus::Ok,
-                scope: scope.clone(),
-                message: format!("Skill '{}' source path is present", skill.name),
-                path: Some(source_path.display().to_string()),
-                hint: None,
-            });
-        } else {
-            findings.push(DiagnosticFinding {
-                code: code_missing.to_string(),
-                status: CheckStatus::Error,
-                scope: scope.clone(),
-                message: format!("Skill '{}' source path does not exist", skill.name),
-                path: Some(source_path.display().to_string()),
-                hint: Some(hint.to_string()),
-            });
-        }
+    for declaration in &reality.sources {
+        check_source_declaration(paths, &scope, declaration, registry.as_ref(), findings);
     }
 
-    for rule in &reality.rules {
-        let (code_missing, source_path, hint) = match &rule.source {
-            RuleSource::Editable { path } => (
-                "missing_editable_rule",
-                rule.resolved_path.clone().unwrap_or_else(|| path.clone()),
-                "Restore the editable rule file or remove it from the reality.",
-            ),
-            RuleSource::Store { .. } => (
-                "missing_store_rule",
-                rule.resolved_path.clone().unwrap_or_else(|| {
-                    paths
-                        .reality_rules_dir(&reality.name)
-                        .join(format!("{}.md", rule.slug))
-                }),
-                "Re-add the rule to the reality to restore its store entry.",
-            ),
-        };
+    check_content_entries(&reality.skills, paths, reality, &scope, findings);
+    check_content_entries(&reality.rules, paths, reality, &scope, findings);
+    check_content_entries(&reality.subagents, paths, reality, &scope, findings);
+}
 
-        if source_path.exists() {
-            findings.push(DiagnosticFinding {
-                code: "rule_source_ok".to_string(),
-                status: CheckStatus::Ok,
-                scope: scope.clone(),
-                message: format!("Rule '{}' source path is present", rule.slug),
-                path: Some(source_path.display().to_string()),
-                hint: None,
-            });
-        } else {
-            findings.push(DiagnosticFinding {
-                code: code_missing.to_string(),
-                status: CheckStatus::Error,
-                scope: scope.clone(),
-                message: format!("Rule '{}' source path does not exist", rule.slug),
-                path: Some(source_path.display().to_string()),
-                hint: Some(hint.to_string()),
-            });
+fn check_source_declaration(
+    paths: &XdgPaths,
+    scope: &str,
+    declaration: &SourceDeclaration,
+    registry: Option<&crate::source::SourceRegistry>,
+    findings: &mut Vec<DiagnosticFinding>,
+) {
+    let descriptor = declaration.descriptor();
+    let identity = descriptor.identity();
+    let entry = registry.and_then(|reg| reg.find(&descriptor));
+    let Some(entry) = entry else {
+        findings.push(DiagnosticFinding {
+            code: "missing_source_snapshot".to_string(),
+            status: CheckStatus::Error,
+            scope: scope.to_string(),
+            message: format!(
+                "Source '{}' has no cached snapshot; run `rlt shift` or `rlt update` while online",
+                identity
+            ),
+            path: None,
+            hint: Some(
+                "Fetch the Source while upstream is reachable to populate the shared cache."
+                    .to_string(),
+            ),
+        });
+        return;
+    };
+
+    match load_latest_snapshot(paths, &descriptor) {
+        Ok(Some(snapshot)) => {
+            let message = format!(
+                "Source '{}' snapshot is cached at revision {} ({})",
+                identity,
+                crate::domain::short_hash(&snapshot.revision),
+                snapshot.snapshot_hash
+            );
+            if entry.latest.status == crate::source::RefreshStatus::OfflineFallback {
+                findings.push(DiagnosticFinding {
+                    code: "source_offline_cache".to_string(),
+                    status: CheckStatus::Warning,
+                    scope: scope.to_string(),
+                    message: format!(
+                        "{}; last refresh used cached snapshot: {}",
+                        message,
+                        entry
+                            .latest
+                            .warning
+                            .as_deref()
+                            .unwrap_or("upstream unavailable")
+                    ),
+                    path: None,
+                    hint: Some(
+                        "Run `rlt shift` or `rlt update` when upstream is reachable to refresh."
+                            .to_string(),
+                    ),
+                });
+            } else {
+                findings.push(DiagnosticFinding {
+                    code: "source_snapshot_ok".to_string(),
+                    status: CheckStatus::Ok,
+                    scope: scope.to_string(),
+                    message,
+                    path: None,
+                    hint: None,
+                });
+            }
         }
+        Ok(None) => findings.push(DiagnosticFinding {
+            code: "missing_source_snapshot".to_string(),
+            status: CheckStatus::Error,
+            scope: scope.to_string(),
+            message: format!(
+                "Source '{}' has no cached snapshot; run `rlt shift` or `rlt update` while online",
+                identity
+            ),
+            path: None,
+            hint: Some("Fetch the Source while upstream is reachable.".to_string()),
+        }),
+        Err(err) => findings.push(DiagnosticFinding {
+            code: "invalid_source_snapshot".to_string(),
+            status: CheckStatus::Error,
+            scope: scope.to_string(),
+            message: format!(
+                "Source '{}' cached snapshot failed integrity validation: {err:#}",
+                identity
+            ),
+            path: None,
+            hint: Some(
+                "Run `rlt shift` or `rlt update` while online to fetch a fresh snapshot."
+                    .to_string(),
+            ),
+        }),
     }
 }

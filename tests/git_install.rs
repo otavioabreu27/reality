@@ -87,8 +87,10 @@ fn single_skill_repo_auto_installs_and_locks_commit_and_hash() {
     env.assert_git_clean(&ws);
 
     let manifest = fs::read_to_string(env.reality_manifest_path("dev")).unwrap();
-    assert!(manifest.contains(&format!("commit = \"{commit}\"")));
+    assert!(manifest.contains("[[sources]]"));
     assert!(manifest.contains("kind = \"git\""));
+    assert!(manifest.contains(&format!("revision = \"{commit}\"")));
+    assert!(manifest.contains("kind = \"source\""));
     assert!(manifest.contains("content_hash = \"sha256:"));
 
     // Verify `rlt packages --json` exposes git source metadata.
@@ -439,6 +441,95 @@ fn offline_cache_reuse_across_realities_after_remote_deleted() {
 }
 
 #[test]
+fn git_install_propagates_newer_shared_snapshot_to_existing_realities() {
+    let env = TestEnv::new();
+    let remotes = make_remotes_root(&env);
+    let repo_dir = remotes.join("acme").join("propagate-install");
+    init_git_repo(&env, &repo_dir);
+    write_skill(&repo_dir, "", "prop-skill", "Prop skill v1", "PROP_GIT=1");
+    let c1 = commit_all(&env, &repo_dir, "v1");
+    let base_url = format!("file://{}", remotes.display());
+
+    env.rlt().args(["create", "alpha"]).assert().success();
+    env.rlt().args(["create", "beta"]).assert().success();
+    let ws_alpha = env.create_git_workspace("ws-prop-git-a");
+    let ws_beta = env.create_git_workspace("ws-prop-git-b");
+    env.rlt()
+        .current_dir(&ws_alpha)
+        .args(["shift", "alpha"])
+        .assert()
+        .success();
+    env.rlt()
+        .current_dir(&ws_beta)
+        .args(["shift", "beta"])
+        .assert()
+        .success();
+
+    // Beta binds the shared Git Source at v1.
+    env.rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args(["install", "acme/propagate-install", "--reality", "beta"])
+        .assert()
+        .success();
+    assert!(
+        fs::read_to_string(ws_beta.join(".agents/skills/prop-skill/SKILL.md"))
+            .unwrap()
+            .contains("PROP_GIT=1")
+    );
+
+    write_skill(&repo_dir, "", "prop-skill", "Prop skill v2", "PROP_GIT=2");
+    let c2 = commit_all(&env, &repo_dir, "v2");
+    assert_ne!(c1, c2);
+
+    // Installing the same Git Source into alpha fetches v2 and must reconcile beta too.
+    let install = env
+        .rlt()
+        .env("RLT_GIT_BASE_URL", &base_url)
+        .args([
+            "install",
+            "acme/propagate-install",
+            "--reality",
+            "alpha",
+            "--json",
+        ])
+        .output()
+        .expect("install into alpha");
+    assert!(
+        install.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&install.stdout).unwrap();
+    assert_eq!(payload["commit"], c2);
+
+    for ws in [&ws_alpha, &ws_beta] {
+        assert!(
+            fs::read_to_string(ws.join(".agents/skills/prop-skill/SKILL.md"))
+                .unwrap()
+                .contains("PROP_GIT=2")
+        );
+    }
+    let beta_manifest = common::parse_toml_file(&env.reality_manifest_path("beta"));
+    assert_eq!(
+        beta_manifest["skills"][0]["source"]["revision"].as_str(),
+        Some(c2.as_str())
+    );
+    let status = common::workspace_status(&env, &ws_beta);
+    assert_eq!(status["sources"][0]["revision"], c2);
+    assert_eq!(status["sources"][0]["status"], "ok");
+    let packages = common::parse_json(
+        &env.rlt()
+            .args(["packages", "--reality", "beta", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    );
+    assert_eq!(packages[0]["source_revision"], c2);
+    assert_eq!(packages[0]["source_latest_revision"], c2);
+}
+
+#[test]
 fn update_fetches_newer_commit_and_propagates_to_all_bound_workspaces() {
     let env = TestEnv::new();
     let remotes = make_remotes_root(&env);
@@ -520,7 +611,7 @@ fn update_fetches_newer_commit_and_propagates_to_all_bound_workspaces() {
 }
 
 #[test]
-fn update_leaves_sha_pinned_skill_unchanged() {
+fn update_reports_sha_ref_at_same_commit_up_to_date() {
     let env = TestEnv::new();
     let remotes = make_remotes_root(&env);
     let repo_dir = remotes.join("acme").join("pinned-skill");
@@ -560,7 +651,7 @@ fn update_leaves_sha_pinned_skill_unchanged() {
     assert!(upd_out.status.success());
     let report: Value = serde_json::from_slice(&upd_out.stdout).expect("parse json");
     assert_eq!(report["updated_count"], 0);
-    assert_eq!(report["items"][0]["status"], "pinned");
+    assert_eq!(report["items"][0]["status"], "up-to-date");
     assert_eq!(report["items"][0]["old_commit"], c1);
     assert_eq!(report["items"][0]["new_commit"], c1);
 

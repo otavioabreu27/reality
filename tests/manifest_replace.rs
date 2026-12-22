@@ -27,13 +27,13 @@ description = "Declared description"
 [[skills]]
 name = "local-skill"
 description = "Local skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[rules]]
 slug = "inline"
 description = "Inline rule"
-kind = "store"
+kind = "manual"
 content = "# Inline Rule\n\nInline body\n"
 "##,
     );
@@ -106,7 +106,7 @@ path = "rules/editable.md"
         dot_ws.join("skills/edit").canonicalize().unwrap()
     );
     assert_eq!(
-        fs::read_to_string(dot_ws.join(".agents/rules/rlt-editable.md")).unwrap(),
+        fs::read_to_string(dot_ws.join(".agents/rules/editable.md")).unwrap(),
         "# Editable Rule\n\nEditable body\n"
     );
     assert!(env.reality_manifest_path("dot-replaced").is_file());
@@ -125,7 +125,7 @@ path = "skills/edit"
 
 [[rules]]
 slug = "rule-two"
-kind = "store"
+kind = "manual"
 content = "# Rule Two\n"
 "##,
     );
@@ -145,10 +145,10 @@ content = "# Rule Two\n"
     assert_eq!(status["bound"], true);
     assert_eq!(status["reality"], "dot-replaced");
     assert_eq!(
-        fs::read_to_string(dot_ws.join(".agents/rules/rlt-rule-two.md")).unwrap(),
+        fs::read_to_string(dot_ws.join(".agents/rules/rule-two.md")).unwrap(),
         "# Rule Two\n"
     );
-    assert!(!dot_ws.join(".agents/rules/rlt-editable.md").exists());
+    assert!(!dot_ws.join(".agents/rules/editable.md").exists());
 }
 
 #[test]
@@ -167,7 +167,7 @@ description = "Changed"
 
 [[rules]]
 slug = "inline"
-kind = "store"
+kind = "manual"
 content = "# Inline\n"
 "##,
     );
@@ -297,33 +297,35 @@ fn replace_reconciles_git_local_editable_skills_and_rules_and_preserves_metadata
             r##"name = "replace-demo"
 description = "Original description"
 
+[[sources]]
+id = "replace-v1"
+kind = "git"
+url = "{url}"
+git_ref = "v1"
+components = ["alpha", "drop-me"]
+
 [[skills]]
 name = "alpha"
 description = "Alpha skill"
-kind = "git"
-url = "{url}"
-subpath = "skills/alpha"
-git_ref = "v1"
-commit = "{c1}"
+kind = "source"
+source = "replace-v1"
 
 [[skills]]
 name = "drop-me"
 description = "Drop skill"
-kind = "git"
-url = "{url}"
-subpath = "skills/drop"
-commit = "{c1}"
+kind = "source"
+source = "replace-v1"
 
 [[skills]]
 name = "local-skill"
 description = "Local skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[skills]]
 name = "moved-skill"
 description = "Moved skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/moved-a"
 
 [[skills]]
@@ -335,12 +337,12 @@ path = "skills/edit-a"
 [[rules]]
 slug = "stored"
 description = "Stored v1"
-kind = "store"
+kind = "manual"
 content = "# Stored v1\n"
 
 [[rules]]
 slug = "removed-rule"
-kind = "store"
+kind = "manual"
 content = "# Removed\n"
 
 [[rules]]
@@ -371,14 +373,18 @@ path = "rules/edit-a.md"
         toml::from_str(&fs::read_to_string(&initial_manifest_path).unwrap()).unwrap();
     let initial_skills = initial["skills"].as_array().unwrap();
     let alpha_before = find_entry(initial_skills, "name", "alpha");
-    assert_eq!(alpha_before["source"]["commit"].as_str(), Some(c1.as_str()));
+    assert_eq!(
+        alpha_before["source"]["revision"].as_str(),
+        Some(c1.as_str())
+    );
+    assert_eq!(initial["sources"][0]["git_ref"].as_str(), Some("v1"));
     let local_before = find_entry(initial_skills, "name", "local-skill");
     let local_hash_before = local_before["source"]["content_hash"]
         .as_str()
         .unwrap()
         .to_string();
 
-    // Update local-store content, add a Git skill, move/update everything, and omit description.
+    // Update manual content, add a Git skill, move/update everything, and omit description.
     write_skill(
         &project.join("skills/local"),
         "local-skill",
@@ -390,33 +396,35 @@ path = "rules/edit-a.md"
         &format!(
             r##"name = "replace-demo"
 
+[[sources]]
+id = "replace-v2"
+kind = "git"
+url = "{url}"
+git_ref = "v2"
+components = ["alpha", "beta"]
+
 [[skills]]
 name = "alpha"
 description = "Alpha skill"
-kind = "git"
-url = "{url}"
-subpath = "skills/alpha"
-git_ref = "v2"
-commit = "{c2}"
+kind = "source"
+source = "replace-v2"
 
 [[skills]]
 name = "beta"
 description = "Beta skill"
-kind = "git"
-url = "{url}"
-subpath = "skills/beta"
-commit = "{c2}"
+kind = "source"
+source = "replace-v2"
 
 [[skills]]
 name = "local-skill"
 description = "Local skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[skills]]
 name = "moved-skill"
 description = "Moved skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/moved-b"
 
 [[skills]]
@@ -428,12 +436,12 @@ path = "skills/edit-b"
 [[rules]]
 slug = "stored"
 description = "Stored v2"
-kind = "store"
+kind = "manual"
 content = "# Stored v2\n"
 
 [[rules]]
 slug = "added-rule"
-kind = "store"
+kind = "manual"
 content = "# Added\n"
 
 [[rules]]
@@ -472,15 +480,26 @@ path = "rules/edit-b.md"
     );
 
     let alpha = find_entry(skills, "name", "alpha");
-    assert_eq!(alpha["source"]["commit"].as_str(), Some(c2.as_str()));
-    assert_eq!(alpha["source"]["git_ref"].as_str(), Some("v2"));
+    assert_eq!(alpha["source"]["kind"].as_str(), Some("source"));
+    assert_eq!(alpha["source"]["revision"].as_str(), Some(c2.as_str()));
     assert_ne!(
         alpha["source"]["content_hash"].as_str().unwrap(),
         alpha_before["source"]["content_hash"].as_str().unwrap()
     );
     let beta = find_entry(skills, "name", "beta");
-    assert_eq!(beta["source"]["commit"].as_str(), Some(c2.as_str()));
+    assert_eq!(beta["source"]["revision"].as_str(), Some(c2.as_str()));
     assert!(beta["resolved_path"].as_str().unwrap().contains("beta"));
+    assert_eq!(replaced["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(replaced["sources"][0]["git_ref"].as_str(), Some("v2"));
+    assert_eq!(
+        replaced["sources"][0]["components"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(alpha["source"].get("commit").is_none());
+    assert!(alpha["source"].get("git_ref").is_none());
 
     let local = find_entry(skills, "name", "local-skill");
     let local_hash_after = local["source"]["content_hash"].as_str().unwrap();
@@ -546,17 +565,21 @@ path = "rules/edit-b.md"
             r##"name = "replace-demo"
 description = "Reconciled description"
 
-[[skills]]
-name = "alpha"
+[[sources]]
+id = "replace-v2"
 kind = "git"
 url = "{url}"
-subpath = "skills/alpha"
 git_ref = "v2"
-commit = "{c2}"
+components = ["alpha"]
+
+[[skills]]
+name = "alpha"
+kind = "source"
+source = "replace-v2"
 
 [[rules]]
 slug = "stored"
-kind = "store"
+kind = "manual"
 content = "# Stored v2\n"
 "##
         ),
@@ -581,6 +604,10 @@ content = "# Stored v2\n"
     );
     assert_eq!(final_manifest["skills"].as_array().unwrap().len(), 1);
     assert_eq!(final_manifest["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        final_manifest["skills"][0]["source"]["revision"].as_str(),
+        Some(c2.as_str())
+    );
 }
 
 fn replaced_origin(project: &Path, rel: &str) -> std::path::PathBuf {
@@ -631,7 +658,7 @@ fn replace_refreshes_bound_workspace_and_global_projections_and_cleans_stale_pat
 
 [[skills]]
 name = "keep-skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/keep"
 
 [[skills]]
@@ -646,12 +673,12 @@ path = "skills/move-a"
 
 [[rules]]
 slug = "keep-rule"
-kind = "store"
+kind = "manual"
 content = "# Keep Rule v1\n"
 
 [[rules]]
 slug = "drop-rule"
-kind = "store"
+kind = "manual"
 content = "# Drop Rule\n"
 
 [[rules]]
@@ -723,7 +750,7 @@ path = "rules/edit-a.md"
     fs::create_dir_all(&global_collision).unwrap();
     fs::write(global_collision.join("SKILL.md"), "global-unmanaged\n").unwrap();
 
-    // Updated local content, added/moved/removed skills and rules.
+    // Updated manual content, added/moved/removed skills and rules.
     write_skill(
         &project.join("skills/keep"),
         "keep-skill",
@@ -736,7 +763,7 @@ path = "rules/edit-a.md"
 
 [[skills]]
 name = "keep-skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/keep"
 
 [[skills]]
@@ -751,7 +778,7 @@ path = "skills/collide"
 
 [[rules]]
 slug = "keep-rule"
-kind = "store"
+kind = "manual"
 content = "# Keep Rule v2\n"
 
 [[rules]]
@@ -761,7 +788,7 @@ path = "rules/edit-b.md"
 
 [[rules]]
 slug = "new-rule"
-kind = "store"
+kind = "manual"
 content = "# New Rule\n"
 "##,
     );
@@ -789,8 +816,8 @@ content = "# New Rule\n"
         for stale in [
             ".agents/skills/drop-skill",
             ".claude/skills/drop-skill",
-            ".agents/rules/rlt-drop-rule.md",
-            ".claude/rules/rlt-drop-rule.md",
+            ".agents/rules/drop-rule.md",
+            ".claude/rules/drop-rule.md",
         ] {
             assert!(
                 !projected.contains(&stale),
@@ -806,14 +833,14 @@ content = "# New Rule\n"
         for current in [
             ".agents/skills/keep-skill",
             ".agents/skills/move-skill",
-            ".agents/rules/rlt-keep-rule.md",
-            ".agents/rules/rlt-edit-rule.md",
-            ".agents/rules/rlt-new-rule.md",
+            ".agents/rules/keep-rule.md",
+            ".agents/rules/edit-rule.md",
+            ".agents/rules/new-rule.md",
             ".claude/skills/keep-skill",
             ".claude/skills/move-skill",
-            ".claude/rules/rlt-keep-rule.md",
-            ".claude/rules/rlt-edit-rule.md",
-            ".claude/rules/rlt-new-rule.md",
+            ".claude/rules/keep-rule.md",
+            ".claude/rules/edit-rule.md",
+            ".claude/rules/new-rule.md",
             ".claude/skills/collide-skill",
         ] {
             assert!(
@@ -832,15 +859,15 @@ content = "# New Rule\n"
             project.join("skills/move-b").canonicalize().unwrap()
         );
         assert_eq!(
-            fs::read_to_string(ws.join(".agents/rules/rlt-keep-rule.md")).unwrap(),
+            fs::read_to_string(ws.join(".agents/rules/keep-rule.md")).unwrap(),
             "# Keep Rule v2\n"
         );
         assert_eq!(
-            fs::read_link(ws.join(".agents/rules/rlt-edit-rule.md")).unwrap(),
+            fs::read_link(ws.join(".agents/rules/edit-rule.md")).unwrap(),
             project.join("rules/edit-b.md").canonicalize().unwrap()
         );
         assert_eq!(
-            fs::read_to_string(ws.join(".agents/rules/rlt-new-rule.md")).unwrap(),
+            fs::read_to_string(ws.join(".agents/rules/new-rule.md")).unwrap(),
             "# New Rule\n"
         );
         let exclude = env.read_git_exclude(ws);
@@ -900,8 +927,8 @@ content = "# New Rule\n"
     for stale in [
         ".agents/skills/drop-skill",
         ".claude/skills/drop-skill",
-        ".agents/rules/rlt-drop-rule.md",
-        ".claude/rules/rlt-drop-rule.md",
+        ".agents/rules/drop-rule.md",
+        ".claude/rules/drop-rule.md",
     ] {
         assert!(
             !global_projected.contains(&stale),
@@ -915,9 +942,9 @@ content = "# New Rule\n"
     for current in [
         ".agents/skills/keep-skill",
         ".claude/skills/keep-skill",
-        ".agents/rules/rlt-keep-rule.md",
-        ".claude/rules/rlt-edit-rule.md",
-        ".agents/rules/rlt-new-rule.md",
+        ".agents/rules/keep-rule.md",
+        ".claude/rules/edit-rule.md",
+        ".agents/rules/new-rule.md",
     ] {
         assert!(
             global_projected.contains(&current),
@@ -930,7 +957,7 @@ content = "# New Rule\n"
             .contains("# Keep v2")
     );
     assert_eq!(
-        fs::read_to_string(env.home.join(".agents/rules/rlt-keep-rule.md")).unwrap(),
+        fs::read_to_string(env.home.join(".agents/rules/keep-rule.md")).unwrap(),
         "# Keep Rule v2\n"
     );
     assert!(
@@ -1010,16 +1037,21 @@ fn replace_validation_and_preparation_failures_leave_existing_state_untouched() 
             r##"name = "stable"
 description = "Stable reality"
 
-[[skills]]
-name = "alpha"
+[[sources]]
+id = "stable-git"
 kind = "git"
 url = "{url}"
-subpath = "skills/alpha"
-commit = "{c1}"
+git_ref = "{c1}"
+components = ["alpha"]
+
+[[skills]]
+name = "alpha"
+kind = "source"
+source = "stable-git"
 
 [[skills]]
 name = "local-skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[skills]]
@@ -1029,7 +1061,7 @@ path = "skills/edit"
 
 [[rules]]
 slug = "stored"
-kind = "store"
+kind = "manual"
 content = "# Stable Stored Rule\n"
 
 [[rules]]
@@ -1067,11 +1099,10 @@ path = "rules/edit.md"
     let status_two_before = workspace_status(&env, &ws_two);
     let global_before = global_status(&env);
     let ws_alpha_before = fs::read_to_string(ws_one.join(".agents/skills/alpha/SKILL.md")).unwrap();
-    let ws_rule_before = fs::read_to_string(ws_one.join(".agents/rules/rlt-stored.md")).unwrap();
+    let ws_rule_before = fs::read_to_string(ws_one.join(".agents/rules/stored.md")).unwrap();
     let global_alpha_before =
         fs::read_to_string(env.home.join(".agents/skills/alpha/SKILL.md")).unwrap();
-    let global_rule_before =
-        fs::read_to_string(env.home.join(".agents/rules/rlt-stored.md")).unwrap();
+    let global_rule_before = fs::read_to_string(env.home.join(".agents/rules/stored.md")).unwrap();
 
     let cases: Vec<(&str, String, &[&str])> = vec![
         (
@@ -1086,7 +1117,7 @@ path = "rules/edit.md"
         ),
         (
             "missing-local-skill",
-            "name = \"stable\"\n\n[[skills]]\nname = \"new-local\"\nkind = \"local-store\"\norigin = \"skills/does-not-exist\"\n".to_string(),
+            "name = \"stable\"\n\n[[skills]]\nname = \"new-local\"\nkind = \"manual\"\norigin = \"skills/does-not-exist\"\n".to_string(),
             &["does-not-exist"],
         ),
         (
@@ -1096,27 +1127,27 @@ path = "rules/edit.md"
         ),
         (
             "bad-git-url",
-            "name = \"stable\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"file:///definitely/missing/repo.git\"\ncommit = \"deadbeef\"\n".to_string(),
+            "name = \"stable\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\nurl = \"file:///definitely/missing/repo.git\"\ncomponents = [\"alpha\"]\n".to_string(),
             &["missing/repo.git"],
         ),
         (
             "bad-git-ref",
             format!(
-                "name = \"stable\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ngit_ref = \"no-such-ref\"\n"
+                "name = \"stable\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\nurl = \"{url}\"\ngit_ref = \"no-such-ref\"\ncomponents = [\"alpha\"]\n"
             ),
             &["no-such-ref"],
         ),
         (
             "bad-git-skill",
             format!(
-                "name = \"stable\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ncommit = \"{c1}\"\n"
+                "name = \"stable\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\nurl = \"{url}\"\ngit_ref = \"{c1}\"\ncomponents = [\"ghost\"]\n"
             ),
             &["ghost"],
         ),
         (
             "valid-local-then-bad-git",
             format!(
-                "name = \"stable\"\n\n[[skills]]\nname = \"new-local\"\nkind = \"local-store\"\norigin = \"skills/new-local\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ngit_ref = \"no-such-ref\"\n\n[[rules]]\nslug = \"stored\"\nkind = \"store\"\ncontent = \"# Changed but should not apply\\n\"\n"
+                "name = \"stable\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\nurl = \"{url}\"\ngit_ref = \"no-such-ref\"\ncomponents = [\"alpha\"]\n\n[[skills]]\nname = \"new-local\"\nkind = \"manual\"\norigin = \"skills/new-local\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\n\n[[rules]]\nslug = \"stored\"\nkind = \"manual\"\ncontent = \"# Changed but should not apply\\n\"\n"
             ),
             &["no-such-ref"],
         ),
@@ -1133,7 +1164,7 @@ path = "rules/edit.md"
         (
             "unknown-resolved-path",
             format!(
-                "name = \"stable\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ncommit = \"{c1}\"\nresolved_path = \"/tmp/store/alpha\"\n"
+                "name = \"stable\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\nurl = \"{url}\"\ngit_ref = \"{c1}\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"source\"\nsource = \"s\"\nresolved_path = \"/tmp/store/alpha\"\n"
             ),
             &["alpha", "resolved_path"],
         ),
@@ -1192,7 +1223,7 @@ path = "rules/edit.md"
             "{label}"
         );
         assert_eq!(
-            fs::read_to_string(ws_one.join(".agents/rules/rlt-stored.md")).unwrap(),
+            fs::read_to_string(ws_one.join(".agents/rules/stored.md")).unwrap(),
             ws_rule_before,
             "{label}"
         );
@@ -1202,7 +1233,7 @@ path = "rules/edit.md"
             "{label}"
         );
         assert_eq!(
-            fs::read_to_string(env.home.join(".agents/rules/rlt-stored.md")).unwrap(),
+            fs::read_to_string(env.home.join(".agents/rules/stored.md")).unwrap(),
             global_rule_before,
             "{label}"
         );
@@ -1256,7 +1287,7 @@ path = "rules/edit.md"
     write_manifest(
         &existing_bad,
         &format!(
-            "name = \"stable\"\n\n[[skills]]\nname = \"alpha\"\nkind = \"git\"\nurl = \"{url}\"\nsubpath = \"skills/alpha\"\ngit_ref = \"no-such-ref\"\n"
+            "name = \"stable\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\nurl = \"{url}\"\ngit_ref = \"no-such-ref\"\ncomponents = [\"alpha\"]\n"
         ),
     );
     env.rlt()
@@ -1299,12 +1330,12 @@ fn git_store_artifacts_are_rolled_back_when_later_manifest_entry_fails() {
 
 [[skills]]
 name = "local-skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[rules]]
 slug = "stored"
-kind = "store"
+kind = "manual"
 content = "# Stored\n"
 "##,
     );
@@ -1344,19 +1375,21 @@ content = "# Stored\n"
         &format!(
             r#"name = "stable-txn"
 
-[[skills]]
-name = "gamma"
+[[sources]]
+id = "gamma-src"
 kind = "git"
 url = "{gamma_url}"
-subpath = "skills/gamma"
-commit = "{gamma_commit}"
+git_ref = "{gamma_commit}"
+
+[[skills]]
+name = "gamma"
+kind = "source"
+source = "gamma-src"
 
 [[skills]]
 name = "delta"
-kind = "git"
-url = "{gamma_url}"
-subpath = "skills/does-not-exist"
-commit = "{gamma_commit}"
+kind = "source"
+source = "gamma-src"
 "#
         ),
     );
@@ -1371,7 +1404,7 @@ commit = "{gamma_commit}"
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("skills/does-not-exist"));
+        .stderr(predicates::str::contains("delta"));
 
     assert_eq!(
         snapshot_tree(&store_dir),
@@ -1406,19 +1439,21 @@ commit = "{gamma_commit}"
         &format!(
             r#"name = "new-txn-target"
 
-[[skills]]
-name = "gamma"
+[[sources]]
+id = "gamma-src"
 kind = "git"
 url = "{gamma_url}"
-subpath = "skills/gamma"
-commit = "{gamma_commit}"
+git_ref = "{gamma_commit}"
+
+[[skills]]
+name = "gamma"
+kind = "source"
+source = "gamma-src"
 
 [[skills]]
 name = "delta"
-kind = "git"
-url = "{gamma_url}"
-subpath = "skills/does-not-exist"
-commit = "{gamma_commit}"
+kind = "source"
+source = "gamma-src"
 "#
         ),
     );
@@ -1430,7 +1465,7 @@ commit = "{gamma_commit}"
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("skills/does-not-exist"));
+        .stderr(predicates::str::contains("delta"));
     assert!(!env.reality_manifest_path("new-txn-target").exists());
     assert!(!env
         .data_home

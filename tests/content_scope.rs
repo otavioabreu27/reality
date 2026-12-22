@@ -357,10 +357,7 @@ fn global_bound_content_commands_use_global_current_reality_and_refresh_projecti
     let rule_add_payload = parse_json(&rule_add_out.get_output().stdout);
     assert_eq!(rule_add_payload["reality"], "global-one");
     assert!(rule_add_payload.get("env").is_none());
-    for rel in [
-        ".agents/rules/rlt-team-style.md",
-        ".claude/rules/rlt-team-style.md",
-    ] {
+    for rel in [".agents/rules/team-style.md", ".claude/rules/team-style.md"] {
         assert!(
             is_symlink(&env.home.join(rel)),
             "expected refreshed global rule projection at {rel}"
@@ -392,10 +389,7 @@ fn global_bound_content_commands_use_global_current_reality_and_refresh_projecti
         .success();
     let rule_remove_payload = parse_json(&rule_remove_out.get_output().stdout);
     assert_eq!(rule_remove_payload["reality"], "global-one");
-    for rel in [
-        ".agents/rules/rlt-team-style.md",
-        ".claude/rules/rlt-team-style.md",
-    ] {
+    for rel in [".agents/rules/team-style.md", ".claude/rules/team-style.md"] {
         assert!(
             !env.home.join(rel).exists(),
             "removed global rule projection should be cleaned up at {rel}"
@@ -503,8 +497,8 @@ fn workspace_bound_content_commands_default_to_current_reality_from_nested_subdi
         .success();
     let rule_add_payload = parse_json(&rule_add_out.get_output().stdout);
     assert_eq!(rule_add_payload["reality"], "work");
-    assert!(is_symlink(&ws.join(".agents/rules/rlt-nested-rule.md")));
-    assert!(is_symlink(&ws.join(".claude/rules/rlt-nested-rule.md")));
+    assert!(is_symlink(&ws.join(".agents/rules/nested-rule.md")));
+    assert!(is_symlink(&ws.join(".claude/rules/nested-rule.md")));
 
     // rule list from a nested subdirectory without --reality.
     let rule_list_out = env
@@ -547,8 +541,8 @@ fn workspace_bound_content_commands_default_to_current_reality_from_nested_subdi
         .success();
     let rule_remove_payload = parse_json(&rule_remove_out.get_output().stdout);
     assert_eq!(rule_remove_payload["reality"], "work");
-    assert!(!ws.join(".agents/rules/rlt-nested-rule.md").exists());
-    assert!(!ws.join(".claude/rules/rlt-nested-rule.md").exists());
+    assert!(!ws.join(".agents/rules/nested-rule.md").exists());
+    assert!(!ws.join(".claude/rules/nested-rule.md").exists());
 
     assert!(!nested.join(".agents").exists());
     assert!(!nested.join(".claude").exists());
@@ -615,7 +609,7 @@ fn explicit_reality_override_is_workspace_independent_across_content_commands() 
         .success();
     let rule_add_payload = parse_json(&rule_add_out.get_output().stdout);
     assert_eq!(rule_add_payload["reality"], "beta");
-    assert!(!bound.join(".agents/rules/rlt-override-rule.md").exists());
+    assert!(!bound.join(".agents/rules/override-rule.md").exists());
 
     // rule list --reality from an unbound, non-Git directory.
     let rule_list_out = env
@@ -915,8 +909,8 @@ fn workspace_mutations_refresh_global_projection_for_same_reality() {
     let rule_add_payload = parse_json(&rule_add_out.get_output().stdout);
     assert_eq!(rule_add_payload["reconciled_global"], true);
     for root in [&ws, &env.home] {
-        assert!(is_symlink(&root.join(".agents/rules/rlt-shared-rule.md")));
-        assert!(is_symlink(&root.join(".claude/rules/rlt-shared-rule.md")));
+        assert!(is_symlink(&root.join(".agents/rules/shared-rule.md")));
+        assert!(is_symlink(&root.join(".claude/rules/shared-rule.md")));
     }
 
     let uninstall_out = env
@@ -941,8 +935,8 @@ fn workspace_mutations_refresh_global_projection_for_same_reality() {
     let rule_remove_payload = parse_json(&rule_remove_out.get_output().stdout);
     assert_eq!(rule_remove_payload["reconciled_global"], true);
     for root in [&ws, &env.home] {
-        assert!(!root.join(".agents/rules/rlt-shared-rule.md").exists());
-        assert!(!root.join(".claude/rules/rlt-shared-rule.md").exists());
+        assert!(!root.join(".agents/rules/shared-rule.md").exists());
+        assert!(!root.join(".claude/rules/shared-rule.md").exists());
     }
 
     // An explicit --reality mutation also refreshes the active Global projection for that Reality.
@@ -974,10 +968,8 @@ fn workspace_mutations_refresh_global_projection_for_same_reality() {
         .success();
     let rule_add_payload = parse_json(&rule_add_out.get_output().stdout);
     assert_eq!(rule_add_payload["reconciled_global"], true);
-    assert!(is_symlink(&ws.join(".agents/rules/rlt-shared-rule.md")));
-    assert!(is_symlink(
-        &env.home.join(".agents/rules/rlt-shared-rule.md")
-    ));
+    assert!(is_symlink(&ws.join(".agents/rules/shared-rule.md")));
+    assert!(is_symlink(&env.home.join(".agents/rules/shared-rule.md")));
 }
 
 #[test]
@@ -1381,7 +1373,7 @@ fn init_and_adopt_into_keep_workspace_and_global_scopes_unset() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["legacy-skill"]);
+    assert_eq!(names, vec!["legacy-skill", "legacy-rule"]);
     let rules: Value = parse_json(
         &env.rlt()
             .args(["rule", "list", "--reality", "onboard", "--json"])
@@ -1446,7 +1438,10 @@ fn init_and_adopt_into_keep_workspace_and_global_scopes_unset() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["later-skill", "legacy-skill"]);
+    assert_eq!(
+        names,
+        vec!["later-skill", "legacy-skill", "later-rule", "legacy-rule"]
+    );
     let rules: Value = parse_json(
         &env.rlt()
             .args(["rule", "list", "--reality", "onboard", "--json"])

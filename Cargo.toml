@@ -7,7 +7,7 @@ authors = ["Otavio Abreu"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/otavioabreu27/reality"
 homepage = "https://otavioabreu27.github.io/reality/"
-description = "Manage isolated Realities of skills and rules for AI coding agents"
+description = "Manage isolated Realities of skills, rules, and subagents for AI coding agents"
 keywords = ["ai", "agents", "skills", "cli", "workspace"]
 categories = ["command-line-utilities", "development-tools"]
 

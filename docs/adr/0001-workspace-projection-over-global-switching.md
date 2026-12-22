@@ -1,6 +1,6 @@
 # Project Realities per workspace and empty global skill directories
 
-AI coding agents discover skills and rules hierarchically by merging user-global directories (`~/.agents/`, `~/.claude/`) with project-level directories (`./.agents/`, `./.claude/`). To isolate Realities across projects open at the same time in both CLI shells and GUI IDEs, `rlt` keeps global skill and rule directories empty by default (via initial adoption) and projects the Current Reality as granular symlinks inside each bound Workspace, hidden from Git via `.git/info/exclude`.
+AI coding agents discover Skills, Rules, and Subagents hierarchically by merging user-global directories (`~/.agents/`, `~/.claude/`, `~/.codex/`, `~/.gemini/`, `~/.deepseek/`, `~/.cursor/`) with project-level directories (`./.agents/`, `./.claude/`, `./.codex/`, `./.gemini/`, `./.deepseek/`, `./.cursor/`). To isolate Realities across projects open at the same time in both CLI shells and GUI IDEs, `rlt` keeps global Agent Target directories empty by default (via initial adoption) and projects the Current Reality as granular symlinks and managed generated files inside each bound Workspace, hidden from Git via `.git/info/exclude`. Built-in Agent Target adapters own each runtime's native layout for Skills, Rules, and Subagents (see [ADR-0009](0009-cross-vendor-agent-target-adapters.md)), and external Sources refresh shared latest content across all bound projections (see [ADR-0010](0010-shared-source-lifecycle-and-latest-propagation.md)).
 
 ## Considered Options
 

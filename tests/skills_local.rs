@@ -101,14 +101,14 @@ fn install_local_store_skill_projects_and_lists_packages() {
     assert!(projected_md.contains("Initial body v1"));
     assert!(!projected_md.contains("Mutated v2"));
 
-    // `rlt packages` (human and JSON) reports installed skill with store kind and description.
+    // `rlt packages` (human and JSON) reports installed manual skill and description.
     env.rlt()
         .current_dir(&ws)
         .args(["packages"])
         .assert()
         .success()
         .stdout(predicate::str::contains("my-skill"))
-        .stdout(predicate::str::contains("store"))
+        .stdout(predicate::str::contains("manual"))
         .stdout(predicate::str::contains("Performs helpful checks"));
 
     let out = env
@@ -121,7 +121,8 @@ fn install_local_store_skill_projects_and_lists_packages() {
     assert_eq!(packages.len(), 1);
     assert_eq!(packages[0]["name"], "my-skill");
     assert_eq!(packages[0]["description"], "Performs helpful checks");
-    assert_eq!(packages[0]["source_kind"], "local-store");
+    assert_eq!(packages[0]["source_kind"], "manual");
+    assert_eq!(packages[0]["lifecycle"], "manual");
 }
 
 #[test]

@@ -3,22 +3,29 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use crate::domain::validate_reality_name;
+use crate::domain::{validate_reality_name, SourceDescriptor};
 use crate::manifest::paths::{
     canonical_local_source, resolve_manifest_local_path, LocalSourceKind,
 };
-use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill};
-use crate::provider::{
-    validate_content_hash, validate_provider_id, validate_provider_locator, ProviderLocator,
-};
+use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill, PortableSubagent};
+use crate::provider::validate_content_hash;
+use crate::source::normalize_descriptor;
 use crate::store::{validate_skill_dir, validate_skill_name};
+use crate::subagents::{parse_subagent, render_canonical_subagent, validate_subagent_name};
 
 /// Portable manifest validated against schema, local paths, and Skill packages.
 pub(crate) struct ValidatedManifest {
     pub name: String,
     pub description: Option<String>,
+    pub sources: Vec<ValidatedSource>,
     pub skills: Vec<ValidatedSkill>,
     pub rules: Vec<ValidatedRule>,
+    pub subagents: Vec<ValidatedSubagent>,
+}
+
+pub(crate) struct ValidatedSource {
+    pub id: String,
+    pub descriptor: SourceDescriptor,
 }
 
 pub(crate) struct ValidatedSkill {
@@ -28,23 +35,9 @@ pub(crate) struct ValidatedSkill {
 }
 
 pub(crate) enum ValidatedSkillSource {
-    Git {
-        url: String,
-        subpath: Option<String>,
-        git_ref: Option<String>,
-        commit: Option<String>,
-    },
-    LocalStore {
-        source: PathBuf,
-    },
-    Editable {
-        source: PathBuf,
-    },
-    Provider {
-        provider: String,
-        locator: ProviderLocator,
-        content_hash: Option<String>,
-    },
+    Manual { source: PathBuf },
+    Editable { source: PathBuf },
+    Source { source_id: String },
 }
 
 pub(crate) struct ValidatedRule {
@@ -54,8 +47,21 @@ pub(crate) struct ValidatedRule {
 }
 
 pub(crate) enum ValidatedRuleSource {
-    Store { content: String },
+    Manual { content: String },
     Editable { source: PathBuf },
+    Source { source_id: String },
+}
+
+pub(crate) struct ValidatedSubagent {
+    pub name: String,
+    pub description: Option<String>,
+    pub source: ValidatedSubagentSource,
+}
+
+pub(crate) enum ValidatedSubagentSource {
+    Manual { content: String },
+    Editable { source: PathBuf, content: String },
+    Source { source_id: String },
 }
 
 pub(crate) fn validate_portable_manifest(
@@ -66,6 +72,42 @@ pub(crate) fn validate_portable_manifest(
     let display = manifest_path.display();
     validate_reality_name(&manifest.name)
         .with_context(|| format!("invalid manifest {display}: invalid Reality name"))?;
+
+    let mut source_ids = BTreeSet::new();
+    let mut sources = Vec::with_capacity(manifest.sources.len());
+    for declaration in &manifest.sources {
+        let id = declaration.id();
+        if id.trim().is_empty() {
+            bail!("invalid manifest {display}: source entry has an empty id");
+        }
+        if id.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            bail!(
+                "invalid manifest {display}: source id '{id}' must not contain whitespace or control characters"
+            );
+        }
+        if !source_ids.insert(id.to_string()) {
+            bail!("invalid manifest {display}: duplicate source id '{id}'");
+        }
+        let mut descriptor = declaration.descriptor();
+        if let SourceDescriptor::Plugin(fields) = &mut descriptor {
+            if let Some(path) = &mut fields.path {
+                if Path::new(path.as_str()).is_relative() {
+                    let resolved = manifest_dir.join(path.as_str());
+                    *path = resolved.to_str().map(ToString::to_string).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "invalid manifest {display}: plugin source '{id}' path is not valid UTF-8"
+                        )
+                    })?;
+                }
+            }
+        }
+        validate_source_descriptor(&descriptor)
+            .with_context(|| format!("invalid manifest {display}: source '{id}'"))?;
+        sources.push(ValidatedSource {
+            id: id.to_string(),
+            descriptor,
+        });
+    }
 
     let mut seen_skills = BTreeSet::new();
     let mut skills = Vec::with_capacity(manifest.skills.len());
@@ -79,7 +121,12 @@ pub(crate) fn validate_portable_manifest(
         if !seen_skills.insert(name) {
             bail!("invalid manifest {display}: duplicate skill entry '{name}'");
         }
-        skills.push(validate_skill(skill, manifest_dir, manifest_path)?);
+        skills.push(validate_skill(
+            skill,
+            manifest_dir,
+            manifest_path,
+            &source_ids,
+        )?);
     }
 
     let mut seen_rules = BTreeSet::new();
@@ -94,149 +141,129 @@ pub(crate) fn validate_portable_manifest(
         if !seen_rules.insert(slug) {
             bail!("invalid manifest {display}: duplicate rule entry '{slug}'");
         }
-        rules.push(validate_rule(rule, manifest_dir, manifest_path)?);
+        rules.push(validate_rule(
+            rule,
+            manifest_dir,
+            manifest_path,
+            &source_ids,
+        )?);
+    }
+
+    let mut seen_subagents = BTreeSet::new();
+    let mut subagents = Vec::with_capacity(manifest.subagents.len());
+    for subagent in &manifest.subagents {
+        let name = subagent.name();
+        if name.trim().is_empty() {
+            bail!("invalid manifest {display}: subagent entry has an empty name");
+        }
+        validate_subagent_name(name).with_context(|| {
+            format!("invalid manifest {display}: invalid subagent entry '{name}'")
+        })?;
+        if !seen_subagents.insert(name) {
+            bail!("invalid manifest {display}: duplicate subagent entry '{name}'");
+        }
+        subagents.push(validate_subagent(
+            subagent,
+            manifest_dir,
+            manifest_path,
+            &source_ids,
+        )?);
     }
 
     Ok(ValidatedManifest {
         name: manifest.name.clone(),
         description: manifest.description.clone(),
+        sources,
         skills,
         rules,
+        subagents,
     })
+}
+
+fn validate_source_descriptor(descriptor: &SourceDescriptor) -> Result<()> {
+    normalize_descriptor(descriptor, "https://github.com")?;
+    Ok(())
 }
 
 fn validate_skill(
     skill: &PortableSkill,
     manifest_dir: &Path,
     manifest_path: &Path,
+    source_ids: &BTreeSet<String>,
 ) -> Result<ValidatedSkill> {
     let display = manifest_path.display();
     let name = skill.name().to_string();
     let description = skill.description().map(ToString::to_string);
     let source = match skill {
-        PortableSkill::Git {
-            url,
-            subpath,
-            git_ref,
-            commit,
-            content_hash,
-            ..
-        } => {
-            if url.trim().is_empty() {
-                bail!(
-                    "invalid manifest {display}: skill '{name}' has incomplete git source: url is required"
-                );
-            }
-            for (field, value) in [
-                ("subpath", subpath),
-                ("git_ref", git_ref),
-                ("commit", commit),
-                ("content_hash", content_hash),
-            ] {
-                if let Some(value) = value {
-                    if value.trim().is_empty() {
-                        bail!(
-                            "invalid manifest {display}: skill '{name}' has incomplete git source: {field} cannot be empty"
-                        );
-                    }
-                }
-            }
-            ValidatedSkillSource::Git {
-                url: url.clone(),
-                subpath: subpath.clone(),
-                git_ref: git_ref.clone(),
-                commit: commit.clone(),
-            }
-        }
-        PortableSkill::LocalStore {
+        PortableSkill::Manual {
             origin,
             content_hash,
             ..
         } => {
             if origin.trim().is_empty() {
-                bail!(
-                    "invalid manifest {display}: local-store skill '{name}' origin cannot be empty"
-                );
+                bail!("invalid manifest {display}: manual skill '{name}' origin cannot be empty");
             }
             if let Some(content_hash) = content_hash {
                 if content_hash.trim().is_empty() {
                     bail!(
-                        "invalid manifest {display}: local-store skill '{name}' content_hash cannot be empty"
+                        "invalid manifest {display}: manual skill '{name}' content_hash cannot be empty"
                     );
                 }
             }
-            let (source, description) = validate_local_skill_package(
+            let (source, _description) = validate_local_skill_package(
                 manifest_dir,
                 manifest_path,
                 &name,
-                description,
+                description.clone(),
                 origin,
-                &format!("skill '{name}' local-store source"),
+                &format!("skill '{name}' manual source"),
             )?;
-            return Ok(ValidatedSkill {
-                name,
-                description,
-                source: ValidatedSkillSource::LocalStore { source },
-            });
+            ValidatedSkillSource::Manual { source }
         }
         PortableSkill::Editable { path, .. } => {
             if path.trim().is_empty() {
                 bail!("invalid manifest {display}: editable skill '{name}' path cannot be empty");
             }
-            let (source, description) = validate_local_skill_package(
+            let (source, _description) = validate_local_skill_package(
                 manifest_dir,
                 manifest_path,
                 &name,
-                description,
+                description.clone(),
                 path,
                 &format!("skill '{name}' editable source"),
             )?;
-            return Ok(ValidatedSkill {
-                name,
-                description,
-                source: ValidatedSkillSource::Editable { source },
-            });
+            ValidatedSkillSource::Editable { source }
         }
-        PortableSkill::Provider {
-            provider,
-            locator,
-            content_hash,
-            ..
-        } => {
-            if provider.trim().is_empty() {
+        PortableSkill::Source { source, .. } => {
+            if source.trim().is_empty() {
+                bail!("invalid manifest {display}: source skill '{name}' source cannot be empty");
+            }
+            if !source_ids.contains(source) {
                 bail!(
-                    "invalid manifest {display}: provider skill '{name}' provider cannot be empty"
+                    "invalid manifest {display}: source skill '{name}' references unknown source '{source}'"
                 );
             }
-            validate_provider_id(provider).with_context(|| {
-                format!("invalid manifest {display}: provider skill '{name}' has invalid provider")
-            })?;
-            if locator.trim().is_empty() {
-                bail!(
-                    "invalid manifest {display}: provider skill '{name}' locator cannot be empty"
-                );
-            }
-            let validated_locator = validate_provider_locator(locator).with_context(|| {
-                format!("invalid manifest {display}: provider skill '{name}' has invalid locator")
-            })?;
-            if let Some(value) = content_hash {
-                if value.trim().is_empty() {
-                    bail!(
-                        "invalid manifest {display}: provider skill '{name}' content_hash cannot be empty"
-                    );
-                }
-                validate_content_hash(value).with_context(|| {
-                    format!(
-                        "invalid manifest {display}: provider skill '{name}' has malformed content_hash"
-                    )
-                })?;
-            }
-            ValidatedSkillSource::Provider {
-                provider: provider.clone(),
-                locator: validated_locator,
-                content_hash: content_hash.clone(),
+            ValidatedSkillSource::Source {
+                source_id: source.clone(),
             }
         }
+    };
+    let description = match skill {
+        PortableSkill::Manual { .. } | PortableSkill::Editable { .. } => {
+            description.or_else(|| {
+                let path = match skill {
+                    PortableSkill::Manual { origin, .. } => {
+                        resolve_manifest_local_path(manifest_dir, origin)
+                    }
+                    PortableSkill::Editable { path, .. } => {
+                        resolve_manifest_local_path(manifest_dir, path)
+                    }
+                    PortableSkill::Source { .. } => unreachable!(),
+                };
+                validate_skill_dir(&path).ok().map(|meta| meta.description)
+            })
+        }
+        PortableSkill::Source { .. } => description,
     };
     Ok(ValidatedSkill {
         name,
@@ -293,12 +320,13 @@ fn validate_rule(
     rule: &PortableRule,
     manifest_dir: &Path,
     manifest_path: &Path,
+    source_ids: &BTreeSet<String>,
 ) -> Result<ValidatedRule> {
     let display = manifest_path.display();
     let slug = rule.slug().to_string();
     let description = rule.description().map(ToString::to_string);
     let source = match rule {
-        PortableRule::Store {
+        PortableRule::Manual {
             content,
             content_hash,
             ..
@@ -311,11 +339,16 @@ fn validate_rule(
             if let Some(content_hash) = content_hash {
                 if content_hash.trim().is_empty() {
                     bail!(
-                        "invalid manifest {display}: stored rule '{slug}' content_hash cannot be empty"
+                        "invalid manifest {display}: manual rule '{slug}' content_hash cannot be empty"
                     );
                 }
+                validate_content_hash(content_hash).with_context(|| {
+                    format!(
+                        "invalid manifest {display}: manual rule '{slug}' has malformed content_hash"
+                    )
+                })?;
             }
-            ValidatedRuleSource::Store {
+            ValidatedRuleSource::Manual {
                 content: content.clone(),
             }
         }
@@ -328,12 +361,163 @@ fn validate_rule(
             let canonical = canonical_local_source(&source, LocalSourceKind::File, &label)?;
             ValidatedRuleSource::Editable { source: canonical }
         }
+        PortableRule::Source { source, .. } => {
+            if source.trim().is_empty() {
+                bail!("invalid manifest {display}: source rule '{slug}' source cannot be empty");
+            }
+            if !source_ids.contains(source) {
+                bail!(
+                    "invalid manifest {display}: source rule '{slug}' references unknown source '{source}'"
+                );
+            }
+            ValidatedRuleSource::Source {
+                source_id: source.clone(),
+            }
+        }
     };
     Ok(ValidatedRule {
         slug,
         description,
         source,
     })
+}
+
+fn validate_subagent(
+    subagent: &PortableSubagent,
+    manifest_dir: &Path,
+    manifest_path: &Path,
+    source_ids: &BTreeSet<String>,
+) -> Result<ValidatedSubagent> {
+    let display = manifest_path.display();
+    let name = subagent.name().to_string();
+    let manifest_description = subagent.description().map(ToString::to_string);
+    match subagent {
+        PortableSubagent::Manual {
+            content,
+            content_hash,
+            ..
+        } => {
+            if content.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: stored subagent '{name}' content cannot be empty"
+                );
+            }
+            if let Some(content_hash) = content_hash {
+                if content_hash.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: manual subagent '{name}' content_hash cannot be empty"
+                    );
+                }
+                validate_content_hash(content_hash).with_context(|| {
+                    format!(
+                        "invalid manifest {display}: manual subagent '{name}' has malformed content_hash"
+                    )
+                })?;
+            }
+            let parsed = parse_subagent(content).with_context(|| {
+                format!(
+                    "invalid manifest {display}: stored subagent '{name}' has an invalid canonical definition"
+                )
+            })?;
+            if parsed.name != name {
+                bail!(
+                    "invalid manifest {display}: subagent '{name}' does not match frontmatter name '{}'",
+                    parsed.name
+                );
+            }
+            if let Some(description) = manifest_description.as_deref() {
+                if description.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: stored subagent '{name}' description cannot be empty"
+                    );
+                }
+                if description.trim() != parsed.description {
+                    bail!(
+                        "invalid manifest {display}: subagent '{name}' description does not match frontmatter description '{}'",
+                        parsed.description
+                    );
+                }
+            }
+            let canonical =
+                render_canonical_subagent(&name, &parsed.description, &parsed.instructions);
+            Ok(ValidatedSubagent {
+                name,
+                description: Some(parsed.description),
+                source: ValidatedSubagentSource::Manual { content: canonical },
+            })
+        }
+        PortableSubagent::Editable { path, .. } => {
+            if path.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: editable subagent '{name}' path cannot be empty"
+                );
+            }
+            let source = resolve_manifest_local_path(manifest_dir, path);
+            let label =
+                format!("invalid manifest {display}: subagent '{name}' editable source path");
+            let canonical = canonical_local_source(&source, LocalSourceKind::File, &label)?;
+            let raw = std::fs::read_to_string(&canonical).with_context(|| {
+                format!(
+                    "invalid manifest {display}: failed to read editable subagent '{name}' at {}",
+                    canonical.display()
+                )
+            })?;
+            let parsed = parse_subagent(&raw).with_context(|| {
+                format!(
+                    "invalid manifest {display}: editable subagent '{name}' has an invalid definition at {}",
+                    canonical.display()
+                )
+            })?;
+            if parsed.name != name {
+                bail!(
+                    "invalid manifest {display}: subagent '{name}' does not match frontmatter name '{}'",
+                    parsed.name
+                );
+            }
+            if let Some(description) = manifest_description.as_deref() {
+                if description.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: editable subagent '{name}' description cannot be empty"
+                    );
+                }
+                if description.trim() != parsed.description {
+                    bail!(
+                        "invalid manifest {display}: subagent '{name}' description does not match frontmatter description '{}'",
+                        parsed.description
+                    );
+                }
+            }
+            let content =
+                render_canonical_subagent(&name, &parsed.description, &parsed.instructions);
+            Ok(ValidatedSubagent {
+                name,
+                description: Some(parsed.description),
+                source: ValidatedSubagentSource::Editable {
+                    source: canonical,
+                    content,
+                },
+            })
+        }
+        PortableSubagent::Source { source, .. } => {
+            if source.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: source subagent '{name}' source cannot be empty"
+                );
+            }
+            if !source_ids.contains(source) {
+                bail!(
+                    "invalid manifest {display}: source subagent '{name}' references unknown source '{source}'"
+                );
+            }
+            Ok(ValidatedSubagent {
+                name,
+                description: manifest_description,
+                source: ValidatedSubagentSource::Source {
+                    source_id: source.clone(),
+                },
+            })
+        }
+    }
 }
 
 fn validate_rule_slug(slug: &str) -> Result<()> {

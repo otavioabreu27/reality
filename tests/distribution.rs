@@ -2,8 +2,8 @@ mod common;
 
 use common::{
     assert_no_legacy_vocabulary, job_block, read_at_root, root, top_level_permissions,
-    trigger_block, CANONICAL_INSTALL_COMMAND, CI_WORKFLOW, PLANNED_REPO_URL, RELEASE_TARGETS,
-    RELEASE_WORKFLOW, TARGETS,
+    trigger_block, CANONICAL_INSTALL_COMMAND, CI_WORKFLOW, OBSOLETE_DOC_TERMS, PLANNED_REPO_URL,
+    RELEASE_TARGETS, RELEASE_WORKFLOW, TARGETS,
 };
 
 const RELEASE_FORBIDDEN_TERMS: &[&str] = &[
@@ -314,6 +314,16 @@ fn public_surfaces_share_canonical_install_assets_and_checksums() {
             !lower.contains("brew install") && !lower.contains("homebrew"),
             "{name} must not advertise Homebrew in v0.1"
         );
+        assert!(
+            content.contains("Skills, Rules, and Subagents"),
+            "{name} must present the cross-vendor Skills, Rules, and Subagents model"
+        );
+        for obsolete in OBSOLETE_DOC_TERMS {
+            assert!(
+                !content.contains(obsolete),
+                "{name} must not keep obsolete model term '{obsolete}'"
+            );
+        }
     }
 
     for (name, content) in [

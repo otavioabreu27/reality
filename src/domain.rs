@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
-use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::XdgPaths;
+
+pub use crate::targets::AgentTarget;
 
 /// Canonical user-facing label for the explicit machine-wide scope.
 pub const GLOBAL_SCOPE_LABEL: &str = "Global Scope";
@@ -51,46 +51,6 @@ pub enum DomainError {
         count: usize,
         list: String,
     },
-}
-
-/// Supported AI coding agent runtime targets.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ValueEnum,
-)]
-#[serde(rename_all = "kebab-case")]
-pub enum AgentTarget {
-    /// `.agents`-compatible agents (`.agents/skills/`, `.agents/rules/`).
-    Agents,
-    /// Claude Code (`.claude/skills/`, `.claude/rules/`).
-    Claude,
-    /// Opt-in Codex local override instruction file synthesis.
-    #[value(name = "codex-override")]
-    CodexOverride,
-}
-
-impl AgentTarget {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            AgentTarget::Agents => "agents",
-            AgentTarget::Claude => "claude",
-            AgentTarget::CodexOverride => "codex-override",
-        }
-    }
-
-    /// Base dot-directory name for skill/rule projections inside a workspace.
-    pub fn dot_dir(&self) -> Option<&'static str> {
-        match self {
-            AgentTarget::Agents => Some(".agents"),
-            AgentTarget::Claude => Some(".claude"),
-            AgentTarget::CodexOverride => None,
-        }
-    }
-}
-
-impl fmt::Display for AgentTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 /// Validate a Reality name.
@@ -138,10 +98,14 @@ pub struct RealityManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceDeclaration>,
     #[serde(default)]
     pub skills: Vec<SkillEntry>,
     #[serde(default)]
     pub rules: Vec<RuleEntry>,
+    #[serde(default)]
+    pub subagents: Vec<SubagentEntry>,
 }
 
 impl RealityManifest {
@@ -150,8 +114,10 @@ impl RealityManifest {
             name,
             description,
             created_at: utc_now_rfc3339(),
+            sources: Vec::new(),
             skills: Vec::new(),
             rules: Vec::new(),
+            subagents: Vec::new(),
         }
     }
 
@@ -206,6 +172,28 @@ impl RealityManifest {
             realities.push(Self::load(paths, &name)?);
         }
         Ok(realities)
+    }
+
+    /// Remove Source declarations no longer referenced by any content entry in this Reality.
+    pub fn prune_unused_sources(&mut self) {
+        let mut used = std::collections::BTreeSet::new();
+        for skill in &self.skills {
+            if let SkillSource::Source { source, .. } = &skill.source {
+                used.insert(source.clone());
+            }
+        }
+        for rule in &self.rules {
+            if let RuleSource::Source { source, .. } = &rule.source {
+                used.insert(source.clone());
+            }
+        }
+        for subagent in &self.subagents {
+            if let SubagentSource::Source { source, .. } = &subagent.source {
+                used.insert(source.clone());
+            }
+        }
+        self.sources
+            .retain(|declaration| used.contains(declaration.id()));
     }
 
     pub fn create_empty(paths: &XdgPaths, name: &str, description: Option<String>) -> Result<Self> {
@@ -280,11 +268,285 @@ impl ProviderProvenance {
     }
 }
 
-/// Source descriptor for an installed Skill package.
+/// Shared locator fields for a Git-backed Source.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct GitSourceFields {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
+}
+
+impl GitSourceFields {
+    pub fn new(
+        url: impl Into<String>,
+        git_ref: Option<String>,
+        subpath: Option<String>,
+        components: Vec<String>,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            git_ref,
+            subpath,
+            components,
+        }
+    }
+
+    pub fn identity(&self) -> String {
+        let mut identity = format!("git:{}", self.url.trim());
+        append_identity_suffixes(
+            &mut identity,
+            &self.git_ref,
+            &self.subpath,
+            &self.components,
+        );
+        identity
+    }
+}
+
+/// Shared locator fields for a Skill Provider Source.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ProviderSourceFields {
+    pub provider: String,
+    pub locator: String,
+}
+
+impl ProviderSourceFields {
+    pub fn new(provider: impl Into<String>, locator: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            locator: locator.into(),
+        }
+    }
+
+    pub fn identity(&self) -> String {
+        format!("provider:{}:{}", self.provider.trim(), self.locator.trim())
+    }
+}
+
+/// Shared locator fields for a Plugin Source.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PluginSourceFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
+}
+
+impl PluginSourceFields {
+    pub fn new(
+        url: Option<String>,
+        path: Option<String>,
+        git_ref: Option<String>,
+        subpath: Option<String>,
+        components: Vec<String>,
+    ) -> Self {
+        Self {
+            url,
+            path,
+            git_ref,
+            subpath,
+            components,
+        }
+    }
+
+    pub fn identity(&self) -> String {
+        let mut identity = match (self.url.as_deref(), self.path.as_deref()) {
+            (Some(url), _) => format!("plugin:git:{}", url.trim()),
+            (_, Some(path)) => format!("plugin:path:{}", path.trim()),
+            _ => "plugin:invalid".to_string(),
+        };
+        append_identity_suffixes(
+            &mut identity,
+            &self.git_ref,
+            &self.subpath,
+            &self.components,
+        );
+        identity
+    }
+}
+
+fn append_identity_suffixes(
+    identity: &mut String,
+    git_ref: &Option<String>,
+    subpath: &Option<String>,
+    components: &[String],
+) {
+    if let Some(git_ref) = git_ref.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        identity.push('#');
+        identity.push_str(git_ref);
+    }
+    if let Some(subpath) = subpath.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        identity.push_str("//");
+        identity.push_str(subpath);
+    }
+    if !components.is_empty() {
+        let mut sorted = components.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        identity.push('@');
+        identity.push_str(&sorted.join(","));
+    }
+}
+
+/// Identity descriptor for an external content Source.
+///
+/// A Source is shared across Realities. Its identity is derived from its canonical
+/// locator fields (Git URL/ref/subpath/component filter, Skill Provider id+locator, or
+/// Plugin Source locator) so that refreshing one Reality reconciles every Reality
+/// referencing the same Source.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SourceDescriptor {
+    Git(GitSourceFields),
+    Provider(ProviderSourceFields),
+    Plugin(PluginSourceFields),
+}
+
+impl SourceDescriptor {
+    pub fn git(
+        url: impl Into<String>,
+        git_ref: Option<String>,
+        subpath: Option<String>,
+        components: Vec<String>,
+    ) -> Self {
+        Self::Git(GitSourceFields::new(url, git_ref, subpath, components))
+    }
+
+    pub fn provider(provider: impl Into<String>, locator: impl Into<String>) -> Self {
+        Self::Provider(ProviderSourceFields::new(provider, locator))
+    }
+
+    pub fn plugin(
+        url: Option<String>,
+        path: Option<String>,
+        git_ref: Option<String>,
+        subpath: Option<String>,
+        components: Vec<String>,
+    ) -> Self {
+        Self::Plugin(PluginSourceFields::new(
+            url, path, git_ref, subpath, components,
+        ))
+    }
+
+    /// Deterministic human-readable identity string for this Source.
+    pub fn identity(&self) -> String {
+        match self {
+            SourceDescriptor::Git(fields) => fields.identity(),
+            SourceDescriptor::Provider(fields) => fields.identity(),
+            SourceDescriptor::Plugin(fields) => fields.identity(),
+        }
+    }
+
+    pub fn is_plugin(&self) -> bool {
+        matches!(self, SourceDescriptor::Plugin(_))
+    }
+}
+
+/// Portable/internal declaration of an external Source inside a Reality Manifest.
+///
+/// The `id` is referenced by content entries; the remaining fields identify the Source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum SkillSource {
-    LocalStore {
+pub enum SourceDeclaration {
+    Git {
+        id: String,
+        #[serde(flatten)]
+        fields: GitSourceFields,
+    },
+    Provider {
+        id: String,
+        #[serde(flatten)]
+        fields: ProviderSourceFields,
+    },
+    Plugin {
+        id: String,
+        #[serde(flatten)]
+        fields: PluginSourceFields,
+    },
+}
+
+impl SourceDeclaration {
+    pub fn id(&self) -> &str {
+        match self {
+            SourceDeclaration::Git { id, .. }
+            | SourceDeclaration::Provider { id, .. }
+            | SourceDeclaration::Plugin { id, .. } => id,
+        }
+    }
+
+    pub fn descriptor(&self) -> SourceDescriptor {
+        match self {
+            SourceDeclaration::Git { fields, .. } => SourceDescriptor::Git(fields.clone()),
+            SourceDeclaration::Provider { fields, .. } => {
+                SourceDescriptor::Provider(fields.clone())
+            }
+            SourceDeclaration::Plugin { fields, .. } => SourceDescriptor::Plugin(fields.clone()),
+        }
+    }
+
+    pub fn fields(&self) -> SourceFieldsRef<'_> {
+        match self {
+            SourceDeclaration::Git { fields, .. } => SourceFieldsRef::Git(fields),
+            SourceDeclaration::Provider { fields, .. } => SourceFieldsRef::Provider(fields),
+            SourceDeclaration::Plugin { fields, .. } => SourceFieldsRef::Plugin(fields),
+        }
+    }
+
+    /// Build a declaration whose id is the deterministic descriptor identity.
+    pub fn from_descriptor(descriptor: SourceDescriptor) -> Self {
+        let id = descriptor.identity();
+        Self::from_id_and_descriptor(id, descriptor)
+    }
+
+    pub fn with_descriptor(&self, descriptor: SourceDescriptor) -> Self {
+        Self::from_id_and_descriptor(self.id().to_string(), descriptor)
+    }
+
+    pub fn with_id(self, id: impl Into<String>) -> Self {
+        let id = id.into();
+        match self {
+            SourceDeclaration::Git { fields, .. } => SourceDeclaration::Git { id, fields },
+            SourceDeclaration::Provider { fields, .. } => {
+                SourceDeclaration::Provider { id, fields }
+            }
+            SourceDeclaration::Plugin { fields, .. } => SourceDeclaration::Plugin { id, fields },
+        }
+    }
+
+    fn from_id_and_descriptor(id: String, descriptor: SourceDescriptor) -> Self {
+        match descriptor {
+            SourceDescriptor::Git(fields) => SourceDeclaration::Git { id, fields },
+            SourceDescriptor::Provider(fields) => SourceDeclaration::Provider { id, fields },
+            SourceDescriptor::Plugin(fields) => SourceDeclaration::Plugin { id, fields },
+        }
+    }
+}
+
+/// Borrowed shared locator fields for a Source declaration.
+pub enum SourceFieldsRef<'a> {
+    Git(&'a GitSourceFields),
+    Provider(&'a ProviderSourceFields),
+    Plugin(&'a PluginSourceFields),
+}
+
+/// Lifecycle/source descriptor for a managed content entry (Skill, Rule, or Subagent).
+///
+/// Manual and editable entries are user-owned and never auto-updated. `Source`
+/// entries are immutable snapshots managed by a shared external Source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ContentSource {
+    Manual {
         origin: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content_hash: Option<String>,
@@ -292,34 +554,147 @@ pub enum SkillSource {
     Editable {
         path: PathBuf,
     },
-    Git {
-        url: String,
+    Source {
+        source: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subpath: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        git_ref: Option<String>,
-        commit: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_hash: Option<String>,
+        revision: String,
+        content_hash: String,
     },
-    Provider(ProviderProvenance),
 }
 
-impl SkillSource {
-    /// Build a provider source entry from its normalized provenance snapshot, pinned to
-    /// `content_hash`.
-    pub fn from_provider_provenance(content_hash: &str, provenance: &ProviderProvenance) -> Self {
-        Self::Provider(ProviderProvenance {
-            content_hash: content_hash.to_string(),
-            ..provenance.clone()
-        })
+/// Backwards-compatible type aliases for the shared content-source model.
+pub type SkillSource = ContentSource;
+pub type RuleSource = ContentSource;
+pub type SubagentSource = ContentSource;
+
+impl ContentSource {
+    pub fn lifecycle(&self) -> ContentLifecycle {
+        match self {
+            ContentSource::Manual { .. } | ContentSource::Editable { .. } => {
+                ContentLifecycle::Manual
+            }
+            ContentSource::Source { .. } => ContentLifecycle::External,
+        }
     }
 
-    /// Return the normalized provenance snapshot for a provider source.
-    pub fn provider_provenance(&self) -> Option<ProviderProvenance> {
+    /// Short source-kind label used in `list` output and provenance.
+    pub fn kind_label(&self) -> &'static str {
         match self {
-            Self::Provider(provenance) => Some(provenance.clone()),
+            ContentSource::Manual { .. } => "manual",
+            ContentSource::Editable { .. } => "editable",
+            ContentSource::Source { .. } => "source",
+        }
+    }
+
+    /// Source label used in collision error messages.
+    pub fn conflict_label(&self) -> &'static str {
+        match self {
+            ContentSource::Manual { .. } => "manual",
+            ContentSource::Editable { .. } => "editable",
+            ContentSource::Source { .. } => "another source",
+        }
+    }
+
+    /// `(source_kind, source_path, content_hash)` summary used by packages/status output.
+    pub fn describe(&self) -> (String, Option<String>, Option<String>) {
+        match self {
+            ContentSource::Manual {
+                origin,
+                content_hash,
+            } => (
+                "manual".to_string(),
+                Some(origin.display().to_string()),
+                content_hash.clone(),
+            ),
+            ContentSource::Editable { path } => (
+                "editable".to_string(),
+                Some(path.display().to_string()),
+                None,
+            ),
+            ContentSource::Source {
+                source,
+                content_hash,
+                ..
+            } => (
+                "source".to_string(),
+                Some(source.clone()),
+                Some(content_hash.clone()),
+            ),
+        }
+    }
+
+    /// Like [`describe`](Self::describe), but external entries surface their revision.
+    pub fn describe_with_revision(&self) -> (String, Option<String>, Option<String>) {
+        match self {
+            ContentSource::Source {
+                revision,
+                content_hash,
+                ..
+            } => (
+                "source".to_string(),
+                Some(revision.clone()),
+                Some(content_hash.clone()),
+            ),
+            other => other.describe(),
+        }
+    }
+
+    pub fn source_id(&self) -> Option<&str> {
+        match self {
+            ContentSource::Source { source, .. } => Some(source),
             _ => None,
+        }
+    }
+}
+
+/// Coarse content type used by shared helpers and status output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ContentKind {
+    Skill,
+    Rule,
+    Subagent,
+}
+
+impl ContentKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentKind::Skill => "skill",
+            ContentKind::Rule => "rule",
+            ContentKind::Subagent => "subagent",
+        }
+    }
+
+    pub fn noun(&self) -> &'static str {
+        self.as_str()
+    }
+}
+
+/// Shared accessors implemented by every Reality content entry.
+pub trait ContentEntry {
+    fn content_kind(&self) -> ContentKind;
+    fn content_name(&self) -> &str;
+    fn content_description(&self) -> Option<&str>;
+    fn set_content_description(&mut self, description: Option<String>);
+    fn content_source(&self) -> &ContentSource;
+    fn content_source_mut(&mut self) -> &mut ContentSource;
+    fn content_resolved_path(&self) -> Option<&PathBuf>;
+    fn set_content_resolved_path(&mut self, path: Option<PathBuf>);
+}
+
+/// Explicit content lifecycle classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContentLifecycle {
+    Manual,
+    External,
+}
+
+impl ContentLifecycle {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentLifecycle::Manual => "manual",
+            ContentLifecycle::External => "external",
         }
     }
 }
@@ -336,20 +711,6 @@ pub struct SkillEntry {
     pub resolved_path: Option<PathBuf>,
 }
 
-/// Source descriptor for an installed Rule document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum RuleSource {
-    Store {
-        origin: PathBuf,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_hash: Option<String>,
-    },
-    Editable {
-        path: PathBuf,
-    },
-}
-
 /// Installed Rule entry in a Reality manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleEntry {
@@ -359,6 +720,119 @@ pub struct RuleEntry {
     pub source: RuleSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_path: Option<PathBuf>,
+}
+
+/// Installed Subagent entry in a Reality manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub source: SubagentSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<PathBuf>,
+}
+
+impl ContentEntry for SkillEntry {
+    fn content_kind(&self) -> ContentKind {
+        ContentKind::Skill
+    }
+
+    fn content_name(&self) -> &str {
+        &self.name
+    }
+
+    fn content_description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    fn set_content_description(&mut self, description: Option<String>) {
+        self.description = description;
+    }
+
+    fn content_source(&self) -> &ContentSource {
+        &self.source
+    }
+
+    fn content_source_mut(&mut self) -> &mut ContentSource {
+        &mut self.source
+    }
+
+    fn content_resolved_path(&self) -> Option<&PathBuf> {
+        self.resolved_path.as_ref()
+    }
+
+    fn set_content_resolved_path(&mut self, path: Option<PathBuf>) {
+        self.resolved_path = path;
+    }
+}
+
+impl ContentEntry for RuleEntry {
+    fn content_kind(&self) -> ContentKind {
+        ContentKind::Rule
+    }
+
+    fn content_name(&self) -> &str {
+        &self.slug
+    }
+
+    fn content_description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    fn set_content_description(&mut self, description: Option<String>) {
+        self.description = description;
+    }
+
+    fn content_source(&self) -> &ContentSource {
+        &self.source
+    }
+
+    fn content_source_mut(&mut self) -> &mut ContentSource {
+        &mut self.source
+    }
+
+    fn content_resolved_path(&self) -> Option<&PathBuf> {
+        self.resolved_path.as_ref()
+    }
+
+    fn set_content_resolved_path(&mut self, path: Option<PathBuf>) {
+        self.resolved_path = path;
+    }
+}
+
+impl ContentEntry for SubagentEntry {
+    fn content_kind(&self) -> ContentKind {
+        ContentKind::Subagent
+    }
+
+    fn content_name(&self) -> &str {
+        &self.name
+    }
+
+    fn content_description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    fn set_content_description(&mut self, description: Option<String>) {
+        self.description = description;
+    }
+
+    fn content_source(&self) -> &ContentSource {
+        &self.source
+    }
+
+    fn content_source_mut(&mut self) -> &mut ContentSource {
+        &mut self.source
+    }
+
+    fn content_resolved_path(&self) -> Option<&PathBuf> {
+        self.resolved_path.as_ref()
+    }
+
+    fn set_content_resolved_path(&mut self, path: Option<PathBuf>) {
+        self.resolved_path = path;
+    }
 }
 
 /// Central bindings state mapping canonical workspace root paths to active bindings.
@@ -554,13 +1028,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ProviderProvenance;
+    use super::{ContentHash, ProviderProvenance};
 
     fn provenance(flags: &[&str], verdict: Option<&str>) -> ProviderProvenance {
         ProviderProvenance {
             provider: "skillmd".to_string(),
             locator: "acme/skill".to_string(),
-            content_hash: format!("sha256:{}", "0".repeat(64)),
+            content_hash: ContentHash::prefixed_hex(&"0".repeat(64)),
             license: Some("MIT".to_string()),
             verified: true,
             ai_audit_verdict: verdict.map(ToString::to_string),
@@ -569,6 +1043,22 @@ mod tests {
             commit_sha: None,
             dependencies: Vec::new(),
         }
+    }
+
+    #[test]
+    fn content_hash_formats_strips_prefix_shortens_and_validates_components() {
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let prefixed = ContentHash::prefixed_hex(hex);
+        assert_eq!(prefixed, format!("sha256:{hex}"));
+        let hash = ContentHash::new(&prefixed);
+        assert!(hash.is_prefixed());
+        assert_eq!(hash.hex(), hex);
+        assert_eq!(hash.path_component(), hex);
+        assert_eq!(hash.short(), "sha256:0123456789ab");
+        let bare = ContentHash::new("abcdef1234567890");
+        assert!(!bare.is_prefixed());
+        assert_eq!(bare.hex(), "abcdef1234567890");
+        assert_eq!(bare.short(), "abcdef123456");
     }
 
     #[test]
@@ -582,6 +1072,56 @@ mod tests {
         );
         assert_eq!(provenance(&[], Some("caution")).is_risky(), true);
         assert_eq!(provenance(&[], None).is_risky(), true);
+    }
+}
+
+/// Canonical content-hash prefix.
+pub const CONTENT_HASH_PREFIX: &str = "sha256:";
+
+/// Borrowed helper for canonical content hashes and revisions.
+///
+/// Content hashes are stored as `sha256:<hex>` strings, while store paths use the bare
+/// hex component and human output shortens the hex while preserving the prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentHash<'a> {
+    raw: &'a str,
+}
+
+impl<'a> ContentHash<'a> {
+    pub fn new(raw: &'a str) -> Self {
+        Self { raw }
+    }
+
+    pub fn as_str(&self) -> &'a str {
+        self.raw
+    }
+
+    pub fn is_prefixed(&self) -> bool {
+        self.raw.starts_with(CONTENT_HASH_PREFIX)
+    }
+
+    /// Bare hex/value component with an optional `sha256:` prefix removed.
+    pub fn hex(&self) -> &'a str {
+        self.raw
+            .strip_prefix(CONTENT_HASH_PREFIX)
+            .unwrap_or(self.raw)
+    }
+
+    pub fn path_component(&self) -> &'a str {
+        self.hex()
+    }
+
+    /// Human-readable abbreviation preserving the `sha256:` prefix when present.
+    pub fn short(&self) -> String {
+        if self.is_prefixed() {
+            Self::prefixed_hex(short_hash(self.hex()))
+        } else {
+            short_hash(self.raw).to_string()
+        }
+    }
+
+    pub fn prefixed_hex(hex: &str) -> String {
+        format!("{CONTENT_HASH_PREFIX}{hex}")
     }
 }
 

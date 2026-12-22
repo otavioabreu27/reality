@@ -12,9 +12,17 @@ use crate::domain::{
     GlobalBinding, RealityManifest, RuleEntry, RuleSource, SkillEntry, SkillSource,
     GLOBAL_SCOPE_JSON_ID,
 };
-use crate::projection::{compute_desired_entries, reconcile_all_bound_workspaces};
+use crate::projection::{
+    cleanup_empty_ancestors, compute_desired_entries, compute_desired_rendered_files,
+    reconcile_all_bound_workspaces, reconcile_rendered_file, remove_projected_entry,
+    RenderedOutcome,
+};
 use crate::rules::{add_rule, normalize_slug};
+use crate::source::{guard_shift_global, manifest_source_statuses, SourceStatusJson};
 use crate::store::{store_skill_dir, validate_skill_dir, SkillMetadata};
+use crate::store_txn::StoreTxn;
+use crate::subagents::{subagent_status_list, SubagentStatus};
+use crate::targets::ProjectionScope;
 use crate::ui::Prompter;
 
 /// Default snapshot Reality name created automatically by `rlt init`.
@@ -27,7 +35,7 @@ pub const GLOBAL_SNAPSHOT_FILE: &str = "global-snapshot.toml";
 pub const DEFAULT_INIT_REALITY: &str = "default";
 
 /// Explicit warning emitted whenever `rlt shift <reality> --global` projects a Reality globally.
-pub const GLOBAL_LEAKAGE_WARNING: &str = "Global Scope is active: AI coding agents union global Skills and Rules with every Workspace's Current Reality. Use `rlt off --global` to return to strict per-Workspace isolation.";
+pub const GLOBAL_LEAKAGE_WARNING: &str = "Global Scope is active: AI coding agents union global Skills, Rules, and Subagents with every Workspace's Current Reality. Use `rlt off --global` to return to strict per-Workspace isolation.";
 
 /// A discovered unmanaged Skill entry inside a global Agent Target directory.
 #[derive(Debug, Clone)]
@@ -144,6 +152,9 @@ pub struct GlobalShiftReport {
     pub targets: Vec<String>,
     pub projected_paths: Vec<String>,
     pub collisions: Vec<String>,
+    pub subagents: Vec<SubagentStatus>,
+    pub sources: Vec<SourceStatusJson>,
+    pub warnings: Vec<String>,
     pub warning: String,
 }
 
@@ -180,17 +191,13 @@ pub fn discover_global_unmanaged(
         .unwrap_or_default();
 
     let mut report = DiscoveryReport::default();
+    let mut seen_paths: BTreeSet<String> = BTreeSet::new();
 
     for target in &config.default_targets {
-        let Some(global_dir) = paths.global_agent_dir(*target) else {
-            continue;
-        };
-        let Some(dot_dir) = target.dot_dir() else {
-            continue;
-        };
+        let adapter = target.adapter();
 
-        // 1. Skills directory (`~/.agents/skills`, `~/.claude/skills`).
-        let skills_dir = global_dir.join("skills");
+        // 1. Skills directory (adapter-declared layout, deduped across shared roots).
+        let skills_dir = paths.home_dir.join(adapter.skill_layout().root);
         if skills_dir.is_dir() {
             let mut entries: Vec<_> = fs::read_dir(&skills_dir)
                 .with_context(|| format!("failed to read {}", skills_dir.display()))?
@@ -205,7 +212,10 @@ pub fn discover_global_unmanaged(
                 if file_name.starts_with('.') {
                     continue;
                 }
-                let rel_path = format!("{dot_dir}/skills/{file_name}");
+                let rel_path = adapter.skill_rel_path(file_name);
+                if !seen_paths.insert(rel_path.clone()) {
+                    continue;
+                }
 
                 if config.is_ignored_global_entry(&path) {
                     report.skipped_ignored.push(rel_path);
@@ -246,8 +256,11 @@ pub fn discover_global_unmanaged(
             }
         }
 
-        // 2. Rules directory (`~/.agents/rules`, `~/.claude/rules`).
-        let rules_dir = global_dir.join("rules");
+        // 2. Rules directory (adapter-declared layout, deduped across shared roots).
+        let Some(rules_root) = adapter.rule_layout().directory_root() else {
+            continue;
+        };
+        let rules_dir = paths.home_dir.join(rules_root);
         if rules_dir.is_dir() {
             let mut entries: Vec<_> = fs::read_dir(&rules_dir)
                 .with_context(|| format!("failed to read {}", rules_dir.display()))?
@@ -262,7 +275,10 @@ pub fn discover_global_unmanaged(
                 if file_name.starts_with('.') {
                     continue;
                 }
-                let rel_path = format!("{dot_dir}/rules/{file_name}");
+                let rel_path = format!("{rules_root}/{file_name}");
+                if !seen_paths.insert(rel_path.clone()) {
+                    continue;
+                }
 
                 if config.is_ignored_global_entry(&path) {
                     report.skipped_ignored.push(rel_path);
@@ -546,20 +562,24 @@ pub fn reconcile_global_projection(
 }
 
 /// Explicitly shift the Global Scope to `<reality_name>`: project it into global
-/// Agent Target folders (`~/.agents/`, `~/.claude/`), update `state.global`, and
+/// Agent Target directories, update `state.global`, and
 /// return the leakage warning.
-pub fn global_shift(
+pub(crate) fn global_shift(
     paths: &XdgPaths,
     reality_name: &str,
     target_overrides: &[AgentTarget],
+    txn: &StoreTxn,
 ) -> Result<GlobalShiftReport> {
     let reality = RealityManifest::load(paths, reality_name)?;
     let config = paths.load_config()?;
     let mut state = BindingsState::load(paths)?;
 
-    let targets = resolve_global_targets(paths, &config, target_overrides)?;
+    let targets = resolve_global_targets(&config, target_overrides)?;
+    guard_shift_global(paths, &reality, &targets, state.global.as_ref(), txn)?;
     let (projected_paths, collisions) =
         project_global_reality(paths, &config, &reality, &targets, &mut state)?;
+    let subagents = subagent_status_list(Some(&reality), &targets);
+    let sources = manifest_source_statuses(paths, &reality);
     state.save(paths)?;
 
     Ok(GlobalShiftReport {
@@ -568,6 +588,9 @@ pub fn global_shift(
         targets: targets.iter().map(|t| t.as_str().to_string()).collect(),
         projected_paths,
         collisions,
+        subagents,
+        sources,
+        warnings: Vec::new(),
         warning: GLOBAL_LEAKAGE_WARNING.to_string(),
     })
 }
@@ -579,19 +602,31 @@ fn project_global_reality(
     targets: &[AgentTarget],
     state: &mut BindingsState,
 ) -> Result<(Vec<String>, Vec<String>)> {
+    crate::subagents::sync_editable_subagent_renders(paths, reality)?;
     let desired = compute_desired_entries(paths, reality, targets);
-    let desired_set: BTreeSet<&str> = desired.iter().map(|e| e.rel_path.as_str()).collect();
+    let rendered = compute_desired_rendered_files(
+        paths,
+        reality,
+        targets,
+        ProjectionScope::Global,
+        &paths.home_dir,
+    )?;
+    let mut desired_set: BTreeSet<String> = desired.iter().map(|e| e.rel_path.clone()).collect();
+    for rendered_file in &rendered {
+        desired_set.insert(rendered_file.rel_path.clone());
+    }
     let prev_managed: BTreeSet<String> = state
         .global
         .as_ref()
         .map(|g| g.projected_paths.iter().cloned().collect())
         .unwrap_or_default();
 
-    // 1. Remove stale managed global symlinks from a previous global binding.
+    // 1. Remove stale managed global entries from a previous global binding.
     for old_rel in &prev_managed {
         if !desired_set.contains(old_rel.as_str()) {
             let abs = paths.home_dir.join(old_rel);
-            let _ = remove_managed_symlink(&abs)?;
+            let _ = remove_projected_entry(&abs)?;
+            cleanup_empty_ancestors(&abs, &paths.home_dir);
         }
     }
 
@@ -641,6 +676,17 @@ fn project_global_reality(
         projected_paths.push(entry.rel_path);
     }
 
+    // 3. Materialize any adapter-generated global managed files safely.
+    for rendered_file in &rendered {
+        let was_managed = prev_managed.contains(&rendered_file.rel_path);
+        match reconcile_rendered_file(&paths.home_dir, rendered_file, was_managed, false)? {
+            RenderedOutcome::Written => projected_paths.push(rendered_file.rel_path.clone()),
+            RenderedOutcome::SkippedCollision(collision) => {
+                collisions.push(format!("{}: {}", collision.rel_path, collision.reason))
+            }
+        }
+    }
+
     state.global = Some(GlobalBinding {
         reality: reality.name.clone(),
         targets: targets.to_vec(),
@@ -652,7 +698,6 @@ fn project_global_reality(
 }
 
 fn resolve_global_targets(
-    paths: &XdgPaths,
     config: &Config,
     target_overrides: &[AgentTarget],
 ) -> Result<Vec<AgentTarget>> {
@@ -661,14 +706,14 @@ fn resolve_global_targets(
             .default_targets
             .iter()
             .copied()
-            .filter(|t| paths.global_agent_dir(*t).is_some())
+            .filter(|target| target.adapter().supports_global())
             .collect());
     }
 
     for target in target_overrides {
-        if paths.global_agent_dir(*target).is_none() {
+        if !target.adapter().supports_global() {
             bail!(
-                "agent target '{}' is Workspace-only and not supported by the Global Scope; use --target agents or --target claude",
+                "agent target '{}' is Workspace-only and not supported by the Global Scope",
                 target.as_str()
             );
         }
@@ -691,9 +736,10 @@ pub fn clear_global_scope_binding(
     let mut removed_paths = Vec::new();
     for rel in &binding.projected_paths {
         let abs = paths.home_dir.join(rel);
-        if remove_managed_symlink(&abs)? {
+        if remove_projected_entry(&abs)? {
             removed_paths.push(rel.clone());
         }
+        cleanup_empty_ancestors(&abs, &paths.home_dir);
     }
 
     Ok(Some((binding.reality, removed_paths)))
@@ -809,13 +855,9 @@ pub fn global_restore(
     // Fallback: restore real copies from a regular RealityManifest (no sidecar).
     let config = paths.load_config()?;
     let reality = RealityManifest::load(paths, snapshot)?;
+    let mut restored_seen: BTreeSet<String> = BTreeSet::new();
     for target in &config.default_targets {
-        let Some(dot_dir) = target.dot_dir() else {
-            continue;
-        };
-        let Some(global_dir) = paths.global_agent_dir(*target) else {
-            continue;
-        };
+        let adapter = target.adapter();
         for skill in &reality.skills {
             let src = skill
                 .resolved_path
@@ -824,8 +866,11 @@ pub fn global_restore(
             if !src.exists() {
                 continue;
             }
-            let rel = format!("{dot_dir}/skills/{}", skill.name);
-            let dst = global_dir.join("skills").join(&skill.name);
+            let rel = adapter.skill_rel_path(&skill.name);
+            if !restored_seen.insert(rel.clone()) {
+                continue;
+            }
+            let dst = paths.home_dir.join(&rel);
             if path_exists_or_symlink(&dst) {
                 remove_entry_recursive(&dst)?;
             }
@@ -833,6 +878,12 @@ pub fn global_restore(
             restored_paths.push(rel);
         }
         for rule in &reality.rules {
+            let Some(rel) = adapter.rule_rel_path(&rule.slug) else {
+                continue;
+            };
+            if !restored_seen.insert(rel.clone()) {
+                continue;
+            }
             let src = rule.resolved_path.clone().unwrap_or_else(|| {
                 paths
                     .reality_rules_dir(&reality.name)
@@ -841,8 +892,7 @@ pub fn global_restore(
             if !src.exists() {
                 continue;
             }
-            let rel = format!("{dot_dir}/rules/{}.md", rule.slug);
-            let dst = global_dir.join("rules").join(format!("{}.md", rule.slug));
+            let dst = paths.home_dir.join(&rel);
             if path_exists_or_symlink(&dst) {
                 remove_entry_recursive(&dst)?;
             }
@@ -885,7 +935,7 @@ fn create_global_snapshot(
                     let entry = SkillEntry {
                         name: meta.name.clone(),
                         description: Some(meta.description.clone()),
-                        source: SkillSource::LocalStore {
+                        source: SkillSource::Manual {
                             origin: paths.home_dir.join(&skill.original_rel_path),
                             content_hash: Some(stored.content_hash),
                         },
@@ -938,7 +988,7 @@ fn create_global_snapshot(
                 manifest.rules.push(RuleEntry {
                     slug: rule.slug.clone(),
                     description: None,
-                    source: RuleSource::Store {
+                    source: RuleSource::Manual {
                         origin: paths.home_dir.join(&rule.original_rel_path),
                         content_hash: None,
                     },
@@ -1010,7 +1060,7 @@ fn import_selected_items(
         let entry = SkillEntry {
             name: meta.name.clone(),
             description: Some(meta.description.clone()),
-            source: SkillSource::LocalStore {
+            source: SkillSource::Manual {
                 origin: skill.abs_path.clone(),
                 content_hash: Some(stored.content_hash),
             },
@@ -1107,15 +1157,6 @@ fn is_symlink(path: &Path) -> bool {
     path.symlink_metadata()
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
-}
-
-fn remove_managed_symlink(path: &Path) -> Result<bool> {
-    if is_symlink(path) || path.is_file() {
-        fs::remove_file(path)
-            .with_context(|| format!("failed to remove managed global entry {}", path.display()))?;
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 fn remove_entry_recursive(path: &Path) -> Result<()> {

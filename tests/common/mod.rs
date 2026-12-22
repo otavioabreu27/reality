@@ -4,6 +4,7 @@ pub mod archive;
 pub mod fake_release;
 pub mod fake_skillmd;
 pub mod host_tools;
+pub mod plugin_fixture;
 pub mod pty;
 
 use std::collections::BTreeMap;
@@ -175,6 +176,19 @@ pub fn write_rule(path: &Path, content: &str) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Write a Subagent markdown definition with canonical `name`/`description` frontmatter.
+pub fn write_subagent(path: &Path, name: &str, description: &str, body: &str) -> PathBuf {
+    write_rule(
+        path,
+        &format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"),
+    )
+}
+
+/// Write raw Markdown bytes to `path` (creating parent directories) and return `path`.
+pub fn write_text_file(path: &Path, content: &str) -> PathBuf {
+    write_rule(path, content)
+}
+
 /// Return true when `path` itself is a symbolic link.
 pub fn is_symlink(path: &Path) -> bool {
     path.symlink_metadata()
@@ -331,15 +345,34 @@ pub const MANIFEST_SHIFT_COMMAND: &str = "rlt create . --shift";
 pub const MANIFEST_REPLACE_SHIFT_COMMAND: &str = "rlt create . --replace --shift";
 pub const MANIFEST_ALIAS_FLAG: &str = "--file";
 pub const SKILLMD_INSTALL_COMMAND: &str = "rlt install skillmd:owner/name";
-pub const SKILLMD_ALLOW_UNTRUSTED_INSTALL_COMMAND: &str =
-    "rlt install skillmd:owner/name --allow-untrusted";
-pub const ALLOW_UNTRUSTED_FLAG: &str = "--allow-untrusted";
 pub const SKILL_PROVIDER_TERM: &str = "Skill Provider";
 pub const SKILLMD_PROVIDER_ID: &str = "skillmd";
 pub const SKILLMD_API_BASE: &str = "https://api.skillmd.com";
 pub const SKILLMD_API_BASE_ENV: &str = "RLT_SKILLMD_API_BASE";
+pub const ADR_0006_PATH: &str = "docs/adr/0006-portable-reality-manifest.md";
 pub const ADR_0007_PATH: &str = "docs/adr/0007-skill-provider-strategy-and-skillmd.md";
 pub const ADR_0008_PATH: &str = "docs/adr/0008-auto-update.md";
+pub const ADR_0009_PATH: &str = "docs/adr/0009-cross-vendor-agent-target-adapters.md";
+pub const ADR_0010_PATH: &str = "docs/adr/0010-shared-source-lifecycle-and-latest-propagation.md";
+pub const AGENT_TARGETS: [&str; 6] = ["agents", "claude", "codex", "gemini", "deepseek", "cursor"];
+pub const SUBAGENT_ADD_COMMAND: &str = "rlt subagent add ./agents/reviewer.md";
+pub const SUBAGENT_LIST_COMMAND: &str = "rlt subagent list";
+pub const SUBAGENT_REMOVE_COMMAND: &str = "rlt subagent remove reviewer";
+pub const PLUGIN_PSTACK_COMMAND: &str = "rlt plugin add owner/repo --subpath pstack";
+pub const PLUGIN_LOCAL_COMMAND: &str = "rlt plugin add ./local-plugin";
+pub const PLUGIN_LIST_COMMAND: &str = "rlt plugin list";
+pub const PLUGIN_UPDATE_COMMAND: &str = "rlt plugin update";
+pub const PLUGIN_REMOVE_COMMAND: &str = "rlt plugin remove pstack";
+pub const PSTACK_MODELS_RULE_COMMAND: &str = "rlt rule add ./pstack-models.md --name pstack-models";
+pub const OBSOLETE_DOC_TERMS: [&str; 7] = [
+    "--allow-untrusted",
+    "codex-override",
+    "local-store",
+    "kind = \"store\"",
+    "rlt-<slug>",
+    "rlt-release-checklist",
+    "rlt-writing-voice",
+];
 pub const NO_AUTO_UPDATE_ENV: &str = "RLT_NO_AUTO_UPDATE";
 pub const AUTO_UPDATE_FORCE_ENV: &str = "RLT_AUTO_UPDATE_FORCE";
 pub const RELEASE_BASE_URL_ENV: &str = "RLT_RELEASE_BASE_URL";

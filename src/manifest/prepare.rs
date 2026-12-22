@@ -1,149 +1,158 @@
-use std::path::PathBuf;
-
-use anyhow::{bail, Result};
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 
 use crate::config::XdgPaths;
-use crate::domain::{RuleEntry, RuleSource, SkillEntry, SkillSource};
-use crate::git_source::{
-    normalize_git_url, short_sha, CommitSnapshot, DiscoveredSkill, GitResolver,
+use crate::domain::{
+    RuleEntry, RuleSource, SkillEntry, SkillSource, SourceDeclaration, SubagentEntry,
+    SubagentSource,
 };
-use crate::manifest::validation::{ValidatedManifest, ValidatedRuleSource, ValidatedSkillSource};
-use crate::provider::{
-    display_provider_metadata, ensure_provider_consent, resolve_provider_package,
-    store_provider_package, ProviderConsentContext, ProviderPackage,
+use crate::manifest::validation::{
+    ValidatedManifest, ValidatedRuleSource, ValidatedSkillSource, ValidatedSubagentSource,
 };
 use crate::rules::sha256_content_hash;
-use crate::store::store_skill_dir_txn;
+use crate::source::{
+    normalize_descriptor, resolve_source_snapshot, ResolvedSource, ResolverContext, SourceLock,
+};
+use crate::store::{store_skill_dir_txn, validate_skill_dir};
 use crate::store_txn::StoreTxn;
 use crate::ui::Ui;
 
 pub(crate) struct PreparedReality {
+    pub sources: Vec<SourceDeclaration>,
     pub skills: Vec<SkillEntry>,
     pub rules: Vec<RuleEntry>,
+    pub subagents: Vec<SubagentEntry>,
     pub stored_rule_contents: Vec<(String, Vec<u8>)>,
+    pub stored_subagent_contents: Vec<(String, Vec<u8>)>,
+    pub warnings: Vec<String>,
 }
 
-/// Resolve every source and prepare the Reality contents before mutating installed state.
+/// Resolve every Source and prepare Reality contents before mutating installed state.
 ///
-/// Store writes are staged inside `txn` so a later failure rolls back newly created cache
-/// and store artifacts.
+/// Source snapshots, store entries, and the shared registry are staged inside `txn` so a
+/// later failure rolls back all newly created cache and store artifacts.
 pub(crate) fn prepare_reality<U: Ui>(
     paths: &XdgPaths,
     manifest: &ValidatedManifest,
     target_name: &str,
     txn: &StoreTxn,
-    allow_untrusted: bool,
     ui: &U,
 ) -> Result<PreparedReality> {
     let config = paths.load_config()?;
     let base_url = config.effective_git_base_url();
-    let mut resolver = GitResolver::new();
 
-    enum PendingSkill {
-        Ready(Box<SkillEntry>),
-        LocalStore {
-            name: String,
-            description: Option<String>,
-            source: PathBuf,
-        },
-        Provider {
-            name: String,
-            description: Option<String>,
-            package: Box<ProviderPackage>,
-        },
+    let _lock = SourceLock::acquire(paths)?;
+    let mut ctx = ResolverContext::new();
+    let mut resolved_by_identity: BTreeMap<String, ResolvedSource> = BTreeMap::new();
+    let mut normalized_sources = Vec::with_capacity(manifest.sources.len());
+    let mut warnings = Vec::new();
+
+    for source in &manifest.sources {
+        let descriptor = normalize_descriptor(&source.descriptor, &base_url)
+            .with_context(|| format!("invalid source '{}'", source.id))?;
+        let declaration =
+            SourceDeclaration::from_descriptor(descriptor.clone()).with_id(source.id.clone());
+        normalized_sources.push(declaration);
+        let identity = descriptor.identity();
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            resolved_by_identity.entry(identity)
+        {
+            let resolved = resolve_source_snapshot(paths, &descriptor, &mut ctx, txn, ui)?;
+            if let Some(warning) = &resolved.warning {
+                warnings.push(warning.clone());
+                ui.warn(warning);
+            }
+            entry.insert(resolved);
+        }
     }
 
-    let mut pending_skills = Vec::with_capacity(manifest.skills.len());
+    let mut resolved_by_id: BTreeMap<String, &ResolvedSource> = BTreeMap::new();
+    for source in &manifest.sources {
+        let identity = normalize_descriptor(&source.descriptor, &base_url)?.identity();
+        if let Some(resolved) = resolved_by_identity.get(&identity) {
+            resolved_by_id.insert(source.id.clone(), resolved);
+        }
+    }
+
+    let mut skills = Vec::with_capacity(manifest.skills.len());
     for skill in &manifest.skills {
-        let pending = match &skill.source {
-            ValidatedSkillSource::Git {
-                url,
-                subpath,
-                git_ref,
-                commit,
-            } => {
-                let url = normalize_git_url(url, &base_url)?;
-                let resolved = resolver.resolve_staged(
-                    paths,
-                    &url,
-                    commit.as_deref(),
-                    git_ref.as_deref(),
-                    txn,
-                    ui,
-                )?;
-                let snapshot = resolved.snapshot;
-                let discovered =
-                    select_discovered_skill(&snapshot, &skill.name, subpath.as_deref(), &url)?;
-                PendingSkill::Ready(Box::new(SkillEntry {
+        let entry = match &skill.source {
+            ValidatedSkillSource::Manual { source } => {
+                let metadata = validate_skill_dir(source)?;
+                let stored = store_skill_dir_txn(paths, &skill.name, source, Some(txn))?;
+                SkillEntry {
                     name: skill.name.clone(),
-                    description: skill
-                        .description
-                        .clone()
-                        .or_else(|| Some(discovered.description.clone())),
-                    source: SkillSource::Git {
-                        url: snapshot.url.clone(),
-                        subpath: discovered.subpath.clone(),
-                        git_ref: git_ref.clone(),
-                        commit: snapshot.commit.clone(),
-                        content_hash: Some(discovered.content_hash.clone()),
+                    description: skill.description.clone().or(Some(metadata.description)),
+                    source: SkillSource::Manual {
+                        origin: source.clone(),
+                        content_hash: Some(stored.content_hash),
                     },
-                    resolved_path: Some(discovered.store_path.clone()),
-                }))
+                    resolved_path: Some(stored.store_path),
+                }
             }
-            ValidatedSkillSource::LocalStore { source } => PendingSkill::LocalStore {
-                name: skill.name.clone(),
-                description: skill.description.clone(),
-                source: source.clone(),
-            },
             ValidatedSkillSource::Editable { source } => {
-                PendingSkill::Ready(Box::new(SkillEntry {
+                let metadata = validate_skill_dir(source)?;
+                SkillEntry {
                     name: skill.name.clone(),
-                    description: skill.description.clone(),
+                    description: skill.description.clone().or(Some(metadata.description)),
                     source: SkillSource::Editable {
                         path: source.clone(),
                     },
                     resolved_path: Some(source.clone()),
-                }))
-            }
-            ValidatedSkillSource::Provider {
-                provider,
-                locator,
-                content_hash,
-            } => {
-                let package = resolve_provider_package(provider, locator, content_hash.as_deref())?;
-                display_provider_metadata(ui, &package.provenance);
-                if package.name != skill.name {
-                    bail!(
-                        "skill '{}' does not match SKILL.md name '{}' from Skill Provider '{}:{}'",
-                        skill.name,
-                        package.name,
-                        provider,
-                        locator
-                    );
                 }
-                ensure_provider_consent(
-                    &package.provenance,
-                    allow_untrusted,
-                    ProviderConsentContext::ManifestImport,
-                )?;
-                PendingSkill::Provider {
+            }
+            ValidatedSkillSource::Source { source_id } => {
+                let resolved = resolved_by_id.get(source_id).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "skill '{}' references unresolved source '{}'",
+                        skill.name,
+                        source_id
+                    )
+                })?;
+                let component = resolved
+                    .snapshot
+                    .skills
+                    .iter()
+                    .find(|component| component.name == skill.name)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "skill '{}' does not match any skill in source '{}' (available: {})",
+                            skill.name,
+                            source_id,
+                            resolved
+                                .snapshot
+                                .skills
+                                .iter()
+                                .map(|component| component.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?;
+                SkillEntry {
                     name: skill.name.clone(),
                     description: skill
                         .description
                         .clone()
-                        .or_else(|| Some(package.description.clone())),
-                    package: Box::new(package),
+                        .or_else(|| Some(component.description.clone())),
+                    source: SkillSource::Source {
+                        source: source_id.clone(),
+                        subpath: component.subpath.clone(),
+                        revision: resolved.snapshot.revision.clone(),
+                        content_hash: component.content_hash.clone(),
+                    },
+                    resolved_path: Some(component.store_path.clone()),
                 }
             }
         };
-        pending_skills.push(pending);
+        skills.push(entry);
     }
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
 
     let mut rules = Vec::with_capacity(manifest.rules.len());
     let mut stored_rule_contents = Vec::new();
     for rule in &manifest.rules {
         let entry = match &rule.source {
-            ValidatedRuleSource::Store { content } => {
+            ValidatedRuleSource::Manual { content } => {
                 let bytes = content.as_bytes().to_vec();
                 let stored_path = paths
                     .reality_rules_dir(target_name)
@@ -153,7 +162,7 @@ pub(crate) fn prepare_reality<U: Ui>(
                 RuleEntry {
                     slug: rule.slug.clone(),
                     description: rule.description.clone(),
-                    source: RuleSource::Store {
+                    source: RuleSource::Manual {
                         origin: stored_path.clone(),
                         content_hash: Some(content_hash),
                     },
@@ -168,109 +177,143 @@ pub(crate) fn prepare_reality<U: Ui>(
                 },
                 resolved_path: Some(source.clone()),
             },
+            ValidatedRuleSource::Source { source_id } => {
+                let resolved = resolved_by_id.get(source_id).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "rule '{}' references unresolved source '{}'",
+                        rule.slug,
+                        source_id
+                    )
+                })?;
+                let component = resolved
+                    .snapshot
+                    .rules
+                    .iter()
+                    .find(|component| component.slug == rule.slug)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "rule '{}' does not match any rule in source '{}' (available: {})",
+                            rule.slug,
+                            source_id,
+                            resolved
+                                .snapshot
+                                .rules
+                                .iter()
+                                .map(|component| component.slug.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?;
+                RuleEntry {
+                    slug: rule.slug.clone(),
+                    description: rule
+                        .description
+                        .clone()
+                        .or_else(|| component.description.clone()),
+                    source: RuleSource::Source {
+                        source: source_id.clone(),
+                        subpath: component.subpath.clone(),
+                        revision: resolved.snapshot.revision.clone(),
+                        content_hash: component.content_hash.clone(),
+                    },
+                    resolved_path: Some(component.store_path.clone()),
+                }
+            }
         };
         rules.push(entry);
     }
     rules.sort_by(|a, b| a.slug.cmp(&b.slug));
 
-    // Materialize local-store skills only after every source and rule has been prepared;
-    // the transaction still rolls these back if materialization or the final commit fails.
-    let mut skills = Vec::with_capacity(pending_skills.len());
-    for pending in pending_skills {
-        match pending {
-            PendingSkill::Ready(entry) => skills.push(*entry),
-            PendingSkill::LocalStore {
-                name,
-                description,
-                source,
-            } => {
-                let stored = store_skill_dir_txn(paths, &name, &source, Some(txn))?;
-                skills.push(SkillEntry {
-                    name,
-                    description,
-                    source: SkillSource::LocalStore {
-                        origin: source,
-                        content_hash: Some(stored.content_hash),
+    let mut subagents = Vec::with_capacity(manifest.subagents.len());
+    let mut stored_subagent_contents = Vec::new();
+    for subagent in &manifest.subagents {
+        let entry = match &subagent.source {
+            ValidatedSubagentSource::Manual { content } => {
+                let bytes = content.as_bytes().to_vec();
+                let stored_path = paths
+                    .reality_subagents_dir(target_name)
+                    .join(format!("{}.md", subagent.name));
+                let content_hash = sha256_content_hash(&bytes);
+                stored_subagent_contents.push((subagent.name.clone(), bytes));
+                SubagentEntry {
+                    name: subagent.name.clone(),
+                    description: subagent.description.clone(),
+                    source: SubagentSource::Manual {
+                        origin: stored_path.clone(),
+                        content_hash: Some(content_hash),
                     },
-                    resolved_path: Some(stored.store_path),
-                });
+                    resolved_path: Some(stored_path),
+                }
             }
-            PendingSkill::Provider {
-                name,
-                description,
-                package,
-            } => {
-                let stored = store_provider_package(paths, &package, txn)?;
-                skills.push(stored.into_entry(name, description));
+            ValidatedSubagentSource::Editable { source, content } => {
+                let bytes = content.as_bytes().to_vec();
+                let stored_path = paths
+                    .reality_subagents_dir(target_name)
+                    .join(format!("{}.md", subagent.name));
+                stored_subagent_contents.push((subagent.name.clone(), bytes));
+                SubagentEntry {
+                    name: subagent.name.clone(),
+                    description: subagent.description.clone(),
+                    source: SubagentSource::Editable {
+                        path: source.clone(),
+                    },
+                    resolved_path: Some(stored_path),
+                }
             }
-        }
+            ValidatedSubagentSource::Source { source_id } => {
+                let resolved = resolved_by_id.get(source_id).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "subagent '{}' references unresolved source '{}'",
+                        subagent.name,
+                        source_id
+                    )
+                })?;
+                let component = resolved
+                    .snapshot
+                    .subagents
+                    .iter()
+                    .find(|component| component.name == subagent.name)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "subagent '{}' does not match any subagent in source '{}' (available: {})",
+                            subagent.name,
+                            source_id,
+                            resolved
+                                .snapshot
+                                .subagents
+                                .iter()
+                                .map(|component| component.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?;
+                SubagentEntry {
+                    name: subagent.name.clone(),
+                    description: subagent
+                        .description
+                        .clone()
+                        .or_else(|| Some(component.description.clone())),
+                    source: SubagentSource::Source {
+                        source: source_id.clone(),
+                        subpath: component.subpath.clone(),
+                        revision: resolved.snapshot.revision.clone(),
+                        content_hash: component.content_hash.clone(),
+                    },
+                    resolved_path: Some(component.store_path.clone()),
+                }
+            }
+        };
+        subagents.push(entry);
     }
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    subagents.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(PreparedReality {
+        sources: normalized_sources,
         skills,
         rules,
+        subagents,
         stored_rule_contents,
+        stored_subagent_contents,
+        warnings,
     })
-}
-
-fn select_discovered_skill<'a>(
-    snapshot: &'a CommitSnapshot,
-    name: &str,
-    subpath: Option<&str>,
-    url: &str,
-) -> Result<&'a DiscoveredSkill> {
-    let available = || {
-        snapshot
-            .skills
-            .iter()
-            .map(|skill| match &skill.subpath {
-                Some(subpath) => format!("{} ({})", skill.name, subpath),
-                None => skill.name.clone(),
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    if let Some(subpath) = subpath {
-        let needle = normalize_subpath(subpath);
-        if let Some(found) = snapshot.skills.iter().find(|skill| {
-            skill.name == name
-                && normalize_subpath(skill.subpath.as_deref().unwrap_or("")) == needle
-        }) {
-            return Ok(found);
-        }
-        bail!(
-            "skill '{}' at subpath '{}' not found in repository '{}' at commit {}: Available skills: {}",
-            name,
-            subpath,
-            url,
-            short_sha(&snapshot.commit),
-            available()
-        );
-    }
-
-    if let Some(found) = snapshot.skills.iter().find(|skill| skill.name == name) {
-        return Ok(found);
-    }
-    bail!(
-        "skill '{}' not found in repository '{}' at commit {}: Available skills: {}",
-        name,
-        url,
-        short_sha(&snapshot.commit),
-        available()
-    )
-}
-
-fn normalize_subpath(raw: &str) -> String {
-    let mut normalized = raw.trim().replace('\\', "/");
-    while let Some(rest) = normalized.strip_prefix("./") {
-        normalized = rest.to_string();
-    }
-    let trimmed = normalized.trim_matches('/').to_string();
-    if trimmed == "." {
-        String::new()
-    } else {
-        trimmed
-    }
 }

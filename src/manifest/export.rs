@@ -4,59 +4,64 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
-use crate::domain::{RealityManifest, RuleSource, SkillSource};
+use crate::domain::{RealityManifest, RuleSource, SkillSource, SourceDeclaration, SubagentSource};
 use crate::manifest::paths::{
     absolute_normalized, canonical_local_source, relative_path, LocalSourceKind,
 };
-use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill};
+use crate::manifest::schema::{
+    PortableManifest, PortableRule, PortableSkill, PortableSubagent, MANIFEST_SCHEMA_VERSION,
+};
 use crate::rules::resolve_rule_path;
+use crate::subagents::{parse_subagent, render_canonical_subagent, resolve_subagent_path};
 
 /// Build a portable Reality Manifest from internal runtime state.
 ///
-/// Local/editable paths are emitted relative to `base_dir` (the output file's parent
-/// directory, or the current working directory for stdout). Stored rules are inlined as
-/// Markdown content. Missing local sources or unreadable stored rules fail clearly.
+/// Manual/editable paths are emitted relative to `base_dir` (the output file's parent
+/// directory, or the current working directory for stdout). External Sources are
+/// exported as declarations without resolved revisions or content hashes (latest-always).
 pub fn export_reality(
     paths: &XdgPaths,
     reality: &RealityManifest,
     base_dir: &Path,
 ) -> Result<PortableManifest> {
     let base = absolute_normalized(base_dir)?;
+
+    let mut sources = Vec::with_capacity(reality.sources.len());
+    for declaration in &reality.sources {
+        validate_export_source(declaration)?;
+        let exported = match declaration {
+            SourceDeclaration::Plugin { id, fields } if fields.path.is_some() => {
+                let path = fields.path.as_deref().unwrap_or_default();
+                let absolute = absolute_normalized(Path::new(path)).with_context(|| {
+                    format!("cannot export plugin source '{id}': failed to resolve path '{path}'")
+                })?;
+                let relative = relative_path(&base, &absolute)
+                    .with_context(|| format!("cannot export plugin source '{id}'"))?;
+                let mut fields = fields.clone();
+                fields.path = Some(relative);
+                SourceDeclaration::Plugin {
+                    id: id.clone(),
+                    fields,
+                }
+            }
+            _ => declaration.clone(),
+        };
+        sources.push(exported);
+    }
+    sources.sort_by(|a, b| a.id().cmp(b.id()));
+
     let mut skills = Vec::with_capacity(reality.skills.len());
     for skill in &reality.skills {
         let portable = match &skill.source {
-            SkillSource::Git {
-                url,
-                subpath,
-                git_ref,
-                commit,
-                content_hash,
-            } => {
-                if url.trim().is_empty() {
-                    bail!("cannot export skill '{}': git url is empty", skill.name);
-                }
-                if commit.trim().is_empty() {
-                    bail!("cannot export skill '{}': git commit is empty", skill.name);
-                }
-                PortableSkill::Git {
-                    name: skill.name.clone(),
-                    description: skill.description.clone(),
-                    url: url.clone(),
-                    subpath: subpath.clone(),
-                    git_ref: git_ref.clone(),
-                    commit: Some(commit.clone()),
-                    content_hash: content_hash.clone(),
-                }
-            }
-            SkillSource::LocalStore {
+            SkillSource::Manual {
                 origin,
                 content_hash,
             } => {
-                let label = format!("local-store skill '{}' source path", skill.name);
+                let label = format!("manual skill '{}' source path", skill.name);
                 let origin = canonical_local_source(origin, LocalSourceKind::Directory, &label)?;
                 let relative = relative_path(&base, &origin)
                     .with_context(|| format!("cannot export skill '{}'", skill.name))?;
-                PortableSkill::LocalStore {
+                PortableSkill::Manual {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
                     origin: relative,
@@ -65,62 +70,25 @@ pub fn export_reality(
             }
             SkillSource::Editable { path } => {
                 let label = format!("editable skill '{}' source path", skill.name);
-                let source = canonical_local_source(path, LocalSourceKind::Directory, &label)?;
-                let relative = relative_path(&base, &source)
-                    .with_context(|| format!("cannot export skill '{}'", skill.name))?;
+                let relative = export_editable_path(
+                    &base,
+                    path,
+                    LocalSourceKind::Directory,
+                    &label,
+                    &skill.name,
+                )?;
                 PortableSkill::Editable {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
                     path: relative,
                 }
             }
-            SkillSource::Provider(provenance) => {
-                if provenance.provider.trim().is_empty() {
-                    bail!(
-                        "cannot export skill '{}': provider id cannot be empty",
-                        skill.name
-                    );
-                }
-                crate::provider::validate_provider_id(&provenance.provider).with_context(|| {
-                    format!(
-                        "cannot export skill '{}': invalid provider id '{}'",
-                        skill.name, provenance.provider
-                    )
-                })?;
-                if provenance.locator.trim().is_empty() {
-                    bail!(
-                        "cannot export skill '{}': provider locator cannot be empty",
-                        skill.name
-                    );
-                }
-                crate::provider::validate_provider_locator(&provenance.locator).with_context(
-                    || {
-                        format!(
-                            "cannot export skill '{}': invalid provider locator for '{}'",
-                            skill.name, provenance.provider
-                        )
-                    },
-                )?;
-                if provenance.content_hash.trim().is_empty() {
-                    bail!(
-                        "cannot export skill '{}': provider content_hash cannot be empty",
-                        skill.name
-                    );
-                }
-                crate::provider::validate_content_hash(&provenance.content_hash).with_context(
-                    || {
-                        format!(
-                            "cannot export skill '{}': invalid provider content_hash",
-                            skill.name
-                        )
-                    },
-                )?;
-                PortableSkill::Provider {
+            SkillSource::Source { source, .. } => {
+                ensure_declared_source(reality, source, &format!("skill '{}'", skill.name))?;
+                PortableSkill::Source {
                     name: skill.name.clone(),
                     description: skill.description.clone(),
-                    provider: provenance.provider.clone(),
-                    locator: provenance.locator.clone(),
-                    content_hash: Some(provenance.content_hash.clone()),
+                    source: source.clone(),
                 }
             }
         };
@@ -130,7 +98,7 @@ pub fn export_reality(
     let mut rules = Vec::with_capacity(reality.rules.len());
     for rule in &reality.rules {
         let portable = match &rule.source {
-            RuleSource::Store { content_hash, .. } => {
+            RuleSource::Manual { content_hash, .. } => {
                 let rule_path = resolve_rule_path(paths, &reality.name, rule);
                 if !rule_path.is_file() {
                     bail!(
@@ -146,7 +114,7 @@ pub fn export_reality(
                         rule_path.display()
                     )
                 })?;
-                PortableRule::Store {
+                PortableRule::Manual {
                     slug: rule.slug.clone(),
                     description: rule.description.clone(),
                     content,
@@ -155,23 +123,158 @@ pub fn export_reality(
             }
             RuleSource::Editable { path } => {
                 let label = format!("editable rule '{}' source path", rule.slug);
-                let source = canonical_local_source(path, LocalSourceKind::File, &label)?;
-                let relative = relative_path(&base, &source)
-                    .with_context(|| format!("cannot export rule '{}'", rule.slug))?;
+                let relative =
+                    export_editable_path(&base, path, LocalSourceKind::File, &label, &rule.slug)?;
                 PortableRule::Editable {
                     slug: rule.slug.clone(),
                     description: rule.description.clone(),
                     path: relative,
                 }
             }
+            RuleSource::Source { source, .. } => {
+                ensure_declared_source(reality, source, &format!("rule '{}'", rule.slug))?;
+                PortableRule::Source {
+                    slug: rule.slug.clone(),
+                    description: rule.description.clone(),
+                    source: source.clone(),
+                }
+            }
         };
         rules.push(portable);
     }
 
+    let mut subagents = Vec::with_capacity(reality.subagents.len());
+    for subagent in &reality.subagents {
+        let portable = match &subagent.source {
+            SubagentSource::Manual { content_hash, .. } => {
+                let source = resolve_subagent_path(paths, &reality.name, subagent);
+                if !source.is_file() {
+                    bail!(
+                        "cannot export stored subagent '{}': content file does not exist: {}",
+                        subagent.name,
+                        source.display()
+                    );
+                }
+                let raw = fs::read_to_string(&source).with_context(|| {
+                    format!(
+                        "cannot export stored subagent '{}': failed to read {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                let parsed = parse_subagent(&raw).with_context(|| {
+                    format!(
+                        "cannot export stored subagent '{}': invalid canonical definition at {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                if parsed.name != subagent.name {
+                    bail!(
+                        "cannot export stored subagent '{}': frontmatter name '{}' does not match entry",
+                        subagent.name,
+                        parsed.name
+                    );
+                }
+                let content = render_canonical_subagent(
+                    &subagent.name,
+                    &parsed.description,
+                    &parsed.instructions,
+                );
+                PortableSubagent::Manual {
+                    name: subagent.name.clone(),
+                    description: Some(parsed.description),
+                    content,
+                    content_hash: content_hash.clone(),
+                }
+            }
+            SubagentSource::Editable { path } => {
+                let label = format!("editable subagent '{}' source path", subagent.name);
+                let source = canonical_local_source(path, LocalSourceKind::File, &label)?;
+                let raw = fs::read_to_string(&source).with_context(|| {
+                    format!(
+                        "cannot export editable subagent '{}': failed to read {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                let parsed = parse_subagent(&raw).with_context(|| {
+                    format!(
+                        "cannot export editable subagent '{}': invalid definition at {}",
+                        subagent.name,
+                        source.display()
+                    )
+                })?;
+                if parsed.name != subagent.name {
+                    bail!(
+                        "cannot export editable subagent '{}': frontmatter name '{}' does not match entry",
+                        subagent.name,
+                        parsed.name
+                    );
+                }
+                let relative = export_editable_path(
+                    &base,
+                    path,
+                    LocalSourceKind::File,
+                    &label,
+                    &subagent.name,
+                )?;
+                PortableSubagent::Editable {
+                    name: subagent.name.clone(),
+                    description: Some(parsed.description),
+                    path: relative,
+                }
+            }
+            SubagentSource::Source { source, .. } => {
+                ensure_declared_source(reality, source, &format!("subagent '{}'", subagent.name))?;
+                PortableSubagent::Source {
+                    name: subagent.name.clone(),
+                    description: subagent.description.clone(),
+                    source: source.clone(),
+                }
+            }
+        };
+        subagents.push(portable);
+    }
+
     Ok(PortableManifest {
+        schema_version: MANIFEST_SCHEMA_VERSION,
         name: reality.name.clone(),
         description: reality.description.clone(),
+        sources,
         skills,
         rules,
+        subagents,
     })
+}
+
+fn export_editable_path(
+    base: &Path,
+    path: &Path,
+    kind: LocalSourceKind,
+    label: &str,
+    noun: &str,
+) -> Result<String> {
+    let source = canonical_local_source(path, kind, label)?;
+    relative_path(base, &source).with_context(|| format!("cannot export {noun} '{label}'"))
+}
+
+fn ensure_declared_source(reality: &RealityManifest, source_id: &str, label: &str) -> Result<()> {
+    if source_id.trim().is_empty() {
+        bail!("cannot export {label}: source reference cannot be empty");
+    }
+    if !reality.sources.iter().any(|decl| decl.id() == source_id) {
+        bail!("cannot export {label}: references unknown source '{source_id}'");
+    }
+    Ok(())
+}
+
+fn validate_export_source(declaration: &SourceDeclaration) -> Result<()> {
+    let id = declaration.id();
+    if id.trim().is_empty() {
+        bail!("cannot export source: id cannot be empty");
+    }
+    crate::source::normalize_descriptor(&declaration.descriptor(), "https://github.com")
+        .with_context(|| format!("cannot export source '{id}'"))?;
+    Ok(())
 }

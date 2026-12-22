@@ -25,9 +25,8 @@ pub fn create_from_manifest<U: Ui>(
     manifest_path: &Path,
     description_override: Option<String>,
     replace: bool,
-    allow_untrusted: bool,
     ui: &U,
-) -> Result<RealityManifest> {
+) -> Result<(RealityManifest, Vec<String>)> {
     let raw = fs::read_to_string(manifest_path)
         .with_context(|| format!("failed to read manifest file {}", manifest_path.display()))?;
     let portable = PortableManifest::parse_str(&raw, &manifest_path.display().to_string())?;
@@ -57,7 +56,8 @@ pub fn create_from_manifest<U: Ui>(
     };
 
     let txn = StoreTxn::new();
-    let prepared = prepare_reality(paths, &validated, resolved_name, &txn, allow_untrusted, ui)?;
+    let prepared = prepare_reality(paths, &validated, resolved_name, &txn, ui)?;
+    let warnings = prepared.warnings.clone();
     paths.ensure_dirs()?;
     let manifest_description = description_override.or_else(|| validated.description.clone());
     let (created_at, description, replace_existing) = match &existing {
@@ -68,6 +68,7 @@ pub fn create_from_manifest<U: Ui>(
             true,
         ),
     };
+    txn.guard_path(&paths.reality_dir(resolved_name))?;
     let manifest = finalize_prepared_reality(
         paths,
         resolved_name,
@@ -76,11 +77,12 @@ pub fn create_from_manifest<U: Ui>(
         prepared,
         replace_existing,
     )?;
-    // The Reality now references the staged store artifacts; keep them from here on.
-    txn.commit();
     if replace_existing {
+        txn.guard_path(&paths.bindings_file())?;
         reconcile_all_bound_workspaces(paths, resolved_name)?;
         reconcile_global_projection(paths, resolved_name)?;
     }
-    Ok(manifest)
+    // The Reality now references the staged store artifacts; keep them from here on.
+    txn.commit();
+    Ok((manifest, warnings))
 }

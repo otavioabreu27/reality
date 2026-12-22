@@ -9,14 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{write_atomic, RealityManifest, SkillEntry, SkillSource};
-use crate::provider::{
-    display_provider_metadata, ensure_provider_consent, parse_provider_scheme,
-    provider_provenance_json, resolve_provider_package, store_provider_package,
-    validate_provider_id, validate_provider_locator, ProviderConsentContext, ProviderInstallSpec,
-    ProviderPackage,
-};
-use crate::store::{store_skill_dir_txn, validate_skill_dir};
+use crate::domain::{write_atomic, ContentHash};
+use crate::provider::{parse_provider_scheme, ProviderInstallSpec};
+use crate::source::UpstreamUnavailableError;
+use crate::store::{compute_dir_hash, store_skill_dir_txn, validate_skill_dir};
 use crate::store_txn::StoreTxn;
 use crate::ui::{Prompter, Ui};
 
@@ -28,7 +24,7 @@ pub enum InstallTarget {
     Provider(ProviderInstallSpec),
 }
 
-/// Parsed Git/GitHub skill installation specification:
+/// Parsed Git/GitHub source specification:
 /// `<owner/repo | full-git-url>[@skill1,skill2][#ref]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitSkillSpec {
@@ -49,7 +45,7 @@ pub struct DiscoveredSkill {
     pub content_hash: String,
 }
 
-/// Cached snapshot of all discovered skills at an exact Git commit SHA.
+/// Cached raw snapshot of all discovered skills at an exact Git commit SHA.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitSnapshot {
     pub url: String,
@@ -57,60 +53,71 @@ pub struct CommitSnapshot {
     pub skills: Vec<DiscoveredSkill>,
 }
 
-/// Outcome of resolving a Git repository into a cached commit snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitResolveOutcome {
-    pub snapshot: CommitSnapshot,
-    pub reused_cache: bool,
+/// Classify a `rlt plugin add` source without accepting Git-spec suffix grammar.
+///
+/// Plugin component and ref selection is expressed only through documented flags
+/// (`--component` and `--ref`); `owner/repo@component#ref` is rejected with guidance.
+pub fn classify_plugin_source(raw: &str, base_url: &str) -> Result<InstallTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("plugin source cannot be empty");
+    }
+    if is_explicit_local_path(trimmed)
+        || is_windows_drive_path(trimmed)
+        || trimmed.contains('\\')
+        || Path::new(trimmed).exists()
+    {
+        return Ok(InstallTarget::LocalPath(PathBuf::from(trimmed)));
+    }
+    if is_full_git_url(trimmed) {
+        if plugin_source_has_suffix(trimmed) {
+            bail!(
+                "plugin source suffix syntax is not supported: use `--component <name>` for component selection and `--ref <git-ref>` for a Git ref"
+            );
+        }
+        let spec = parse_git_spec(trimmed, base_url)?;
+        return Ok(InstallTarget::Git(spec));
+    }
+    let provider_candidate = raw.trim_start();
+    if let Some(provider) = parse_provider_scheme(provider_candidate)? {
+        if raw != provider_candidate {
+            bail!(
+                "invalid Skill Provider locator '{}': leading whitespace is not allowed",
+                provider_candidate
+            );
+        }
+        return Ok(InstallTarget::Provider(provider));
+    }
+    if plugin_source_has_suffix(trimmed) {
+        bail!(
+            "plugin source suffix syntax is not supported: use `--component <name>` for component selection and `--ref <git-ref>` for a Git ref"
+        );
+    }
+    if looks_like_github_shorthand(trimmed) {
+        let spec = parse_git_spec(trimmed, base_url)?;
+        return Ok(InstallTarget::Git(spec));
+    }
+    Ok(InstallTarget::LocalPath(PathBuf::from(trimmed)))
 }
 
-/// Outcome status for a single skill during `rlt update`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum UpdateStatus {
-    Updated,
-    UpToDate,
-    Pinned,
+fn plugin_source_has_suffix(raw: &str) -> bool {
+    if raw.contains('#') {
+        return true;
+    }
+    let after_userinfo = if let Some(scheme) = raw.find("://") {
+        let after = &raw[scheme + 3..];
+        after.find('/').map(|p| &after[p..]).unwrap_or("")
+    } else if let Some(rest) = raw.strip_prefix("git@") {
+        rest.find(':').map(|p| &rest[p + 1..]).unwrap_or("")
+    } else {
+        raw
+    };
+    after_userinfo
+        .rsplit('/')
+        .next()
+        .is_some_and(|segment| segment.contains('@'))
 }
 
-/// Detailed outcome for a single skill inspected by `rlt update`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct UpdateItem {
-    pub name: String,
-    pub status: UpdateStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub old_commit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new_commit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub git_ref: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub old_content_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new_content_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub locator: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provenance: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-/// Aggregate result of `rlt update`.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct UpdateReport {
-    pub reality: String,
-    pub items: Vec<UpdateItem>,
-    pub updated_count: usize,
-    pub refreshed_workspaces: usize,
-    pub refreshed_global: bool,
-}
-
-/// Classify a raw `rlt install <target>` argument as either a local path or a Git spec.
 pub fn classify_install_target(raw: &str, base_url: &str) -> Result<InstallTarget> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -337,170 +344,6 @@ pub fn normalize_git_url(raw: &str, base_url: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-/// Stateful Git source resolver that shares remote fetches and cache lookups across
-/// multiple skill requests from the same repository within a single import.
-#[derive(Debug, Default)]
-pub struct GitResolver {
-    fetched_urls: BTreeMap<String, PathBuf>,
-    unreachable_urls: BTreeMap<String, String>,
-}
-
-impl GitResolver {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Resolve a Git repository at an optional pinned `commit`, optional `git_ref`, or the
-    /// repository default branch when neither is supplied.
-    ///
-    /// Precedence: `commit` > `git_ref` > default branch. Cached snapshots and cached refs are
-    /// reused offline whenever possible, and each repository URL is fetched at most once.
-    pub fn resolve<U: Ui>(
-        &mut self,
-        paths: &XdgPaths,
-        url: &str,
-        commit: Option<&str>,
-        git_ref: Option<&str>,
-        ui: &U,
-    ) -> Result<GitResolveOutcome> {
-        self.resolve_inner(paths, url, commit, git_ref, None, ui)
-    }
-
-    /// Resolve like [`GitResolver::resolve`] while staging store writes inside `txn`.
-    pub(crate) fn resolve_staged<U: Ui>(
-        &mut self,
-        paths: &XdgPaths,
-        url: &str,
-        commit: Option<&str>,
-        git_ref: Option<&str>,
-        txn: &StoreTxn,
-        ui: &U,
-    ) -> Result<GitResolveOutcome> {
-        self.resolve_inner(paths, url, commit, git_ref, Some(txn), ui)
-    }
-
-    fn resolve_inner<U: Ui>(
-        &mut self,
-        paths: &XdgPaths,
-        url: &str,
-        commit: Option<&str>,
-        git_ref: Option<&str>,
-        txn: Option<&StoreTxn>,
-        ui: &U,
-    ) -> Result<GitResolveOutcome> {
-        paths.ensure_dirs()?;
-        let url_key = url_cache_key(url);
-        let requested_ref = commit.or(git_ref);
-
-        // 1. Fast offline path: if the requested ref is a commit SHA already cached in our store,
-        //    return immediately without touching the network or upstream repo.
-        if let Some(requested_ref) = requested_ref {
-            if is_sha_pin(Some(requested_ref)) {
-                if let Some(snapshot) =
-                    find_cached_snapshot_by_prefix(paths, &url_key, requested_ref)?
-                {
-                    return Ok(GitResolveOutcome {
-                        snapshot,
-                        reused_cache: true,
-                    });
-                }
-            }
-        }
-
-        // 2. Fetch upstream into the bare repo cache at most once per URL in this resolver.
-        let bare_repo = bare_repo_path(paths, &url_key);
-        if !self.fetched_urls.contains_key(url) {
-            if let Some(previous_error) = self.unreachable_urls.get(url) {
-                if let Some(snapshot) = try_cached_offline(paths, &url_key, requested_ref)? {
-                    return Ok(GitResolveOutcome {
-                        snapshot,
-                        reused_cache: true,
-                    });
-                }
-                bail!("{previous_error}");
-            }
-
-            let fetch_result = ui.with_spinner(&format!("Fetching {url}"), || {
-                fetch_bare_repo(url, &bare_repo, txn)
-            });
-            match fetch_result {
-                Ok(()) => {
-                    self.fetched_urls.insert(url.to_string(), bare_repo.clone());
-                }
-                Err(fetch_err) => {
-                    self.unreachable_urls
-                        .insert(url.to_string(), format!("{fetch_err:#}"));
-                    // Offline fallback: reuse a cached snapshot/ref mapping if available.
-                    if let Some(snapshot) = try_cached_offline(paths, &url_key, requested_ref)? {
-                        return Ok(GitResolveOutcome {
-                            snapshot,
-                            reused_cache: true,
-                        });
-                    }
-                    return Err(fetch_err);
-                }
-            }
-        }
-
-        // 3. Resolve ref (branch, tag, SHA, or default HEAD) to an exact 40-char commit SHA.
-        let resolved_commit = resolve_commit_in_bare_repo(&bare_repo, requested_ref)?;
-
-        // 4. Record ref -> commit mapping for future offline reuse.
-        record_cached_ref(paths, &url_key, requested_ref, &resolved_commit, txn)?;
-
-        // 5. If this exact commit snapshot is already materialized in the Skill Store, reuse it.
-        if let Some(snapshot) = load_commit_snapshot(paths, &url_key, &resolved_commit)? {
-            return Ok(GitResolveOutcome {
-                snapshot,
-                reused_cache: true,
-            });
-        }
-
-        // 6. Materialize commit tree into a temporary directory, discover skills, and cache them.
-        let snapshot = ui.with_spinner(
-            &format!("Indexing skills at {}", short_sha(&resolved_commit)),
-            || index_commit_snapshot(paths, &bare_repo, url, &url_key, &resolved_commit, txn),
-        )?;
-
-        Ok(GitResolveOutcome {
-            snapshot,
-            reused_cache: false,
-        })
-    }
-}
-
-fn try_cached_offline(
-    paths: &XdgPaths,
-    url_key: &str,
-    requested_ref: Option<&str>,
-) -> Result<Option<CommitSnapshot>> {
-    if let Some(requested_ref) = requested_ref {
-        if is_sha_pin(Some(requested_ref)) {
-            if let Some(snapshot) = find_cached_snapshot_by_prefix(paths, url_key, requested_ref)? {
-                return Ok(Some(snapshot));
-            }
-        }
-    }
-    if let Some(cached_commit) = lookup_cached_ref(paths, url_key, requested_ref)? {
-        if let Some(snapshot) = load_commit_snapshot(paths, url_key, &cached_commit)? {
-            return Ok(Some(snapshot));
-        }
-    }
-    Ok(None)
-}
-
-/// Resolve a Git spec into a `CommitSnapshot` cached in the central Skill Store.
-///
-/// Reuses cached commit snapshots offline without contacting upstream whenever possible.
-pub fn resolve_git_skills<U: Ui>(
-    paths: &XdgPaths,
-    spec: &GitSkillSpec,
-    ui: &U,
-) -> Result<GitResolveOutcome> {
-    let mut resolver = GitResolver::new();
-    resolver.resolve(paths, &spec.url, None, spec.git_ref.as_deref(), ui)
-}
-
 /// Select which skills from a `CommitSnapshot` should be installed.
 pub fn select_skills<P: Prompter>(
     snapshot: &CommitSnapshot,
@@ -603,473 +446,36 @@ pub fn select_skills<P: Prompter>(
     );
 }
 
-/// Write selected Git-backed skills into `reality_name`'s manifest, locking commit SHA & content hash.
-pub fn install_git_skills(
-    paths: &XdgPaths,
-    reality_name: &str,
-    snapshot: &CommitSnapshot,
-    selected: &[DiscoveredSkill],
-    git_ref: Option<&str>,
-) -> Result<Vec<SkillEntry>> {
-    let mut manifest = RealityManifest::load(paths, reality_name)?;
-    let mut entries = Vec::with_capacity(selected.len());
-
-    for skill in selected {
-        let entry = SkillEntry {
-            name: skill.name.clone(),
-            description: Some(skill.description.clone()),
-            source: SkillSource::Git {
-                url: snapshot.url.clone(),
-                subpath: skill.subpath.clone(),
-                git_ref: git_ref.map(ToString::to_string),
-                commit: snapshot.commit.clone(),
-                content_hash: Some(skill.content_hash.clone()),
-            },
-            resolved_path: Some(skill.store_path.clone()),
-        };
-
-        if let Some(existing) = manifest.skills.iter_mut().find(|s| s.name == entry.name) {
-            *existing = entry.clone();
-        } else {
-            manifest.skills.push(entry.clone());
-        }
-        entries.push(entry);
-    }
-
-    manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
-    manifest.save(paths)?;
-    Ok(entries)
-}
-
-/// Check upstream sources for Git-backed and Skill Provider skills in `reality_name` and
-/// update changed content.
-///
-/// Explicitly SHA-pinned Git skills are left unchanged unless re-pinned via `rlt install`.
-/// Provider packages are re-resolved through their Skill Provider adapter with full package
-/// validation, provenance snapshots, and explicit consent for risky packages. All resolution
-/// and validation happen before mutation; failures roll back new store, manifest, and Git
-/// cache artifacts through a shared [`StoreTxn`].
-pub fn update_reality_skills<U: Ui>(
-    paths: &XdgPaths,
-    reality_name: &str,
-    skill_filter: Option<&str>,
-    allow_untrusted: bool,
-    ui: &U,
-) -> Result<UpdateReport> {
-    let mut manifest = RealityManifest::load(paths, reality_name)?;
-
-    // Reject corrupt runtime manifests with duplicate skill names before any network or store
-    // work so update cannot ambiguously update one of two entries.
-    let mut seen_names = BTreeMap::new();
-    for skill in &manifest.skills {
-        if seen_names.insert(skill.name.clone(), ()).is_some() {
-            bail!(
-                "duplicate skill name '{}' in Reality '{}'",
-                skill.name,
-                reality_name
-            );
-        }
-    }
-
-    if let Some(target_name) = skill_filter {
-        let Some(entry) = manifest.skills.iter().find(|s| s.name == target_name) else {
-            bail!("skill '{target_name}' is not installed in Reality '{reality_name}'");
-        };
-        if !matches!(
-            entry.source,
-            SkillSource::Git { .. } | SkillSource::Provider(_)
-        ) {
-            bail!(
-                "skill '{target_name}' in Reality '{reality_name}' is not a Git-backed or Skill Provider skill and cannot be updated with `rlt update`"
-            );
-        }
-    }
-
-    // Resolve and validate every targeted provider package before any mutation (including
-    // Git cache/store changes), so network/validation/integrity/consent failures are atomic.
-    let mut resolved_providers: BTreeMap<String, ProviderPackage> = BTreeMap::new();
-    for skill in &manifest.skills {
-        if let Some(filter) = skill_filter {
-            if skill.name != filter {
-                continue;
-            }
-        }
-        let SkillSource::Provider(provenance) = &skill.source else {
-            continue;
-        };
-        let provider = &provenance.provider;
-        let locator = &provenance.locator;
-        validate_provider_id(provider).with_context(|| {
-            format!(
-                "invalid Skill Provider '{}' for skill '{}' in Reality '{}'",
-                provider, skill.name, reality_name
-            )
-        })?;
-        let validated_locator = validate_provider_locator(locator).with_context(|| {
-            format!(
-                "invalid Skill Provider locator '{}' for skill '{}' in Reality '{}'",
-                locator, skill.name, reality_name
-            )
-        })?;
-        ui.step(&format!(
-            "Resolving Skill Provider package '{}:{}'",
-            provider, locator
-        ));
-        let package = ui.with_spinner(
-            &format!("Fetching Skill Provider package '{}:{}'", provider, locator),
-            || resolve_provider_package(provider, &validated_locator, None),
-        )?;
-        display_provider_metadata(ui, &package.provenance);
-        if package.name != skill.name {
-            bail!(
-                "skill '{}' in Reality '{}' does not match SKILL.md name '{}' from Skill Provider '{}:{}'; refusing to rename",
-                skill.name,
-                reality_name,
-                package.name,
-                provider,
-                locator
-            );
-        }
-        ensure_provider_consent(
-            &package.provenance,
-            allow_untrusted,
-            ProviderConsentContext::Update,
-        )?;
-        resolved_providers.insert(skill.name.clone(), package);
-    }
-
-    let txn = StoreTxn::new();
-    let mut report = UpdateReport {
-        reality: reality_name.to_string(),
-        items: Vec::new(),
-        updated_count: 0,
-        refreshed_workspaces: 0,
-        refreshed_global: false,
-    };
-
-    // Track already-fetched URLs in this update invocation so monorepo skills share one fetch.
-    let mut fetched_urls: BTreeMap<String, PathBuf> = BTreeMap::new();
-    let mut manifest_dirty = false;
-
-    for skill in &mut manifest.skills {
-        if let Some(filter) = skill_filter {
-            if skill.name != filter {
-                continue;
-            }
-        }
-
-        match skill.source.clone() {
-            SkillSource::Git {
-                url,
-                subpath,
-                git_ref,
-                commit,
-                content_hash,
-            } => {
-                if is_sha_pin(git_ref.as_deref()) {
-                    report.items.push(UpdateItem {
-                        name: skill.name.clone(),
-                        status: UpdateStatus::Pinned,
-                        old_commit: Some(commit.clone()),
-                        new_commit: Some(commit.clone()),
-                        git_ref: git_ref.clone(),
-                        content_hash: content_hash.clone(),
-                        old_content_hash: None,
-                        new_content_hash: None,
-                        provider: None,
-                        locator: None,
-                        provenance: None,
-                        reason: Some("explicitly pinned to commit SHA".to_string()),
-                    });
-                    continue;
-                }
-
-                let url_key = url_cache_key(&url);
-                let bare_repo = if let Some(existing) = fetched_urls.get(&url) {
-                    existing.clone()
-                } else {
-                    let repo_dir = bare_repo_path(paths, &url_key);
-                    ui.with_spinner(&format!("Checking updates for {url}"), || {
-                        fetch_bare_repo(&url, &repo_dir, Some(&txn))
-                    })?;
-                    fetched_urls.insert(url.clone(), repo_dir.clone());
-                    repo_dir
-                };
-
-                let latest_commit = resolve_commit_in_bare_repo(&bare_repo, git_ref.as_deref())?;
-                record_cached_ref(
-                    paths,
-                    &url_key,
-                    git_ref.as_deref(),
-                    &latest_commit,
-                    Some(&txn),
-                )?;
-
-                if latest_commit == commit {
-                    report.items.push(UpdateItem {
-                        name: skill.name.clone(),
-                        status: UpdateStatus::UpToDate,
-                        old_commit: Some(commit.clone()),
-                        new_commit: Some(latest_commit),
-                        git_ref: git_ref.clone(),
-                        content_hash: content_hash.clone(),
-                        old_content_hash: None,
-                        new_content_hash: None,
-                        provider: None,
-                        locator: None,
-                        provenance: None,
-                        reason: None,
-                    });
-                    continue;
-                }
-
-                let snapshot = match load_commit_snapshot(paths, &url_key, &latest_commit)? {
-                    Some(s) => s,
-                    None => ui.with_spinner(
-                        &format!("Indexing {} at {}", skill.name, short_sha(&latest_commit)),
-                        || {
-                            index_commit_snapshot(
-                                paths,
-                                &bare_repo,
-                                &url,
-                                &url_key,
-                                &latest_commit,
-                                Some(&txn),
-                            )
-                        },
-                    )?,
-                };
-
-                let discovered = snapshot
-                    .skills
-                    .iter()
-                    .find(|s| s.name == skill.name)
-                    .or_else(|| {
-                        subpath.as_deref().and_then(|sp| {
-                            snapshot
-                                .skills
-                                .iter()
-                                .find(|s| s.subpath.as_deref() == Some(sp))
-                        })
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "skill '{}' no longer exists in '{}' at commit {}",
-                            skill.name,
-                            url,
-                            short_sha(&latest_commit)
-                        )
-                    })?;
-
-                let old_commit = commit.clone();
-                let url_owned = url.clone();
-                let git_ref_owned = git_ref.clone();
-                skill.description = Some(discovered.description.clone());
-                skill.source = SkillSource::Git {
-                    url: url_owned,
-                    subpath: discovered.subpath.clone(),
-                    git_ref: git_ref_owned.clone(),
-                    commit: latest_commit.clone(),
-                    content_hash: Some(discovered.content_hash.clone()),
-                };
-                skill.resolved_path = Some(discovered.store_path.clone());
-                manifest_dirty = true;
-                report.updated_count += 1;
-
-                report.items.push(UpdateItem {
-                    name: skill.name.clone(),
-                    status: UpdateStatus::Updated,
-                    old_commit: Some(old_commit),
-                    new_commit: Some(latest_commit),
-                    git_ref: git_ref_owned,
-                    content_hash: Some(discovered.content_hash.clone()),
-                    old_content_hash: None,
-                    new_content_hash: None,
-                    provider: None,
-                    locator: None,
-                    provenance: None,
-                    reason: None,
-                });
-            }
-            SkillSource::Provider(provenance) => {
-                let package = resolved_providers.remove(&skill.name).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "internal error: Skill Provider package for '{}' was not resolved",
-                        skill.name
-                    )
-                })?;
-                let old_hash = provenance.content_hash.clone();
-                let old_resolved_path = skill.resolved_path.clone().unwrap_or_else(|| {
-                    crate::projection::provider_store_path(paths, &skill.name, &old_hash)
-                });
-                let preserve_description_override =
-                    provider_description_is_override(skill, &old_resolved_path);
-                let candidate_source = SkillSource::from_provider_provenance(
-                    &package.content_hash,
-                    &package.provenance,
-                );
-
-                if package.content_hash == old_hash {
-                    // Unchanged content is a no-op for store/projections. Refresh only the
-                    // provenance metadata snapshot if it changed, deterministically.
-                    if skill.source != candidate_source {
-                        skill.source = candidate_source;
-                        manifest_dirty = true;
-                    }
-                    report.items.push(UpdateItem {
-                        name: skill.name.clone(),
-                        status: UpdateStatus::UpToDate,
-                        old_commit: None,
-                        new_commit: None,
-                        git_ref: None,
-                        content_hash: Some(package.content_hash.clone()),
-                        old_content_hash: Some(old_hash),
-                        new_content_hash: Some(package.content_hash.clone()),
-                        provider: Some(package.provenance.provider.clone()),
-                        locator: Some(package.provenance.locator.clone()),
-                        provenance: Some(provider_provenance_json(&package.provenance)),
-                        reason: None,
-                    });
-                    continue;
-                }
-
-                let stored = store_provider_package(paths, &package, &txn)?;
-                let new_hash = stored.content_hash.clone();
-                let new_path = stored.store_path.clone();
-                if !preserve_description_override {
-                    skill.description = Some(package.description.clone());
-                }
-                skill.source = stored.source;
-                skill.resolved_path = Some(new_path);
-                manifest_dirty = true;
-                report.updated_count += 1;
-
-                report.items.push(UpdateItem {
-                    name: skill.name.clone(),
-                    status: UpdateStatus::Updated,
-                    old_commit: None,
-                    new_commit: None,
-                    git_ref: None,
-                    content_hash: Some(new_hash.clone()),
-                    old_content_hash: Some(old_hash),
-                    new_content_hash: Some(new_hash),
-                    provider: Some(package.provenance.provider.clone()),
-                    locator: Some(package.provenance.locator.clone()),
-                    provenance: Some(provider_provenance_json(&package.provenance)),
-                    reason: None,
-                });
-            }
-            SkillSource::LocalStore { .. } | SkillSource::Editable { .. } => {}
-        }
-    }
-
-    if manifest_dirty {
-        let manifest_toml = manifest.to_toml_string()?;
-        txn.write_atomic(
-            &paths.reality_manifest_file(reality_name),
-            manifest_toml.as_bytes(),
-        )?;
-    }
-    txn.commit();
-
-    Ok(report)
-}
-
-/// Detect whether an existing provider skill description overrides the package's SKILL.md
-/// description. If the previous package cannot be inspected, preserve the current value.
-fn provider_description_is_override(skill: &SkillEntry, old_resolved_path: &Path) -> bool {
-    let Some(current) = skill.description.as_deref() else {
-        return false;
-    };
-    match validate_skill_dir(old_resolved_path) {
-        Ok(metadata) => current != metadata.description,
-        Err(_) => true,
-    }
-}
-
 /// Shorten a Git commit SHA to 12 characters for human-readable output.
 pub fn short_sha(sha: &str) -> &str {
     crate::domain::short_hash(sha)
 }
 
-fn url_cache_key(url: &str) -> String {
+pub(crate) fn url_cache_key(url: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(url.as_bytes());
     let digest = hasher.finalize();
     bytes_to_hex(&digest)[..24].to_string()
 }
 
-fn git_store_dir(paths: &XdgPaths) -> PathBuf {
+pub(crate) fn git_store_dir(paths: &XdgPaths) -> PathBuf {
     paths.store_dir().join("git")
 }
 
-fn bare_repo_path(paths: &XdgPaths, url_key: &str) -> PathBuf {
+pub(crate) fn bare_repo_path(paths: &XdgPaths, url_key: &str) -> PathBuf {
     git_store_dir(paths)
         .join("repos")
         .join(format!("{url_key}.git"))
 }
 
-fn commit_snapshot_path(paths: &XdgPaths, url_key: &str, commit: &str) -> PathBuf {
+pub(crate) fn commit_snapshot_path(paths: &XdgPaths, url_key: &str, commit: &str) -> PathBuf {
     git_store_dir(paths)
         .join("commits")
         .join(url_key)
         .join(format!("{commit}.json"))
 }
 
-fn ref_cache_path(paths: &XdgPaths, url_key: &str) -> PathBuf {
-    git_store_dir(paths)
-        .join("refs")
-        .join(format!("{url_key}.json"))
-}
-
-fn load_commit_snapshot(
-    paths: &XdgPaths,
-    url_key: &str,
-    commit: &str,
-) -> Result<Option<CommitSnapshot>> {
-    let path = commit_snapshot_path(paths, url_key, commit);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(&path)
-        .with_context(|| format!("failed to read git commit cache {}", path.display()))?;
-    let snapshot: CommitSnapshot = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse git commit cache {}", path.display()))?;
-
-    // Verify all referenced store paths still exist on disk before trusting the cache.
-    if snapshot.skills.iter().all(|s| s.store_path.is_dir()) {
-        Ok(Some(snapshot))
-    } else {
-        Ok(None)
-    }
-}
-
-fn find_cached_snapshot_by_prefix(
-    paths: &XdgPaths,
-    url_key: &str,
-    sha_prefix: &str,
-) -> Result<Option<CommitSnapshot>> {
-    let dir = git_store_dir(paths).join("commits").join(url_key);
-    if !dir.is_dir() {
-        return Ok(None);
-    }
-    let needle = sha_prefix.to_ascii_lowercase();
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        let fname = entry.file_name();
-        let Some(name_str) = fname.to_str() else {
-            continue;
-        };
-        if let Some(commit) = name_str.strip_suffix(".json") {
-            if commit.to_ascii_lowercase().starts_with(&needle) {
-                return load_commit_snapshot(paths, url_key, commit);
-            }
-        }
-    }
-    Ok(None)
-}
-
-fn save_commit_snapshot(
+pub(crate) fn save_commit_snapshot(
     paths: &XdgPaths,
     url_key: &str,
     snapshot: &CommitSnapshot,
@@ -1083,44 +489,7 @@ fn save_commit_snapshot(
     }
 }
 
-fn load_ref_cache(paths: &XdgPaths, url_key: &str) -> Result<BTreeMap<String, String>> {
-    let path = ref_cache_path(paths, url_key);
-    if !path.is_file() {
-        return Ok(BTreeMap::new());
-    }
-    let raw = fs::read_to_string(&path)?;
-    Ok(serde_json::from_str(&raw).unwrap_or_default())
-}
-
-fn record_cached_ref(
-    paths: &XdgPaths,
-    url_key: &str,
-    git_ref: Option<&str>,
-    commit: &str,
-    txn: Option<&StoreTxn>,
-) -> Result<()> {
-    let mut map = load_ref_cache(paths, url_key)?;
-    let key = git_ref.unwrap_or("HEAD").to_string();
-    map.insert(key, commit.to_string());
-    let path = ref_cache_path(paths, url_key);
-    let json = serde_json::to_string_pretty(&map)?;
-    match txn {
-        Some(txn) => txn.write_atomic(&path, json.as_bytes()),
-        None => write_atomic(&path, json.as_bytes()),
-    }
-}
-
-fn lookup_cached_ref(
-    paths: &XdgPaths,
-    url_key: &str,
-    git_ref: Option<&str>,
-) -> Result<Option<String>> {
-    let map = load_ref_cache(paths, url_key)?;
-    let key = git_ref.unwrap_or("HEAD");
-    Ok(map.get(key).cloned())
-}
-
-fn fetch_bare_repo(url: &str, bare_repo: &Path, txn: Option<&StoreTxn>) -> Result<()> {
+pub(crate) fn fetch_bare_repo(url: &str, bare_repo: &Path, txn: Option<&StoreTxn>) -> Result<()> {
     if let Some(txn) = txn {
         txn.guard_path(bare_repo)?;
     }
@@ -1140,11 +509,18 @@ fn fetch_bare_repo(url: &str, bare_repo: &Path, txn: Option<&StoreTxn>) -> Resul
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
-            .context("failed to execute git fetch")?;
+            .map_err(|err| {
+                anyhow::Error::new(UpstreamUnavailableError(format!(
+                    "failed to execute git fetch for '{url}': {err}"
+                )))
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!("failed to fetch git repository '{url}': {}", stderr.trim());
+            return Err(anyhow::Error::new(UpstreamUnavailableError(format!(
+                "failed to fetch git repository '{url}': {}",
+                stderr.trim()
+            ))));
         }
         return Ok(());
     }
@@ -1166,12 +542,19 @@ fn fetch_bare_repo(url: &str, bare_repo: &Path, txn: Option<&StoreTxn>) -> Resul
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .context("failed to execute git clone")?;
+        .map_err(|err| {
+            anyhow::Error::new(UpstreamUnavailableError(format!(
+                "failed to execute git clone for '{url}': {err}"
+            )))
+        })?;
 
     if !output.status.success() {
         let _ = fs::remove_dir_all(bare_repo);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("failed to clone git repository '{url}': {}", stderr.trim());
+        return Err(anyhow::Error::new(UpstreamUnavailableError(format!(
+            "failed to clone git repository '{url}': {}",
+            stderr.trim()
+        ))));
     }
 
     // Ensure origin/HEAD tracks the remote default branch for subsequent fetches.
@@ -1191,7 +574,11 @@ fn fetch_bare_repo(url: &str, bare_repo: &Path, txn: Option<&StoreTxn>) -> Resul
     Ok(())
 }
 
-fn resolve_commit_in_bare_repo(bare_repo: &Path, git_ref: Option<&str>) -> Result<String> {
+pub(crate) fn resolve_commit_in_bare_repo(
+    bare_repo: &Path,
+    url: &str,
+    git_ref: Option<&str>,
+) -> Result<String> {
     let repo_str = bare_repo.to_string_lossy();
     let candidates: Vec<String> = match git_ref {
         None => vec!["refs/remotes/origin/HEAD".to_string(), "HEAD".to_string()],
@@ -1209,7 +596,11 @@ fn resolve_commit_in_bare_repo(bare_repo: &Path, git_ref: Option<&str>) -> Resul
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .output()
-            .context("failed to execute git rev-parse")?;
+            .map_err(|err| {
+                anyhow::Error::new(UpstreamUnavailableError(format!(
+                    "failed to execute git rev-parse for '{url}': {err}"
+                )))
+            })?;
         if output.status.success() {
             let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if !sha.is_empty() {
@@ -1219,12 +610,108 @@ fn resolve_commit_in_bare_repo(bare_repo: &Path, git_ref: Option<&str>) -> Resul
     }
 
     match git_ref {
-        Some(r) => bail!("ref '{r}' not found in git repository"),
-        None => bail!("could not resolve default HEAD commit in git repository"),
+        Some(r) => Err(anyhow::Error::new(UpstreamUnavailableError(format!(
+            "ref '{r}' not found in git repository '{url}'"
+        )))),
+        None => Err(anyhow::Error::new(UpstreamUnavailableError(format!(
+            "could not resolve default HEAD commit in git repository '{url}'"
+        )))),
     }
 }
 
-fn index_commit_snapshot(
+pub(crate) fn git_fetch_repo<U: Ui>(
+    paths: &XdgPaths,
+    url: &str,
+    fetched: &mut BTreeMap<String, Result<PathBuf, String>>,
+    txn: Option<&StoreTxn>,
+    ui: &U,
+) -> Result<PathBuf> {
+    if let Some(existing) = fetched.get(url) {
+        return match existing {
+            Ok(path) => Ok(path.clone()),
+            Err(message) => Err(anyhow::Error::new(UpstreamUnavailableError(
+                message.clone(),
+            ))),
+        };
+    }
+    let url_key = url_cache_key(url);
+    let bare_repo = bare_repo_path(paths, &url_key);
+    let result = ui.with_spinner(&format!("Fetching {url}"), || {
+        fetch_bare_repo(url, &bare_repo, txn)
+    });
+    match result {
+        Ok(()) => {
+            fetched.insert(url.to_string(), Ok(bare_repo.clone()));
+            Ok(bare_repo)
+        }
+        Err(err) => {
+            fetched.insert(url.to_string(), Err(format!("{err:#}")));
+            Err(err)
+        }
+    }
+}
+
+/// Load a cached raw commit snapshot from disk, verifying component store integrity.
+pub(crate) fn load_commit_snapshot(
+    paths: &XdgPaths,
+    url_key: &str,
+    commit: &str,
+) -> Result<Option<CommitSnapshot>> {
+    let path = commit_snapshot_path(paths, url_key, commit);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read git commit cache {}", path.display()))?;
+    let snapshot: CommitSnapshot = serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse git commit cache {}", path.display()))?;
+
+    for skill in &snapshot.skills {
+        if !skill.store_path.is_dir() {
+            return Ok(None);
+        }
+        let actual = ContentHash::prefixed_hex(&compute_dir_hash(&skill.store_path)?);
+        if actual != skill.content_hash {
+            bail!(
+                "cached git snapshot for '{}' at {} failed integrity check for skill '{}': expected {}, got {}",
+                snapshot.url,
+                short_sha(commit),
+                skill.name,
+                skill.content_hash,
+                actual
+            );
+        }
+    }
+    Ok(Some(snapshot))
+}
+
+/// Load or index the raw commit snapshot once per invocation.
+pub(crate) fn ensure_commit_snapshot<U: Ui>(
+    paths: &XdgPaths,
+    bare_repo: &Path,
+    url: &str,
+    commit: &str,
+    cache: &mut BTreeMap<(String, String), CommitSnapshot>,
+    txn: Option<&StoreTxn>,
+    ui: &U,
+) -> Result<(CommitSnapshot, bool)> {
+    let url_key = url_cache_key(url);
+    let key = (url_key.clone(), commit.to_string());
+    if let Some(snapshot) = cache.get(&key) {
+        return Ok((snapshot.clone(), true));
+    }
+    if let Some(snapshot) = load_commit_snapshot(paths, &url_key, commit)? {
+        cache.insert(key, snapshot.clone());
+        return Ok((snapshot, true));
+    }
+    let snapshot = ui.with_spinner(&format!("Indexing skills at {}", short_sha(commit)), || {
+        index_commit_snapshot(paths, bare_repo, url, &url_key, commit, txn)
+    })?;
+    cache.insert(key, snapshot.clone());
+    Ok((snapshot, false))
+}
+
+pub(crate) fn index_commit_snapshot(
     paths: &XdgPaths,
     bare_repo: &Path,
     url: &str,
@@ -1291,7 +778,7 @@ fn index_commit_snapshot(
     Ok(snapshot)
 }
 
-fn make_temp_checkout_dir(
+pub(crate) fn make_temp_checkout_dir(
     paths: &XdgPaths,
     url_key: &str,
     commit: &str,
@@ -1313,8 +800,32 @@ fn make_temp_checkout_dir(
     Ok(dir)
 }
 
+/// Materialize an exact commit into a temporary checkout directory and run `f` against it.
+/// The temporary directory is always cleaned up when this function returns.
+pub(crate) fn with_commit_checkout<T, F>(
+    paths: &XdgPaths,
+    bare_repo: &Path,
+    url: &str,
+    commit: &str,
+    txn: Option<&StoreTxn>,
+    f: F,
+) -> Result<T>
+where
+    F: FnOnce(&Path) -> Result<T>,
+{
+    let url_key = url_cache_key(url);
+    let tmp_root = make_temp_checkout_dir(paths, &url_key, commit, txn)?;
+    let guard = TempDirGuard(tmp_root);
+    checkout_commit_to_dir(bare_repo, commit, &guard.0)?;
+    f(&guard.0)
+}
+
 fn checkout_commit_to_dir(bare_repo: &Path, commit: &str, dest: &Path) -> Result<()> {
+    // Use a throwaway index inside the temporary checkout so repeated materializations
+    // never mutate the shared bare repository cache.
+    let index_file = dest.join(".rlt-checkout-index");
     let output = Command::new("git")
+        .env("GIT_INDEX_FILE", &index_file)
         .args([
             "-C",
             &bare_repo.to_string_lossy(),
@@ -1329,7 +840,9 @@ fn checkout_commit_to_dir(bare_repo: &Path, commit: &str, dest: &Path) -> Result
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .context("failed to execute git checkout")?;
+        .context("failed to execute git checkout");
+    let _ = fs::remove_file(&index_file);
+    let output = output?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
