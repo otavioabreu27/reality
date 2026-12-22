@@ -75,14 +75,48 @@ pub fn export_reality(
                 }
             }
             SkillSource::Provider {
-                provider, locator, ..
+                provider,
+                locator,
+                content_hash,
+                ..
             } => {
-                bail!(
-                    "cannot export provider Skill '{}' ({}:{}): portable provider source export is not implemented yet",
-                    skill.name,
-                    provider,
-                    locator
-                );
+                if provider.trim().is_empty() {
+                    bail!(
+                        "cannot export skill '{}': provider id cannot be empty",
+                        skill.name
+                    );
+                }
+                if locator.trim().is_empty() {
+                    bail!(
+                        "cannot export skill '{}': provider locator cannot be empty",
+                        skill.name
+                    );
+                }
+                crate::provider::validate_provider_locator(locator).with_context(|| {
+                    format!(
+                        "cannot export skill '{}': invalid provider locator for '{provider}'",
+                        skill.name
+                    )
+                })?;
+                if content_hash.trim().is_empty() {
+                    bail!(
+                        "cannot export skill '{}': provider content_hash cannot be empty",
+                        skill.name
+                    );
+                }
+                crate::provider::validate_content_hash(content_hash).with_context(|| {
+                    format!(
+                        "cannot export skill '{}': invalid provider content_hash",
+                        skill.name
+                    )
+                })?;
+                PortableSkill::Provider {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    provider: provider.clone(),
+                    locator: locator.clone(),
+                    content_hash: Some(content_hash.clone()),
+                }
             }
         };
         skills.push(portable);

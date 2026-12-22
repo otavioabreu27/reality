@@ -92,6 +92,42 @@ fn is_provider_id_prefix(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Validate a Skill Provider id used in portable manifests and source specs.
+pub fn validate_provider_id(provider: &str) -> Result<()> {
+    if provider.trim().is_empty() {
+        bail!("Skill Provider id cannot be empty");
+    }
+    if provider
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        bail!(
+            "invalid Skill Provider id '{provider}': must not contain whitespace or control characters"
+        );
+    }
+    if !is_provider_id_prefix(provider) {
+        bail!("invalid Skill Provider id '{provider}': expected letters, digits, '-', or '_'");
+    }
+    if !supported_providers().contains(&provider) {
+        bail!(
+            "unknown Skill Provider '{provider}'; supported provider(s): {}",
+            supported_providers().join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Validate the canonical immutable package content hash format `sha256:<64 hex>`.
+pub fn validate_content_hash(value: &str) -> Result<()> {
+    let Some(hex) = value.strip_prefix("sha256:") else {
+        bail!("invalid content hash '{value}': expected 'sha256:' followed by 64 hex characters");
+    };
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("invalid content hash '{value}': expected 'sha256:' followed by 64 hex characters");
+    }
+    Ok(())
+}
+
 /// Validate a provider locator as exactly two safe non-empty `owner/name` segments.
 pub fn validate_provider_locator(raw: &str) -> Result<ProviderLocator> {
     if raw.is_empty() {
@@ -337,7 +373,7 @@ pub fn print_provider_provenance<U: Ui>(ui: &U, provenance: &ProviderProvenance)
 }
 
 /// Display provider metadata and dependency/risk warnings before install consent.
-fn display_provider_metadata<U: Ui>(ui: &U, provenance: &ProviderProvenance) {
+pub fn display_provider_metadata<U: Ui>(ui: &U, provenance: &ProviderProvenance) {
     ui.println("Skill Provider metadata:");
     print_provider_provenance(ui, provenance);
     if !provenance.dependencies.is_empty() {
@@ -356,6 +392,23 @@ fn display_provider_metadata<U: Ui>(ui: &U, provenance: &ProviderProvenance) {
             provenance.risk_summary()
         ));
     }
+}
+
+/// Enforce risk consent for provider packages resolved in non-interactive flows such as
+/// portable Reality Manifest import/replace or cloning. Never prompts.
+pub fn ensure_provider_manifest_consent(
+    provenance: &ProviderProvenance,
+    allow_untrusted: bool,
+) -> Result<()> {
+    if !provenance.is_risky() || allow_untrusted {
+        return Ok(());
+    }
+    bail!(
+        "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to allow risky Skill Provider packages",
+        provenance.provider,
+        provenance.locator,
+        provenance.risk_summary()
+    );
 }
 
 /// Enforce risk consent for risky provider packages.

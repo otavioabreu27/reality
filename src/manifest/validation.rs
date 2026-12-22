@@ -8,6 +8,9 @@ use crate::manifest::paths::{
     canonical_local_source, resolve_manifest_local_path, LocalSourceKind,
 };
 use crate::manifest::schema::{PortableManifest, PortableRule, PortableSkill};
+use crate::provider::{
+    validate_content_hash, validate_provider_id, validate_provider_locator, ProviderLocator,
+};
 use crate::store::{validate_skill_dir, validate_skill_name};
 
 /// Portable manifest validated against schema, local paths, and Skill packages.
@@ -36,6 +39,11 @@ pub(crate) enum ValidatedSkillSource {
     },
     Editable {
         source: PathBuf,
+    },
+    Provider {
+        provider: String,
+        locator: ProviderLocator,
+        content_hash: Option<String>,
     },
 }
 
@@ -188,6 +196,46 @@ fn validate_skill(
                 description,
                 source: ValidatedSkillSource::Editable { source },
             });
+        }
+        PortableSkill::Provider {
+            provider,
+            locator,
+            content_hash,
+            ..
+        } => {
+            if provider.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: provider skill '{name}' provider cannot be empty"
+                );
+            }
+            validate_provider_id(provider).with_context(|| {
+                format!("invalid manifest {display}: provider skill '{name}' has invalid provider")
+            })?;
+            if locator.trim().is_empty() {
+                bail!(
+                    "invalid manifest {display}: provider skill '{name}' locator cannot be empty"
+                );
+            }
+            let validated_locator = validate_provider_locator(locator).with_context(|| {
+                format!("invalid manifest {display}: provider skill '{name}' has invalid locator")
+            })?;
+            if let Some(value) = content_hash {
+                if value.trim().is_empty() {
+                    bail!(
+                        "invalid manifest {display}: provider skill '{name}' content_hash cannot be empty"
+                    );
+                }
+                validate_content_hash(value).with_context(|| {
+                    format!(
+                        "invalid manifest {display}: provider skill '{name}' has malformed content_hash"
+                    )
+                })?;
+            }
+            ValidatedSkillSource::Provider {
+                provider: provider.clone(),
+                locator: validated_locator,
+                content_hash: content_hash.clone(),
+            }
         }
     };
     Ok(ValidatedSkill {

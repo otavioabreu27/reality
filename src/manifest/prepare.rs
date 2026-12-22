@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::config::XdgPaths;
 use crate::domain::{RuleEntry, RuleSource, SkillEntry, SkillSource};
@@ -8,6 +8,10 @@ use crate::git_source::{
     normalize_git_url, short_sha, CommitSnapshot, DiscoveredSkill, GitResolver,
 };
 use crate::manifest::validation::{ValidatedManifest, ValidatedRuleSource, ValidatedSkillSource};
+use crate::provider::{
+    display_provider_metadata, ensure_provider_manifest_consent, resolve_provider_package,
+    ProviderPackage,
+};
 use crate::rules::sha256_hex;
 use crate::store::store_skill_dir_txn;
 use crate::store_txn::StoreTxn;
@@ -28,6 +32,7 @@ pub(crate) fn prepare_reality<U: Ui>(
     manifest: &ValidatedManifest,
     target_name: &str,
     txn: &StoreTxn,
+    allow_untrusted: bool,
     ui: &U,
 ) -> Result<PreparedReality> {
     let config = paths.load_config()?;
@@ -40,6 +45,11 @@ pub(crate) fn prepare_reality<U: Ui>(
             name: String,
             description: Option<String>,
             source: PathBuf,
+        },
+        Provider {
+            name: String,
+            description: Option<String>,
+            package: Box<ProviderPackage>,
         },
     }
 
@@ -94,6 +104,32 @@ pub(crate) fn prepare_reality<U: Ui>(
                     },
                     resolved_path: Some(source.clone()),
                 }))
+            }
+            ValidatedSkillSource::Provider {
+                provider,
+                locator,
+                content_hash,
+            } => {
+                let package = resolve_provider_package(provider, locator, content_hash.as_deref())?;
+                display_provider_metadata(ui, &package.provenance);
+                if package.name != skill.name {
+                    bail!(
+                        "skill '{}' does not match SKILL.md name '{}' from Skill Provider '{}:{}'",
+                        skill.name,
+                        package.name,
+                        provider,
+                        locator
+                    );
+                }
+                ensure_provider_manifest_consent(&package.provenance, allow_untrusted)?;
+                PendingSkill::Provider {
+                    name: skill.name.clone(),
+                    description: skill
+                        .description
+                        .clone()
+                        .or_else(|| Some(package.description.clone())),
+                    package: Box::new(package),
+                }
             }
         };
         pending_skills.push(pending);
@@ -152,6 +188,35 @@ pub(crate) fn prepare_reality<U: Ui>(
                         origin: source,
                         content_hash: Some(stored.content_hash),
                     },
+                    resolved_path: Some(stored.store_path),
+                });
+            }
+            PendingSkill::Provider {
+                name,
+                description,
+                package,
+            } => {
+                let stored = store_skill_dir_txn(paths, &name, package.staging.path(), Some(txn))
+                    .with_context(|| {
+                    format!(
+                        "failed to store Skill Provider package '{}:{}'",
+                        package.provenance.provider, package.provenance.locator
+                    )
+                })?;
+                if stored.content_hash != package.content_hash {
+                    bail!(
+                        "internal content hash mismatch while storing Skill Provider package '{}:{}'",
+                        package.provenance.provider,
+                        package.provenance.locator
+                    );
+                }
+                skills.push(SkillEntry {
+                    name,
+                    description,
+                    source: SkillSource::from_provider_provenance(
+                        &stored.content_hash,
+                        &package.provenance,
+                    ),
                     resolved_path: Some(stored.store_path),
                 });
             }

@@ -28,8 +28,8 @@ use crate::projection::{
     reconcile_all_bound_workspaces, reconcile_workspace, unproject_workspace, ReconcileReport,
 };
 use crate::provider::{
-    install_provider_skill, print_provider_provenance, provenance_from_source,
-    provider_provenance_json, ProviderInstallSpec,
+    display_provider_metadata, install_provider_skill, print_provider_provenance,
+    provenance_from_source, provider_provenance_json, ProviderInstallSpec,
 };
 use crate::rules::{add_rule, list_rules, remove_rule};
 use crate::shell::{emit_prompt, generate_completions, CompletionShell, DEFAULT_PROMPT_FORMAT};
@@ -66,6 +66,7 @@ pub enum Commands {
         #[arg(short, long)]
         description: Option<String>,
         /// Clone skills and rules from an existing Reality into a new independent copy.
+        /// Provider sources are copied locally; risky provider packages require --allow-untrusted.
         #[arg(long, conflicts_with = "from_file")]
         from: Option<String>,
         /// Import skills and rules from a portable Reality Manifest file.
@@ -82,6 +83,12 @@ pub enum Commands {
         /// (creates it when missing; requires --from-file or positional `.`).
         #[arg(long)]
         replace: bool,
+        /// Allow risky Skill Provider packages without interactive confirmation.
+        /// Valid for Reality Manifest imports (`--from-file` or positional `.`) and for
+        /// `--from` cloning of a Reality that contains provider sources; rejected when
+        /// creating an empty Reality.
+        #[arg(long)]
+        allow_untrusted: bool,
     },
 
     /// List all managed Realities with package and bound workspace counts.
@@ -407,6 +414,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
             name_override,
             shift,
             replace,
+            allow_untrusted,
         } => cmd_create(
             paths,
             ui,
@@ -418,6 +426,7 @@ pub fn run<U: Ui>(cli: Cli, paths: &XdgPaths, ui: &U) -> Result<()> {
                 name_override: name_override.as_deref(),
                 shift,
                 replace,
+                allow_untrusted,
             },
         ),
         Commands::List => cmd_list(paths, ui),
@@ -531,6 +540,7 @@ struct CreateOptions<'a> {
     name_override: Option<&'a str>,
     shift: bool,
     replace: bool,
+    allow_untrusted: bool,
 }
 
 /// Positional `create` name input; `.` is a discovery marker rather than a Reality name.
@@ -594,6 +604,7 @@ impl CreatePlan {
         paths: &XdgPaths,
         description: Option<String>,
         replace: bool,
+        allow_untrusted: bool,
         ui: &U,
     ) -> Result<CreateOutcome> {
         match self {
@@ -605,7 +616,14 @@ impl CreatePlan {
                 })
             }
             Self::Clone { name, source } => {
-                let manifest = RealityManifest::clone_from(paths, name, source, description)?;
+                let source_manifest = RealityManifest::load(paths, source)?;
+                for skill in &source_manifest.skills {
+                    if let Some(provenance) = skill.source.provider_provenance() {
+                        display_provider_metadata(ui, &provenance);
+                    }
+                }
+                let manifest =
+                    RealityManifest::clone_from(paths, name, source, description, allow_untrusted)?;
                 Ok(CreateOutcome {
                     message: format!("Cloned reality '{source}' into '{}'", manifest.name),
                     manifest,
@@ -618,6 +636,7 @@ impl CreatePlan {
                     path,
                     description,
                     replace,
+                    allow_untrusted,
                     ui,
                 )?;
                 Ok(CreateOutcome {
@@ -658,6 +677,15 @@ fn plan_create(options: &CreateOptions<'_>) -> Result<CreatePlan> {
     if options.name_override.is_some() && !positional.is_discover() && options.from_file.is_none() {
         anyhow::bail!(
             "--name can only be used with a Reality Manifest source (--from-file or positional '.')"
+        );
+    }
+    if options.allow_untrusted
+        && !positional.is_discover()
+        && options.from_file.is_none()
+        && options.from.is_none()
+    {
+        anyhow::bail!(
+            "--allow-untrusted can only be used with a Reality Manifest source (--from-file or positional '.') or --from cloning"
         );
     }
 
@@ -707,8 +735,9 @@ fn cmd_create<U: Ui>(paths: &XdgPaths, ui: &U, options: CreateOptions<'_>) -> Re
     let shift = options.shift;
     let replace = options.replace;
     let plan = plan_create(&options)?;
+    let allow_untrusted = options.allow_untrusted;
     let outcome = ui.with_spinner(&plan.label(), || {
-        plan.execute(paths, options.description, replace, ui)
+        plan.execute(paths, options.description, replace, allow_untrusted, ui)
     })?;
 
     let shift_outcome = if shift {
