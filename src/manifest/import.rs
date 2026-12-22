@@ -25,6 +25,7 @@ pub fn create_from_manifest<U: Ui>(
     manifest_path: &Path,
     description_override: Option<String>,
     replace: bool,
+    allow_untrusted: bool,
     ui: &U,
 ) -> Result<RealityManifest> {
     let raw = fs::read_to_string(manifest_path)
@@ -55,9 +56,9 @@ pub fn create_from_manifest<U: Ui>(
         None
     };
 
-    paths.ensure_dirs()?;
     let txn = StoreTxn::new();
-    let prepared = prepare_reality(paths, &validated, resolved_name, &txn, ui)?;
+    let prepared = prepare_reality(paths, &validated, resolved_name, &txn, allow_untrusted, ui)?;
+    paths.ensure_dirs()?;
     let manifest_description = description_override.or_else(|| validated.description.clone());
     let (created_at, description, replace_existing) = match &existing {
         None => (utc_now_rfc3339(), manifest_description, false),

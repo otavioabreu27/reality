@@ -225,13 +225,27 @@ impl RealityManifest {
         new_name: &str,
         source_name: &str,
         description_override: Option<String>,
+        allow_untrusted: bool,
     ) -> Result<Self> {
         validate_reality_name(new_name)?;
-        paths.ensure_dirs()?;
         if paths.reality_manifest_file(new_name).exists() {
             return Err(DomainError::RealityAlreadyExists(new_name.to_string()).into());
         }
         let source = Self::load(paths, source_name)?;
+        for skill in &source.skills {
+            if let Some(provenance) = skill.source.provider_provenance() {
+                if provenance.is_risky() && !allow_untrusted {
+                    bail!(
+                        "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to clone Reality '{}'",
+                        provenance.provider,
+                        provenance.locator,
+                        provenance.risk_summary(),
+                        source_name
+                    );
+                }
+            }
+        }
+        paths.ensure_dirs()?;
         let source_reality_dir = paths.reality_dir(source_name);
         let new_reality_dir = paths.reality_dir(new_name);
 
