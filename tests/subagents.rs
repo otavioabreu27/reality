@@ -32,7 +32,7 @@ fn subagent_add_list_remove_stores_canonical_definition_and_rejects_duplicates()
     assert_eq!(payload["reconciled_global"], false);
     assert_eq!(payload["subagent"]["name"], "demo-agent");
     assert_eq!(payload["subagent"]["description"], "Demo agent");
-    assert_eq!(payload["subagent"]["source"]["kind"], "store");
+    assert_eq!(payload["subagent"]["source"]["kind"], "manual");
     assert!(payload["subagent"]["source"]["content_hash"]
         .as_str()
         .unwrap()
@@ -51,7 +51,7 @@ fn subagent_add_list_remove_stores_canonical_definition_and_rejects_duplicates()
     assert_eq!(subagents.len(), 1);
     assert_eq!(subagents[0]["name"].as_str(), Some("demo-agent"));
     assert_eq!(subagents[0]["description"].as_str(), Some("Demo agent"));
-    assert_eq!(subagents[0]["source"]["kind"].as_str(), Some("store"));
+    assert_eq!(subagents[0]["source"]["kind"].as_str(), Some("manual"));
     assert_eq!(
         subagents[0]["source"]["origin"].as_str(),
         Some(
@@ -70,7 +70,7 @@ fn subagent_add_list_remove_stores_canonical_definition_and_rejects_duplicates()
         .assert()
         .success()
         .stdout(predicate::str::contains("demo-agent"))
-        .stdout(predicate::str::contains("[store]"))
+        .stdout(predicate::str::contains("[manual]"))
         .stdout(predicate::str::contains("Demo agent"));
     let list = env
         .rlt()
@@ -80,7 +80,7 @@ fn subagent_add_list_remove_stores_canonical_definition_and_rejects_duplicates()
     let listed: Value = parse_json(&list.get_output().stdout);
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["name"], "demo-agent");
-    assert_eq!(listed[0]["source"]["kind"], "store");
+    assert_eq!(listed[0]["source"]["kind"], "manual");
 
     let reality_list = env.rlt().args(["list", "--json"]).assert().success();
     let realities: Value = parse_json(&reality_list.get_output().stdout);
@@ -485,7 +485,7 @@ fn subagent_target_matrix_projects_native_markdown_and_codex_toml_with_inventory
     let subagent_status = &status["subagents"][0];
     assert_eq!(subagent_status["name"], "demo-agent");
     assert_eq!(subagent_status["description"], "Demo agent");
-    assert_eq!(subagent_status["source_kind"], "store");
+    assert_eq!(subagent_status["source_kind"], "manual");
     assert_eq!(subagent_status["source_path"], origin);
     assert!(subagent_status["content_hash"]
         .as_str()
@@ -529,13 +529,13 @@ fn subagent_target_matrix_projects_native_markdown_and_codex_toml_with_inventory
     assert_eq!(packages[0]["content_type"], "subagent");
     assert_eq!(packages[0]["name"], "demo-agent");
     assert_eq!(packages[0]["description"], "Demo agent");
-    assert_eq!(packages[0]["source_kind"], "store");
+    assert_eq!(packages[0]["source_kind"], "manual");
     assert_eq!(packages[0]["source_path"], origin);
     assert!(packages[0]["content_hash"]
         .as_str()
         .unwrap()
         .starts_with("sha256:"));
-    assert_eq!(packages[0]["provenance"]["kind"], "store");
+    assert_eq!(packages[0]["provenance"]["kind"], "manual");
     assert_eq!(packages[0]["provenance"]["origin"], origin);
     assert_eq!(
         packages[0]["target_paths"],
@@ -557,7 +557,7 @@ fn subagent_target_matrix_projects_native_markdown_and_codex_toml_with_inventory
         .success();
     let packages_text = String::from_utf8_lossy(&packages_human.get_output().stdout).to_string();
     assert!(packages_text.contains("demo-agent"), "{packages_text}");
-    assert!(packages_text.contains("subagent:store"), "{packages_text}");
+    assert!(packages_text.contains("subagent:manual"), "{packages_text}");
     assert!(
         packages_text.contains(".codex/agents/demo-agent.toml"),
         "{packages_text}"
@@ -1025,7 +1025,7 @@ fn subagent_export_import_reimport_and_clone_round_trip() {
     let subagents = parsed["subagents"].as_array().expect("portable subagents");
     assert_eq!(subagents.len(), 2);
     let stored = common::find_entry(subagents, "name", "stored-agent");
-    assert_eq!(stored["kind"].as_str(), Some("store"));
+    assert_eq!(stored["kind"].as_str(), Some("manual"));
     assert_eq!(stored["description"].as_str(), Some("Stored agent"));
     assert_eq!(stored["content"].as_str(), Some(STORED_CANONICAL));
     assert!(stored["content_hash"]
@@ -1071,7 +1071,7 @@ fn subagent_export_import_reimport_and_clone_round_trip() {
     let imported_stored_entry = common::find_entry(imported_entries, "name", "stored-agent");
     assert_eq!(
         imported_stored_entry["source"]["kind"].as_str(),
-        Some("store")
+        Some("manual")
     );
     assert!(imported_stored_entry["source"]["content_hash"]
         .as_str()
@@ -1188,7 +1188,7 @@ path = "edit-source.md"
 
 [[subagents]]
 name = "new-agent"
-kind = "store"
+kind = "manual"
 description = "New agent"
 content = '''---
 name: new-agent
@@ -1207,7 +1207,7 @@ const INVALID_REPLACE_MANIFEST: &str = r#"name = "work"
 
 [[subagents]]
 name = "newer-agent"
-kind = "store"
+kind = "manual"
 description = "Newer agent"
 content = '''---
 name: newer-agent
@@ -1221,7 +1221,7 @@ Should not apply.
 
 [[subagents]]
 name = "broken-agent"
-kind = "store"
+kind = "manual"
 description = "Broken"
 content = "not a valid subagent definition"
 "#;
@@ -1441,58 +1441,58 @@ Body.
         ),
         (
             "missing-content".to_string(),
-            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n".to_string(),
+            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n".to_string(),
             "missing inline content",
         ),
         (
             "empty-content".to_string(),
-            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\ncontent = \"   \"\n".to_string(),
+            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\ncontent = \"   \"\n".to_string(),
             "content cannot be empty",
         ),
         (
             "duplicate-subagent".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n{STORED_CONTENT_A}\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n{STORED_CONTENT_A}\n"
+                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{STORED_CONTENT_A}\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{STORED_CONTENT_A}\n"
             ),
             "duplicate subagent entry",
         ),
         (
             "empty-name".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\nname = \"\"\nkind = \"store\"\n{STORED_CONTENT_A}\n"
+                "name = \"x\"\n\n[[subagents]]\nname = \"\"\nkind = \"manual\"\n{STORED_CONTENT_A}\n"
             ),
             "empty name",
         ),
         (
             "invalid-name".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\nname = \"../escape\"\nkind = \"store\"\n{STORED_CONTENT_A}\n"
+                "name = \"x\"\n\n[[subagents]]\nname = \"../escape\"\nkind = \"manual\"\n{STORED_CONTENT_A}\n"
             ),
             "invalid subagent entry",
         ),
         (
             "store-name-mismatch".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n{mismatch_name_content}\n"
+                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{mismatch_name_content}\n"
             ),
             "does not match frontmatter name",
         ),
         (
             "store-description-mismatch".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\ndescription = \"Different\"\nname = \"valid\"\nkind = \"store\"\n{mismatch_desc_content}\n"
+                "name = \"x\"\n\n[[subagents]]\ndescription = \"Different\"\nname = \"valid\"\nkind = \"manual\"\n{mismatch_desc_content}\n"
             ),
             "description does not match frontmatter description",
         ),
         (
             "store-invalid-content".to_string(),
-            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\ndescription = \"Valid\"\ncontent = \"not a valid definition\"\n".to_string(),
+            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\ndescription = \"Valid\"\ncontent = \"not a valid definition\"\n".to_string(),
             "invalid canonical definition",
         ),
         (
             "store-empty-description".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n{empty_description_content}\n"
+                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{empty_description_content}\n"
             ),
             "invalid canonical definition",
         ),
@@ -1521,14 +1521,14 @@ Body.
         (
             "empty-content-hash".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n{STORED_CONTENT_A}\ncontent_hash = \"\"\n"
+                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{STORED_CONTENT_A}\ncontent_hash = \"\"\n"
             ),
             "content_hash cannot be empty",
         ),
         (
             "malformed-content-hash".to_string(),
             format!(
-                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n{STORED_CONTENT_A}\ncontent_hash = \"not-a-hash\"\n"
+                "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{STORED_CONTENT_A}\ncontent_hash = \"not-a-hash\"\n"
             ),
             "malformed content_hash",
         ),
@@ -1570,7 +1570,7 @@ Body.
     fs::write(
         &unknown,
         format!(
-            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\n{STORED_CONTENT_A}\nunknown = 1\n"
+            "name = \"x\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\n{STORED_CONTENT_A}\nunknown = 1\n"
         ),
     )
     .unwrap();
@@ -1591,7 +1591,7 @@ Body.
     let normalized = manifest_dir.join("vendor.toml");
     fs::write(
         &normalized,
-        format!("name = \"vendor-import\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"store\"\ndescription = \"Valid\"\n{vendor_content}\n"),
+        format!("name = \"vendor-import\"\n\n[[subagents]]\nname = \"valid\"\nkind = \"manual\"\ndescription = \"Valid\"\n{vendor_content}\n"),
     )
     .unwrap();
     env.rlt()

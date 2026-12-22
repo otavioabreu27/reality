@@ -233,9 +233,17 @@ pub fn resolve_subagent_path(
     }
     match &subagent.source {
         SubagentSource::Editable { path } => path.clone(),
-        SubagentSource::Store { .. } => paths
+        SubagentSource::Manual { .. } => paths
             .reality_subagents_dir(reality_name)
             .join(format!("{}.md", subagent.name)),
+        SubagentSource::Source { content_hash, .. } => {
+            let hex = content_hash.strip_prefix("sha256:").unwrap_or(content_hash);
+            paths
+                .store_dir()
+                .join("subagents")
+                .join(&subagent.name)
+                .join(format!("{hex}.md"))
+        }
     }
 }
 
@@ -244,11 +252,11 @@ pub fn describe_subagent_source(
     source: &SubagentSource,
 ) -> (String, Option<String>, Option<String>) {
     match source {
-        SubagentSource::Store {
+        SubagentSource::Manual {
             origin,
             content_hash,
         } => (
-            "store".to_string(),
+            "manual".to_string(),
             Some(origin.display().to_string()),
             content_hash.clone(),
         ),
@@ -256,6 +264,15 @@ pub fn describe_subagent_source(
             "editable".to_string(),
             Some(path.display().to_string()),
             None,
+        ),
+        SubagentSource::Source {
+            revision,
+            content_hash,
+            ..
+        } => (
+            "source".to_string(),
+            Some(revision.clone()),
+            Some(content_hash.clone()),
         ),
     }
 }
@@ -380,7 +397,7 @@ pub fn add_subagent(
         txn.write_atomic(&stored_path, canonical_content.as_bytes())?;
         let resolved = stored_path.canonicalize().unwrap_or(stored_path);
         (
-            SubagentSource::Store {
+            SubagentSource::Manual {
                 origin: canonical_source,
                 content_hash: Some(sha256_content_hash(canonical_content.as_bytes())),
             },
@@ -441,9 +458,10 @@ pub fn remove_subagent(
         .position(|s| s.name == name)
         .with_context(|| format!("subagent '{name}' not found in Reality '{reality_name}'"))?;
     let entry = manifest.subagents.remove(idx);
+    manifest.prune_unused_sources();
 
     let txn = StoreTxn::new();
-    if matches!(entry.source, SubagentSource::Store { .. }) {
+    if matches!(entry.source, SubagentSource::Manual { .. }) {
         let stored_path = paths
             .reality_subagents_dir(reality_name)
             .join(format!("{}.md", entry.name));

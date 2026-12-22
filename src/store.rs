@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::config::XdgPaths;
-use crate::domain::{RealityManifest, SkillEntry, SkillSource};
+use crate::domain::{write_atomic, RealityManifest, SkillEntry, SkillSource};
 use crate::store_txn::StoreTxn;
 
 /// Validated metadata extracted from a Skill package's `SKILL.md` frontmatter.
@@ -272,6 +272,69 @@ pub(crate) fn store_skill_dir_txn(
     })
 }
 
+/// Outcome of storing a single external Rule or Subagent document immutably.
+#[derive(Debug, Clone)]
+pub struct StoredBlob {
+    pub store_path: PathBuf,
+    pub content_hash: String,
+    pub reused_cache: bool,
+}
+
+/// Store immutable external Rule bytes under `store/rules/<slug>/<hex>.md`.
+#[allow(dead_code)] // Structured for plugin bundle component extraction (#44).
+pub(crate) fn store_rule_bytes_txn(
+    paths: &XdgPaths,
+    slug: &str,
+    bytes: &[u8],
+    txn: Option<&StoreTxn>,
+) -> Result<StoredBlob> {
+    store_blob_txn(paths, "rules", slug, "md", bytes, txn)
+}
+
+/// Store immutable external Subagent bytes under `store/subagents/<name>/<hex>.md`.
+#[allow(dead_code)] // Structured for plugin bundle component extraction (#44).
+pub(crate) fn store_subagent_bytes_txn(
+    paths: &XdgPaths,
+    name: &str,
+    bytes: &[u8],
+    txn: Option<&StoreTxn>,
+) -> Result<StoredBlob> {
+    store_blob_txn(paths, "subagents", name, "md", bytes, txn)
+}
+
+#[allow(dead_code)]
+fn store_blob_txn(
+    paths: &XdgPaths,
+    kind_dir: &str,
+    key: &str,
+    extension: &str,
+    bytes: &[u8],
+    txn: Option<&StoreTxn>,
+) -> Result<StoredBlob> {
+    let hex = crate::rules::sha256_hex(bytes);
+    let content_hash = format!("sha256:{hex}");
+    let bucket_dir = paths.store_dir().join(kind_dir).join(key);
+    let dest_file = bucket_dir.join(format!("{hex}.{extension}"));
+    if dest_file.is_file() {
+        return Ok(StoredBlob {
+            store_path: dest_file,
+            content_hash,
+            reused_cache: true,
+        });
+    }
+    if let Some(txn) = txn {
+        txn.guard_path(&dest_file)?;
+    }
+    fs::create_dir_all(&bucket_dir)
+        .with_context(|| format!("failed to create store directory {}", bucket_dir.display()))?;
+    write_atomic(&dest_file, bytes)?;
+    Ok(StoredBlob {
+        store_path: dest_file,
+        content_hash,
+        reused_cache: false,
+    })
+}
+
 /// Install a local skill directory into `reality_name` (either cached in Skill Store or Editable).
 pub fn install_local_skill(
     paths: &XdgPaths,
@@ -300,7 +363,7 @@ pub fn install_local_skill(
         let entry = SkillEntry {
             name: meta.name.clone(),
             description: Some(meta.description),
-            source: SkillSource::LocalStore {
+            source: SkillSource::Manual {
                 origin: canonical_src,
                 content_hash: Some(stored.content_hash),
             },
@@ -335,6 +398,7 @@ pub fn uninstall_skill(
             anyhow::anyhow!("skill '{skill_name}' is not installed in Reality '{reality_name}'")
         })?;
     let removed = manifest.skills.remove(idx);
+    manifest.prune_unused_sources();
     manifest.save(paths)?;
     Ok(removed)
 }

@@ -1373,7 +1373,7 @@ fn init_and_adopt_into_keep_workspace_and_global_scopes_unset() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["legacy-skill"]);
+    assert_eq!(names, vec!["legacy-skill", "legacy-rule"]);
     let rules: Value = parse_json(
         &env.rlt()
             .args(["rule", "list", "--reality", "onboard", "--json"])
@@ -1438,7 +1438,10 @@ fn init_and_adopt_into_keep_workspace_and_global_scopes_unset() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["later-skill", "legacy-skill"]);
+    assert_eq!(
+        names,
+        vec!["later-skill", "legacy-skill", "later-rule", "legacy-rule"]
+    );
     let rules: Value = parse_json(
         &env.rlt()
             .args(["rule", "list", "--reality", "onboard", "--json"])

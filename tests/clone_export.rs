@@ -59,9 +59,11 @@ fn clone_creates_independent_reality_without_affecting_source_or_bound_workspace
     source.skills.push(SkillEntry {
         name: "deploy".into(),
         description: Some("Deploy helper".into()),
-        source: SkillSource::LocalStore {
+        source: SkillSource::Manual {
             origin: store_skill.clone(),
-            content_hash: Some("sha256:abc".into()),
+            content_hash: Some(
+                "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            ),
         },
         resolved_path: Some(store_skill.clone()),
     });
@@ -76,7 +78,7 @@ fn clone_creates_independent_reality_without_affecting_source_or_bound_workspace
     source.skills.push(SkillEntry {
         name: "local-only".into(),
         description: None,
-        source: SkillSource::LocalStore {
+        source: SkillSource::Manual {
             origin: reality_local_skill.clone(),
             content_hash: None,
         },
@@ -85,9 +87,11 @@ fn clone_creates_independent_reality_without_affecting_source_or_bound_workspace
     source.rules.push(RuleEntry {
         slug: "style".into(),
         description: Some("Code style".into()),
-        source: RuleSource::Store {
+        source: RuleSource::Manual {
             origin: store_rule.clone(),
-            content_hash: Some("sha256:def".into()),
+            content_hash: Some(
+                "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd".into(),
+            ),
         },
         resolved_path: Some(store_rule.clone()),
     });
@@ -154,7 +158,7 @@ fn clone_creates_independent_reality_without_affecting_source_or_bound_workspace
     derived_mut.skills.push(SkillEntry {
         name: "extra".into(),
         description: None,
-        source: SkillSource::LocalStore {
+        source: SkillSource::Manual {
             origin: extra_skill.clone(),
             content_hash: None,
         },
@@ -222,18 +226,22 @@ fn export_emits_pure_toml_to_stdout_and_supports_output_file() {
     manifest.skills.push(SkillEntry {
         name: "deploy".into(),
         description: Some("Deploy helper".into()),
-        source: SkillSource::LocalStore {
+        source: SkillSource::Manual {
             origin: local_skill.clone(),
-            content_hash: Some("sha256:111".into()),
+            content_hash: Some(
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
+            ),
         },
         resolved_path: Some(local_skill),
     });
     manifest.rules.push(RuleEntry {
         slug: "style".into(),
         description: Some("Code style".into()),
-        source: RuleSource::Store {
+        source: RuleSource::Manual {
             origin: rule_path.clone(),
-            content_hash: Some("sha256:222".into()),
+            content_hash: Some(
+                "sha256:2222222222222222222222222222222222222222222222222222222222222222".into(),
+            ),
         },
         resolved_path: Some(rule_path),
     });
@@ -269,7 +277,7 @@ fn export_emits_pure_toml_to_stdout_and_supports_output_file() {
     assert_eq!(parsed["description"].as_str(), Some("ITM workflows"));
     assert_eq!(parsed["skills"].as_array().unwrap().len(), 1);
     assert_eq!(parsed["skills"][0]["name"].as_str(), Some("deploy"));
-    assert_eq!(parsed["skills"][0]["kind"].as_str(), Some("local-store"));
+    assert_eq!(parsed["skills"][0]["kind"].as_str(), Some("manual"));
     assert_eq!(
         parsed["skills"][0]["origin"].as_str(),
         Some("local-skills/deploy")
@@ -348,9 +356,11 @@ fn export_round_trips_into_create_from_file() {
     source.skills.push(SkillEntry {
         name: "deploy".into(),
         description: Some("Deploy helper".into()),
-        source: SkillSource::LocalStore {
+        source: SkillSource::Manual {
             origin: local_skill.clone(),
-            content_hash: Some("sha256:aaa".into()),
+            content_hash: Some(
+                "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            ),
         },
         resolved_path: Some(local_skill.clone()),
     });
@@ -365,9 +375,11 @@ fn export_round_trips_into_create_from_file() {
     source.rules.push(RuleEntry {
         slug: "style".into(),
         description: Some("Code style".into()),
-        source: RuleSource::Store {
+        source: RuleSource::Manual {
             origin: rule_path.clone(),
-            content_hash: Some("sha256:bbb".into()),
+            content_hash: Some(
+                "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            ),
         },
         resolved_path: Some(rule_path),
     });
@@ -408,10 +420,10 @@ fn export_round_trips_into_create_from_file() {
         .find(|skill| skill.name == "deploy")
         .unwrap();
     match &deploy.source {
-        SkillSource::LocalStore { origin, .. } => {
+        SkillSource::Manual { origin, .. } => {
             assert_eq!(origin, &local_skill.canonicalize().unwrap());
         }
-        other => panic!("expected local-store source, got {other:?}"),
+        other => panic!("expected manual source, got {other:?}"),
     }
     assert!(deploy
         .resolved_path
@@ -594,12 +606,12 @@ name = "template"
 
 [[skills]]
 name = "helper"
-kind = "local-store"
+kind = "manual"
 origin = "{}"
 
 [[rules]]
 slug = "tone"
-kind = "store"
+kind = "manual"
 content = "# Tone v1\n"
 "##,
             raw_skill.display(),

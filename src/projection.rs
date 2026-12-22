@@ -137,26 +137,22 @@ pub fn compute_desired_rendered_files(
 
 fn resolve_skill_source(
     paths: &XdgPaths,
-    reality_name: &str,
+    _reality_name: &str,
     skill: &SkillEntry,
 ) -> Option<PathBuf> {
     if let Some(resolved) = &skill.resolved_path {
         return Some(resolved.clone());
     }
     match &skill.source {
+        crate::domain::SkillSource::Manual { origin, .. } => Some(origin.clone()),
         crate::domain::SkillSource::Editable { path } => Some(path.clone()),
-        crate::domain::SkillSource::LocalStore { .. } | crate::domain::SkillSource::Git { .. } => {
-            Some(paths.reality_skills_dir(reality_name).join(&skill.name))
+        crate::domain::SkillSource::Source { content_hash, .. } => {
+            Some(provider_store_path(paths, &skill.name, content_hash))
         }
-        crate::domain::SkillSource::Provider(provenance) => Some(provider_store_path(
-            paths,
-            &skill.name,
-            &provenance.content_hash,
-        )),
     }
 }
 
-/// Resolve the immutable Skill Store path for a provider-sourced Skill.
+/// Resolve the immutable content-addressed Skill Store path for a snapshot/source Skill.
 pub(crate) fn provider_store_path(
     paths: &XdgPaths,
     skill_name: &str,

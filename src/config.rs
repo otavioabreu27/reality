@@ -110,6 +110,16 @@ impl XdgPaths {
         self.data_dir.join(UPDATE_LOCK_FILE_NAME)
     }
 
+    /// Shared external Source registry directory (`$XDG_DATA_HOME/reality/sources`).
+    pub fn sources_dir(&self) -> PathBuf {
+        self.data_dir.join("sources")
+    }
+
+    /// Shared external Source registry/latest state file.
+    pub fn source_registry_file(&self) -> PathBuf {
+        self.sources_dir().join("registry.json")
+    }
+
     /// Ensure core data directories exist on disk.
     pub fn ensure_dirs(&self) -> Result<()> {
         for dir in [

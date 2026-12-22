@@ -104,7 +104,7 @@ fn export_emits_portable_reality_manifest_without_runtime_or_cache_fields() {
 
     let skills = parsed["skills"].as_array().expect("skills array");
     let local = find_entry(skills, "name", "local-skill");
-    assert_eq!(local["kind"].as_str(), Some("local-store"));
+    assert_eq!(local["kind"].as_str(), Some("manual"));
     assert_eq!(local["origin"].as_str(), Some("skills/local"));
     assert!(local["content_hash"]
         .as_str()
@@ -117,7 +117,7 @@ fn export_emits_portable_reality_manifest_without_runtime_or_cache_fields() {
 
     let rules = parsed["rules"].as_array().expect("rules array");
     let stored = find_entry(rules, "slug", "stored");
-    assert_eq!(stored["kind"].as_str(), Some("store"));
+    assert_eq!(stored["kind"].as_str(), Some("manual"));
     assert_eq!(
         stored["content"].as_str(),
         Some("# Stored Rule\n\nStored body\n")
@@ -256,7 +256,7 @@ description = "Team reality"
 [[skills]]
 name = "local-skill"
 description = "Local skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[skills]]
@@ -268,7 +268,7 @@ path = "skills/edit"
 [[rules]]
 slug = "inline"
 description = "Inline rule"
-kind = "store"
+kind = "manual"
 content = "# Inline Rule\n\nAlways check tests.\n"
 
 [[rules]]
@@ -507,32 +507,32 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
         ),
         (
             "empty-rule-slug",
-            "name = \"empty-rule-slug\"\n\n[[rules]]\nslug = \"\"\nkind = \"store\"\ncontent = \"# Rule\\n\"\n",
+            "name = \"empty-rule-slug\"\n\n[[rules]]\nslug = \"\"\nkind = \"manual\"\ncontent = \"# Rule\\n\"\n",
             &["empty slug"],
         ),
         (
             "duplicate-rule",
-            "name = \"duplicate-rule\"\n\n[[rules]]\nslug = \"dup\"\nkind = \"store\"\ncontent = \"# One\\n\"\n\n[[rules]]\nslug = \"dup\"\nkind = \"store\"\ncontent = \"# Two\\n\"\n",
+            "name = \"duplicate-rule\"\n\n[[rules]]\nslug = \"dup\"\nkind = \"manual\"\ncontent = \"# One\\n\"\n\n[[rules]]\nslug = \"dup\"\nkind = \"manual\"\ncontent = \"# Two\\n\"\n",
             &["duplicate rule"],
         ),
         (
             "incomplete-git",
-            "name = \"incomplete-git\"\n\n[[skills]]\nname = \"git-skill\"\nkind = \"git\"\n",
-            &["git-skill", "url"],
+            "name = \"incomplete-git\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\n",
+            &["source 's'", "url"],
         ),
         (
             "empty-git-url",
-            "name = \"empty-git-url\"\n\n[[skills]]\nname = \"git-skill\"\nkind = \"git\"\nurl = \"\"\n",
-            &["git-skill", "url"],
+            "name = \"empty-git-url\"\n\n[[sources]]\nid = \"s\"\nkind = \"git\"\nurl = \"\"\n",
+            &["url"],
         ),
         (
             "missing-local-store",
-            "name = \"missing-local-store\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"local-store\"\norigin = \"skills/does-not-exist\"\n",
+            "name = \"missing-local-store\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"manual\"\norigin = \"skills/does-not-exist\"\n",
             &["ghost", "does-not-exist"],
         ),
         (
             "missing-local-origin",
-            "name = \"missing-local-origin\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"local-store\"\n",
+            "name = \"missing-local-origin\"\n\n[[skills]]\nname = \"ghost\"\nkind = \"manual\"\n",
             &["ghost", "origin"],
         ),
         (
@@ -547,17 +547,17 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
         ),
         (
             "stored-rule-missing-content",
-            "name = \"stored-rule-missing-content\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"store\"\n",
+            "name = \"stored-rule-missing-content\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"manual\"\n",
             &["bad", "content"],
         ),
         (
             "stored-rule-empty-content",
-            "name = \"stored-rule-empty-content\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"store\"\ncontent = \"\"\n",
+            "name = \"stored-rule-empty-content\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"manual\"\ncontent = \"\"\n",
             &["bad", "content"],
         ),
         (
             "rule-ambiguous",
-            "name = \"rule-ambiguous\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"store\"\ncontent = \"# Inline\\n\"\npath = \"rules/does-not-exist.md\"\n",
+            "name = \"rule-ambiguous\"\n\n[[rules]]\nslug = \"bad\"\nkind = \"manual\"\ncontent = \"# Inline\\n\"\npath = \"rules/does-not-exist.md\"\n",
             &["bad", "path"],
         ),
         (
@@ -574,6 +574,16 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
             "legacy-skill-kind-store",
             "name = \"legacy-skill-kind-store\"\n\n[[skills]]\nname = \"stub\"\nkind = \"store\"\norigin = \"skills/ok\"\n",
             &["stub", "store"],
+        ),
+        (
+            "legacy-skill-kind-git",
+            "name = \"legacy-skill-kind-git\"\n\n[[skills]]\nname = \"stub\"\nkind = \"git\"\nurl = \"https://example.com/repo.git\"\n",
+            &["stub", "git"],
+        ),
+        (
+            "legacy-skill-kind-provider",
+            "name = \"legacy-skill-kind-provider\"\n\n[[skills]]\nname = \"stub\"\nkind = \"provider\"\nprovider = \"skillmd\"\nlocator = \"a/b\"\n",
+            &["stub", "provider"],
         ),
         (
             "legacy-rule-kind-stored",
@@ -612,17 +622,17 @@ fn create_from_manifest_rejects_invalid_manifests_without_partial_reality() {
         ),
         (
             "unknown-skill-resolved-path",
-            "name = \"unknown-skill-resolved-path\"\n\n[[skills]]\nname = \"stub\"\nkind = \"git\"\nurl = \"https://example.com/repo.git\"\ncommit = \"deadbeef\"\nresolved_path = \"/tmp/store/stub\"\n",
+            "name = \"unknown-skill-resolved-path\"\n\n[[skills]]\nname = \"stub\"\nkind = \"manual\"\norigin = \"skills/ok\"\nresolved_path = \"/tmp/store/stub\"\n",
             &["stub", "resolved_path"],
         ),
         (
             "unknown-rule-created-at",
-            "name = \"unknown-rule-created-at\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"store\"\ncontent = \"# Stub\\n\"\ncreated_at = \"2020-01-01T00:00:00Z\"\n",
+            "name = \"unknown-rule-created-at\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"manual\"\ncontent = \"# Stub\\n\"\ncreated_at = \"2020-01-01T00:00:00Z\"\n",
             &["stub", "created_at"],
         ),
         (
             "unknown-rule-field",
-            "name = \"unknown-rule-field\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"store\"\ncontent = \"# Stub\\n\"\nextra = \"nope\"\n",
+            "name = \"unknown-rule-field\"\n\n[[rules]]\nslug = \"stub\"\nkind = \"manual\"\ncontent = \"# Stub\\n\"\nextra = \"nope\"\n",
             &["stub", "extra"],
         ),
     ];
@@ -694,7 +704,7 @@ fn create_from_manifest_accepts_absolute_paths() {
 
 [[skills]]
 name = "abs-local"
-kind = "local-store"
+kind = "manual"
 origin = "{}"
 
 [[skills]]
@@ -765,7 +775,7 @@ fn local_and_editable_skills_validate_package_and_derive_description() {
 
 [[skills]]
 name = "local-skill"
-kind = "local-store"
+kind = "manual"
 origin = "{}"
 
 [[skills]]
@@ -807,7 +817,7 @@ path = "{}"
     // Missing SKILL.md is rejected for both local-store and editable Skills.
     let missing_dir = project.join("skills/missing-md");
     fs::create_dir_all(&missing_dir).unwrap();
-    for (kind, field) in [("local-store", "origin"), ("editable", "path")] {
+    for (kind, field) in [("manual", "origin"), ("editable", "path")] {
         let reality = format!("missing-md-{kind}");
         let manifest = project.join(format!("{reality}.toml"));
         write_manifest(
@@ -834,7 +844,7 @@ path = "{}"
         "---\nname: bad-frontmatter\n---\n\nMissing description.\n",
     )
     .unwrap();
-    for (kind, field) in [("local-store", "origin"), ("editable", "path")] {
+    for (kind, field) in [("manual", "origin"), ("editable", "path")] {
         let reality = format!("bad-frontmatter-{kind}");
         let manifest = project.join(format!("{reality}.toml"));
         write_manifest(
@@ -861,7 +871,7 @@ path = "{}"
         "Mismatch description",
         "# Mismatch",
     );
-    for (kind, field) in [("local-store", "origin"), ("editable", "path")] {
+    for (kind, field) in [("manual", "origin"), ("editable", "path")] {
         let reality = format!("mismatch-{kind}");
         let manifest = project.join(format!("{reality}.toml"));
         write_manifest(
@@ -900,7 +910,7 @@ fn make_monorepo(env: &TestEnv) -> (std::path::PathBuf, String, String) {
 #[test]
 fn create_from_manifest_fetches_multiple_skills_from_one_repo_with_single_fetch() {
     let env = TestEnv::new();
-    let (repo, c1, _c2) = make_monorepo(&env);
+    let (repo, _c1, _c2) = make_monorepo(&env);
     let url = format!("file://{}", repo.display());
     let project = env.workspaces_root.join("git-project");
     fs::create_dir_all(&project).unwrap();
@@ -910,19 +920,21 @@ fn create_from_manifest_fetches_multiple_skills_from_one_repo_with_single_fetch(
         &format!(
             r#"name = "mono-git"
 
-[[skills]]
-name = "alpha"
+[[sources]]
+id = "mono"
 kind = "git"
 url = "{url}"
-subpath = "skills/alpha"
-commit = "{c1}"
+git_ref = "v1"
+
+[[skills]]
+name = "alpha"
+kind = "source"
+source = "mono"
 
 [[skills]]
 name = "beta"
-kind = "git"
-url = "{url}"
-subpath = "skills/beta"
-commit = "{c1}"
+kind = "source"
+source = "mono"
 "#
         ),
     );
@@ -990,26 +1002,30 @@ commit = "{c1}"
 }
 
 #[test]
-fn manifest_git_import_prefers_commit_then_ref_then_default_branch() {
+fn manifest_git_import_resolves_ref_or_default_branch_and_latest_revision() {
     let env = TestEnv::new();
     let (repo, c1, c2) = make_monorepo(&env);
     let url = format!("file://{}", repo.display());
     let project = env.workspaces_root.join("ref-project");
     fs::create_dir_all(&project).unwrap();
 
-    let write_and_create = |name: &str, fields: &str| {
+    let write_and_create = |name: &str, source_fields: &str| {
         let manifest = project.join(format!("{name}.toml"));
         write_manifest(
             &manifest,
             &format!(
                 r#"name = "{name}"
 
-[[skills]]
-name = "alpha"
+[[sources]]
+id = "src"
 kind = "git"
 url = "{url}"
-subpath = "skills/alpha"
-{fields}
+{source_fields}
+
+[[skills]]
+name = "alpha"
+kind = "source"
+source = "src"
 "#
             ),
         );
@@ -1019,15 +1035,15 @@ subpath = "skills/alpha"
             .success();
     };
 
-    // commit takes precedence over git_ref.
+    // Tag ref resolves to v1.
+    write_and_create("tag-only", "git_ref = \"v1\"\ncomponents = [\"alpha\"]");
+    // Branch ref resolves latest branch tip (v2).
     write_and_create(
-        "commit-wins",
-        &format!("commit = \"{c1}\"\ngit_ref = \"main\""),
+        "branch-main",
+        "git_ref = \"main\"\ncomponents = [\"alpha\"]",
     );
-    // git_ref only resolves tag/branch.
-    write_and_create("tag-only", "git_ref = \"v1\"");
-    // Neither resolves the repository default branch.
-    write_and_create("default-branch", "");
+    // No ref resolves the repository default branch (v2).
+    write_and_create("default-branch", "components = [\"alpha\"]");
 
     let check_projection = |reality: &str, expected: &str| {
         let ws = env.create_git_workspace(&format!("ws-{reality}"));
@@ -1042,31 +1058,41 @@ subpath = "skills/alpha"
             "reality {reality} should contain {expected}: {content}"
         );
     };
-    check_projection("commit-wins", "# Alpha v1");
     check_projection("tag-only", "# Alpha v1");
+    check_projection("branch-main", "# Alpha v2");
     check_projection("default-branch", "# Alpha v2");
 
-    // Check internal resolved commits and exported portable metadata.
-    let commit_wins_manifest =
-        fs::read_to_string(env.reality_manifest_path("commit-wins")).unwrap();
-    assert!(commit_wins_manifest.contains(&format!("commit = \"{c1}\"")));
-    assert!(commit_wins_manifest.contains("git_ref = \"main\""));
+    // Internal manifests record resolved revisions; portable exports carry no pins.
+    let tag_manifest = parse_toml_file(&env.reality_manifest_path("tag-only"));
+    assert_eq!(
+        tag_manifest["skills"][0]["source"]["revision"].as_str(),
+        Some(c1.as_str())
+    );
+    let tag_source = &tag_manifest["sources"][0];
+    assert_eq!(tag_source["git_ref"].as_str(), Some("v1"));
+    assert_eq!(tag_source["components"][0].as_str(), Some("alpha"));
+    let default_manifest = parse_toml_file(&env.reality_manifest_path("default-branch"));
+    assert_eq!(
+        default_manifest["skills"][0]["source"]["revision"].as_str(),
+        Some(c2.as_str())
+    );
 
-    let exported = env.rlt().args(["export", "commit-wins"]).assert().success();
+    let exported = env.rlt().args(["export", "tag-only"]).assert().success();
     let parsed: toml::Value =
         toml::from_str(&String::from_utf8(exported.get_output().stdout.clone()).unwrap()).unwrap();
+    let source = &parsed["sources"][0];
+    assert_eq!(source["kind"].as_str(), Some("git"));
+    assert_eq!(source["url"].as_str(), Some(url.as_str()));
+    assert_eq!(source["git_ref"].as_str(), Some("v1"));
+    assert_eq!(source["components"][0].as_str(), Some("alpha"));
+    assert!(source.get("commit").is_none());
+    assert!(source.get("content_hash").is_none());
     let skill = &parsed["skills"][0];
-    assert_eq!(skill["kind"].as_str(), Some("git"));
-    assert_eq!(skill["url"].as_str(), Some(url.as_str()));
-    assert_eq!(skill["subpath"].as_str(), Some("skills/alpha"));
-    assert_eq!(skill["git_ref"].as_str(), Some("main"));
-    assert_eq!(skill["commit"].as_str(), Some(c1.as_str()));
-    assert!(skill["content_hash"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
+    assert_eq!(skill["kind"].as_str(), Some("source"));
+    assert_eq!(skill["source"].as_str(), Some("src"));
+    assert!(skill.get("commit").is_none());
+    assert!(skill.get("content_hash").is_none());
 
-    // Default-branch import locked the resolved commit and omitted git_ref.
     let default_export = env
         .rlt()
         .args(["export", "default-branch"])
@@ -1075,67 +1101,48 @@ subpath = "skills/alpha"
     let default_parsed: toml::Value =
         toml::from_str(&String::from_utf8(default_export.get_output().stdout.clone()).unwrap())
             .unwrap();
-    assert_eq!(
-        default_parsed["skills"][0]["commit"].as_str(),
-        Some(c2.as_str())
-    );
-    assert!(default_parsed["skills"][0].get("git_ref").is_none());
+    assert!(default_parsed["sources"][0].get("git_ref").is_none());
+    assert!(default_parsed["sources"][0].get("commit").is_none());
 }
 
 #[test]
-fn manifest_git_import_reuses_offline_cache_for_commit_ref_and_head() {
+fn manifest_git_import_reuses_offline_shared_cache_for_commit_ref_and_head() {
     let env = TestEnv::new();
     let (repo, c1, c2) = make_monorepo(&env);
     let url = format!("file://{}", repo.display());
     let project = env.workspaces_root.join("offline-project");
     fs::create_dir_all(&project).unwrap();
 
-    let pin_manifest = project.join("pin.toml");
-    write_manifest(
-        &pin_manifest,
-        &format!(
-            r#"name = "pin-online"
+    let make_manifest = |name: &str, source_fields: &str| {
+        let path = project.join(format!("{name}.toml"));
+        write_manifest(
+            &path,
+            &format!(
+                r#"name = "{name}"
+
+[[sources]]
+id = "src"
+kind = "git"
+url = "{url}"
+{source_fields}
 
 [[skills]]
 name = "alpha"
-kind = "git"
-url = "{url}"
-subpath = "skills/alpha"
-commit = "{c1}"
+kind = "source"
+source = "src"
 "#
-        ),
+            ),
+        );
+        path
+    };
+    let commit_manifest = make_manifest(
+        "commit-online",
+        &format!("git_ref = \"{c1}\"\ncomponents = [\"alpha\"]"),
     );
-    let ref_manifest = project.join("ref.toml");
-    write_manifest(
-        &ref_manifest,
-        &format!(
-            r#"name = "ref-online"
+    let ref_manifest = make_manifest("ref-online", "git_ref = \"v1\"\ncomponents = [\"alpha\"]");
+    let head_manifest = make_manifest("head-online", "components = [\"alpha\"]");
 
-[[skills]]
-name = "alpha"
-kind = "git"
-url = "{url}"
-subpath = "skills/alpha"
-git_ref = "v1"
-"#
-        ),
-    );
-    let head_manifest = project.join("head.toml");
-    write_manifest(
-        &head_manifest,
-        &format!(
-            r#"name = "head-online"
-
-[[skills]]
-name = "alpha"
-kind = "git"
-url = "{url}"
-subpath = "skills/alpha"
-"#
-        ),
-    );
-
-    for manifest in [&pin_manifest, &ref_manifest, &head_manifest] {
+    for manifest in [&commit_manifest, &ref_manifest, &head_manifest] {
         env.rlt()
             .args(["create", "--from-file", manifest.to_str().unwrap()])
             .assert()
@@ -1145,36 +1152,22 @@ subpath = "skills/alpha"
     // Delete the upstream repository to simulate a completely offline machine.
     fs::remove_dir_all(&repo).unwrap();
 
-    env.rlt()
-        .args([
-            "create",
-            "--from-file",
-            pin_manifest.to_str().unwrap(),
-            "--name",
-            "pin-offline",
-        ])
-        .assert()
-        .success();
-    env.rlt()
-        .args([
-            "create",
-            "--from-file",
-            ref_manifest.to_str().unwrap(),
-            "--name",
-            "ref-offline",
-        ])
-        .assert()
-        .success();
-    env.rlt()
-        .args([
-            "create",
-            "--from-file",
-            head_manifest.to_str().unwrap(),
-            "--name",
-            "head-offline",
-        ])
-        .assert()
-        .success();
+    for (source, target) in [
+        (&commit_manifest, "commit-offline"),
+        (&ref_manifest, "ref-offline"),
+        (&head_manifest, "head-offline"),
+    ] {
+        env.rlt()
+            .args([
+                "create",
+                "--from-file",
+                source.to_str().unwrap(),
+                "--name",
+                target,
+            ])
+            .assert()
+            .success();
+    }
 
     let assert_content = |reality: &str, expected: &str| {
         let ws = env.create_git_workspace(&format!("ws-{reality}"));
@@ -1186,15 +1179,21 @@ subpath = "skills/alpha"
         let content = fs::read_to_string(ws.join(".agents/skills/alpha/SKILL.md")).unwrap();
         assert!(content.contains(expected), "{reality}: {content}");
     };
-    assert_content("pin-offline", "# Alpha v1");
+    assert_content("commit-offline", "# Alpha v1");
     assert_content("ref-offline", "# Alpha v1");
     assert_content("head-offline", "# Alpha v2");
 
-    let pin_export = env.rlt().args(["export", "pin-offline"]).assert().success();
-    let pin: toml::Value =
-        toml::from_str(&String::from_utf8(pin_export.get_output().stdout.clone()).unwrap())
-            .unwrap();
-    assert_eq!(pin["skills"][0]["commit"].as_str(), Some(c1.as_str()));
+    let commit_internal = parse_toml_file(&env.reality_manifest_path("commit-offline"));
+    assert_eq!(
+        commit_internal["skills"][0]["source"]["revision"].as_str(),
+        Some(c1.as_str())
+    );
+    let head_internal = parse_toml_file(&env.reality_manifest_path("head-offline"));
+    assert_eq!(
+        head_internal["skills"][0]["source"]["revision"].as_str(),
+        Some(c2.as_str())
+    );
+    // Portable export remains pin-free: source declarations record only the ref selector.
     let head_export = env
         .rlt()
         .args(["export", "head-offline"])
@@ -1203,13 +1202,14 @@ subpath = "skills/alpha"
     let head: toml::Value =
         toml::from_str(&String::from_utf8(head_export.get_output().stdout.clone()).unwrap())
             .unwrap();
-    assert_eq!(head["skills"][0]["commit"].as_str(), Some(c2.as_str()));
+    assert!(head["sources"][0].get("commit").is_none());
+    assert!(head["skills"][0].get("commit").is_none());
 }
 
 #[test]
 fn manifest_git_import_errors_leave_no_partial_reality() {
     let env = TestEnv::new();
-    let (repo, c1, _c2) = make_monorepo(&env);
+    let (repo, _c1, _c2) = make_monorepo(&env);
     let url = format!("file://{}", repo.display());
     let project = env.workspaces_root.join("git-errors");
     fs::create_dir_all(&project).unwrap();
@@ -1226,27 +1226,26 @@ fn manifest_git_import_errors_leave_no_partial_reality() {
             format!(
                 r#"name = "missing-skill"
 
-[[skills]]
-name = "does-not-exist"
+[[sources]]
+id = "src"
 kind = "git"
 url = "{url}"
-subpath = "skills/alpha"
-commit = "{c1}"
+components = ["does-not-exist"]
 "#
             ),
-            &["does-not-exist", "Available skills"],
+            &["does-not-exist", "Available components"],
         ),
         (
             "bad-subpath",
             format!(
                 r#"name = "bad-subpath"
 
-[[skills]]
-name = "alpha"
+[[sources]]
+id = "src"
 kind = "git"
 url = "{url}"
 subpath = "skills/nope"
-commit = "{c1}"
+components = ["alpha"]
 "#
             ),
             &["skills/nope"],
@@ -1256,28 +1255,28 @@ commit = "{c1}"
             format!(
                 r#"name = "bad-ref"
 
-[[skills]]
-name = "alpha"
+[[sources]]
+id = "src"
 kind = "git"
 url = "{url}"
-subpath = "skills/alpha"
 git_ref = "no-such-ref"
+components = ["alpha"]
 "#
             ),
             &["no-such-ref"],
         ),
         (
             "bad-url",
-            r#"name = "bad-url"
+            format!(
+                r#"name = "bad-url"
 
-[[skills]]
-name = "alpha"
+[[sources]]
+id = "src"
 kind = "git"
 url = "file:///definitely/missing/repo.git"
-subpath = "skills/alpha"
-commit = "deadbeef"
+components = ["alpha"]
 "#
-            .to_string(),
+            ),
             &["missing/repo.git"],
         ),
         (
@@ -1285,24 +1284,26 @@ commit = "deadbeef"
             format!(
                 r#"name = "partial-after-local"
 
+[[sources]]
+id = "src"
+kind = "git"
+url = "{url}"
+git_ref = "v1"
+
 [[skills]]
 name = "local-skill"
-kind = "local-store"
+kind = "manual"
 origin = "skills/local"
 
 [[skills]]
 name = "alpha"
-kind = "git"
-url = "{url}"
-subpath = "skills/alpha"
-commit = "{c1}"
+kind = "source"
+source = "src"
 
 [[skills]]
 name = "ghost"
-kind = "git"
-url = "{url}"
-subpath = "skills/alpha"
-commit = "{c1}"
+kind = "source"
+source = "src"
 "#
             ),
             &["ghost"],
@@ -1365,7 +1366,7 @@ fn portable_manifest_round_trips_full_reality_with_projections() {
         "Git skill",
         "# Git Skill v1",
     );
-    let c1 = commit_all(&env, &repo, "v1");
+    let _c1 = commit_all(&env, &repo, "v1");
     env.git(&repo, &["tag", "v1"]);
     let base_url = format!("file://{}", remotes.display());
 
@@ -1458,13 +1459,24 @@ fn portable_manifest_round_trips_full_reality_with_projections() {
     let parsed: toml::Value = toml::from_str(&exported).unwrap();
     assert_eq!(parsed["name"].as_str(), Some("source"));
     assert_eq!(parsed["description"].as_str(), Some("Source reality"));
+    let sources = parsed["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["kind"].as_str(), Some("git"));
+    assert_eq!(
+        sources[0]["url"].as_str(),
+        Some(format!("file://{}", repo.display()).as_str())
+    );
+    assert_eq!(sources[0]["git_ref"].as_str(), Some("v1"));
+    assert!(sources[0].get("commit").is_none());
+    let source_id = sources[0]["id"].as_str().unwrap();
     let skills = parsed["skills"].as_array().unwrap();
     let git = find_entry(skills, "name", "git-skill");
-    assert_eq!(git["kind"].as_str(), Some("git"));
-    assert_eq!(git["subpath"].as_str(), Some("skills/git-skill"));
-    assert_eq!(git["git_ref"].as_str(), Some("v1"));
-    assert_eq!(git["commit"].as_str(), Some(c1.as_str()));
-    assert!(git["content_hash"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(git["kind"].as_str(), Some("source"));
+    assert_eq!(git["source"].as_str(), Some(source_id));
+    assert!(git.get("subpath").is_none());
+    assert!(git.get("git_ref").is_none());
+    assert!(git.get("commit").is_none());
+    assert!(git.get("content_hash").is_none());
     assert_eq!(
         find_entry(skills, "name", "local-skill")["origin"].as_str(),
         Some("skills/local")
@@ -1558,16 +1570,18 @@ fn manifest_git_import_expands_shorthand_url_and_honors_description_override() {
     let manifest_path = project.join("reality.toml");
     write_manifest(
         &manifest_path,
-        &format!(
-            r#"name = "shorthand"
+        r#"name = "shorthand"
+
+[[sources]]
+id = "src"
+kind = "git"
+url = "acme/shorthand"
 
 [[skills]]
 name = "shorthand-skill"
-kind = "git"
-url = "acme/shorthand"
-commit = "{c1}"
-"#
-        ),
+kind = "source"
+source = "src"
+"#,
     );
 
     env.rlt()
@@ -1582,6 +1596,11 @@ commit = "{c1}"
         .assert()
         .success();
 
+    let runtime = parse_toml_file(&env.reality_manifest_path("shorthand"));
+    assert_eq!(
+        runtime["skills"][0]["source"]["revision"].as_str(),
+        Some(c1.as_str())
+    );
     let exported = env.rlt().args(["export", "shorthand"]).assert().success();
     let parsed: toml::Value =
         toml::from_str(&String::from_utf8(exported.get_output().stdout.clone()).unwrap()).unwrap();
@@ -1589,17 +1608,17 @@ commit = "{c1}"
         parsed["description"].as_str(),
         Some("Overridden description")
     );
-    let skill = &parsed["skills"][0];
-    assert_eq!(skill["kind"].as_str(), Some("git"));
+    let source = &parsed["sources"][0];
+    assert_eq!(source["kind"].as_str(), Some("git"));
     assert_eq!(
-        skill["url"].as_str(),
+        source["url"].as_str(),
         Some(format!("file://{}", repo.display()).as_str())
     );
+    assert!(source.get("git_ref").is_none());
+    assert!(source.get("commit").is_none());
+    let skill = &parsed["skills"][0];
+    assert_eq!(skill["kind"].as_str(), Some("source"));
     assert!(skill.get("subpath").is_none());
-    assert_eq!(skill["commit"].as_str(), Some(c1.as_str()));
-    assert!(skill.get("git_ref").is_none());
-    assert!(skill["content_hash"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
+    assert!(skill.get("commit").is_none());
+    assert!(skill.get("content_hash").is_none());
 }

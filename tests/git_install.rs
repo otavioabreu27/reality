@@ -87,8 +87,10 @@ fn single_skill_repo_auto_installs_and_locks_commit_and_hash() {
     env.assert_git_clean(&ws);
 
     let manifest = fs::read_to_string(env.reality_manifest_path("dev")).unwrap();
-    assert!(manifest.contains(&format!("commit = \"{commit}\"")));
+    assert!(manifest.contains("[[sources]]"));
     assert!(manifest.contains("kind = \"git\""));
+    assert!(manifest.contains(&format!("revision = \"{commit}\"")));
+    assert!(manifest.contains("kind = \"source\""));
     assert!(manifest.contains("content_hash = \"sha256:"));
 
     // Verify `rlt packages --json` exposes git source metadata.
@@ -520,7 +522,7 @@ fn update_fetches_newer_commit_and_propagates_to_all_bound_workspaces() {
 }
 
 #[test]
-fn update_leaves_sha_pinned_skill_unchanged() {
+fn update_reports_sha_ref_at_same_commit_up_to_date() {
     let env = TestEnv::new();
     let remotes = make_remotes_root(&env);
     let repo_dir = remotes.join("acme").join("pinned-skill");
@@ -560,7 +562,7 @@ fn update_leaves_sha_pinned_skill_unchanged() {
     assert!(upd_out.status.success());
     let report: Value = serde_json::from_slice(&upd_out.stdout).expect("parse json");
     assert_eq!(report["updated_count"], 0);
-    assert_eq!(report["items"][0]["status"], "pinned");
+    assert_eq!(report["items"][0]["status"], "up-to-date");
     assert_eq!(report["items"][0]["old_commit"], c1);
     assert_eq!(report["items"][0]["new_commit"], c1);
 
