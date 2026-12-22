@@ -17,10 +17,14 @@ use crate::domain::ProviderProvenance;
 use crate::provider::http::{self, HttpResponse};
 use crate::provider::{
     create_staging_dir, validate_package_path, ProviderPackage, ProviderRequest,
-    SkillProviderAdapter, DEFAULT_SKILLMD_API_BASE, MAX_PACKAGE_FILES, MAX_PACKAGE_TOTAL_BYTES,
-    SKILLMD_PROVIDER_ID,
+    SkillProviderAdapter, MAX_PACKAGE_FILES, MAX_PACKAGE_TOTAL_BYTES,
 };
 use crate::store::{compute_dir_hash, validate_skill_dir};
+
+/// SkillMD provider id.
+pub(crate) const SKILLMD_PROVIDER_ID: &str = "skillmd";
+/// Default SkillMD API base URL; overridden in tests via `RLT_SKILLMD_API_BASE`.
+pub(crate) const DEFAULT_SKILLMD_API_BASE: &str = "https://api.skillmd.com";
 
 const MAX_METADATA_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BUNDLE_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -48,30 +52,30 @@ impl SkillProviderAdapter for SkillmdProvider {
     fn resolve(&self, request: &ProviderRequest<'_>) -> Result<ProviderPackage> {
         let base = skillmd_api_base();
         let locator = &request.locator;
-        let locator_text = locator.as_string();
+        let locator_text = locator.to_string();
         let owner = &locator.owner;
         let name = &locator.name;
 
         // 1. Fetch rich metadata (safety verdict, flags, provenance, dependencies).
         let metadata_url = format!("{base}/api/skills/{owner}/{name}");
-        let metadata_response = http::get(&metadata_url, MAX_METADATA_RESPONSE_BYTES)
-            .with_context(|| format!("failed to fetch SkillMD metadata for '{locator_text}'"))?;
-        check_http_status(
-            &metadata_response,
+        let metadata_body = get_checked(
+            &metadata_url,
+            MAX_METADATA_RESPONSE_BYTES,
             &format!("SkillMD metadata for '{locator_text}'"),
         )?;
-        let metadata = parse_metadata(&metadata_response.body, &locator_text)?;
+        let metadata = parse_metadata(&metadata_body, &locator_text)?;
 
         // 2. Fetch the full package bundle JSON.
         let bundle_url = format!("{base}/api/skills/{owner}/{name}/bundle?format=json");
-        let bundle_response = http::get(&bundle_url, MAX_BUNDLE_RESPONSE_BYTES)
-            .with_context(|| format!("failed to fetch SkillMD bundle for '{locator_text}'"))?;
-        check_http_status(
-            &bundle_response,
+        let bundle_body = get_checked(
+            &bundle_url,
+            MAX_BUNDLE_RESPONSE_BYTES,
             &format!("SkillMD bundle for '{locator_text}'"),
         )?;
-        let bundle: RawBundle = serde_json::from_slice(&bundle_response.body).with_context(|| {
-            format!("malformed SkillMD bundle for '{locator_text}': expected JSON with a files array")
+        let bundle: RawBundle = serde_json::from_slice(&bundle_body).with_context(|| {
+            format!(
+                "malformed SkillMD bundle for '{locator_text}': expected JSON with a files array"
+            )
         })?;
 
         if bundle.files.len() > MAX_PACKAGE_FILES {
@@ -135,18 +139,13 @@ impl SkillProviderAdapter for SkillmdProvider {
                     &locator_text,
                     &mut manifest_files,
                 )?;
-                let response = http::get(&url, MAX_FILE_RESPONSE_BYTES).with_context(|| {
-                    format!(
-                        "failed to fetch SkillMD file '{}' for '{locator_text}'",
-                        file.path
-                    )
-                })?;
-                check_http_status(
-                    &response,
+                let body = get_checked(
+                    &url,
+                    MAX_FILE_RESPONSE_BYTES,
                     &format!("SkillMD file '{}' for '{locator_text}'", file.path),
                 )?;
                 (
-                    response.body,
+                    body,
                     file.sha256.clone().or(manifest_sha),
                     file.size_bytes.or(manifest_size),
                 )
@@ -223,6 +222,13 @@ impl SkillProviderAdapter for SkillmdProvider {
             staging,
         })
     }
+}
+
+fn get_checked(url: &str, max_body_bytes: usize, label: &str) -> Result<Vec<u8>> {
+    let response =
+        http::get(url, max_body_bytes).with_context(|| format!("failed to fetch {label}"))?;
+    check_http_status(&response, label)?;
+    Ok(response.body)
 }
 
 fn check_http_status(response: &HttpResponse, label: &str) -> Result<()> {
@@ -322,11 +328,18 @@ fn parse_metadata(body: &[u8], locator: &str) -> Result<MetadataSnapshot> {
         .commit_sha
         .or_else(|| fallback.and_then(|p| p.commit_sha.clone()));
     let dependencies = parse_dependencies(raw.deps.as_ref(), locator)?;
+    let security_flags = raw
+        .security_flags
+        .unwrap_or_default()
+        .into_iter()
+        .map(|flag| flag.trim().to_string())
+        .filter(|flag| !flag.is_empty())
+        .collect();
     Ok(MetadataSnapshot {
         license,
         verified: raw.verified.unwrap_or(false),
         ai_audit_verdict: raw.ai_audit_verdict,
-        security_flags: raw.security_flags.unwrap_or_default(),
+        security_flags,
         source_repo,
         commit_sha,
         dependencies,
@@ -422,6 +435,22 @@ struct RawBundleFile {
     symlink: Option<serde_json::Value>,
 }
 
+impl RawBundleFile {
+    fn first_url(&self) -> Option<&str> {
+        [
+            self.url.as_deref(),
+            self.source_url.as_deref(),
+            self.file_url.as_deref(),
+            self.content_url.as_deref(),
+            self.download_url.as_deref(),
+            self.raw_url.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
+}
+
 fn resolve_remote_file(
     file: &RawBundleFile,
     base: &str,
@@ -430,33 +459,24 @@ fn resolve_remote_file(
     locator: &str,
     manifest_files: &mut Option<Vec<RawBundleFile>>,
 ) -> Result<(String, Option<String>, Option<u64>)> {
-    let direct_url = file
-        .url
-        .clone()
-        .or_else(|| file.source_url.clone())
-        .or_else(|| file.file_url.clone())
-        .or_else(|| file.content_url.clone())
-        .or_else(|| file.download_url.clone())
-        .or_else(|| file.raw_url.clone());
-    if let Some(url) = direct_url {
+    if let Some(url) = file.first_url() {
         if url.trim().is_empty() {
             bail!(
                 "malformed SkillMD bundle for '{locator}': file '{}' has an empty file URL",
                 file.path
             );
         }
-        return Ok((resolve_file_url(base, &url), None, None));
+        return Ok((resolve_file_url(base, url), None, None));
     }
 
     if manifest_files.is_none() {
         let manifest_url = format!("{base}/api/skills/{owner}/{name}/bundle?format=manifest");
-        let response = http::get(&manifest_url, MAX_MANIFEST_RESPONSE_BYTES)
-            .with_context(|| format!("failed to fetch SkillMD bundle manifest for '{locator}'"))?;
-        check_http_status(
-            &response,
+        let manifest_body = get_checked(
+            &manifest_url,
+            MAX_MANIFEST_RESPONSE_BYTES,
             &format!("SkillMD bundle manifest for '{locator}'"),
         )?;
-        let manifest: RawBundle = serde_json::from_slice(&response.body).with_context(|| {
+        let manifest: RawBundle = serde_json::from_slice(&manifest_body).with_context(|| {
             format!("malformed SkillMD bundle manifest for '{locator}': expected JSON with a files array")
         })?;
         *manifest_files = Some(manifest.files);
@@ -471,20 +491,12 @@ fn resolve_remote_file(
                 file.path
             )
         })?;
-    let url = entry
-        .url
-        .clone()
-        .or_else(|| entry.source_url.clone())
-        .or_else(|| entry.file_url.clone())
-        .or_else(|| entry.content_url.clone())
-        .or_else(|| entry.download_url.clone())
-        .or_else(|| entry.raw_url.clone())
-        .ok_or_else(|| {
-            anyhow!(
-                "malformed SkillMD bundle manifest for '{locator}': file '{}' has no file URL",
-                file.path
-            )
-        })?;
+    let Some(url) = entry.first_url() else {
+        bail!(
+            "malformed SkillMD bundle manifest for '{locator}': file '{}' has no file URL",
+            file.path
+        );
+    };
     if url.trim().is_empty() {
         bail!(
             "malformed SkillMD bundle manifest for '{locator}': file '{}' has an empty file URL",
@@ -492,7 +504,7 @@ fn resolve_remote_file(
         );
     }
     Ok((
-        resolve_file_url(base, &url),
+        resolve_file_url(base, url),
         entry.sha256.clone(),
         entry.size_bytes,
     ))
@@ -555,7 +567,6 @@ fn is_native_binary_payload(path: &str, bytes: &[u8]) -> bool {
         "exe", "dll", "so", "dylib", "o", "obj", "a", "lib", "wasm", "class", "msi", "dmg", "com",
         "apk", "jar", "bin",
     ];
-    const BINARY_ASSET_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "ico", "pdf"];
 
     if bytes.starts_with(b"\x7fELF")
         || bytes.starts_with(b"MZ")
@@ -569,17 +580,9 @@ fn is_native_binary_payload(path: &str, bytes: &[u8]) -> bool {
         return true;
     }
 
-    let extension = Path::new(path)
+    Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase);
-    if let Some(ext) = &extension {
-        if EXECUTABLE_EXTENSIONS.contains(&ext.as_str()) {
-            return true;
-        }
-        if BINARY_ASSET_EXTENSIONS.contains(&ext.as_str()) {
-            return false;
-        }
-    }
-    bytes.contains(&0)
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|ext| EXECUTABLE_EXTENSIONS.contains(&ext.as_str()))
 }

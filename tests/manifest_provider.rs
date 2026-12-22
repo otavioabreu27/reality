@@ -1,151 +1,19 @@
 mod common;
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use common::fake_skillmd::{
-    base64_encode, sha256_hex, FakeResponse, FakeSkillmdServer, RecordedRequest,
+    assert_only_get_requests, bundle_json, dynamic_server, inline_entry, inline_entry_with_sha,
+    metadata_json, provider_command, register_single, register_skill, safe_metadata, set_route,
+    skill_md_bytes, store_dir_for, FakeResponse,
 };
 use common::{
     is_symlink, parse_json, parse_toml_file, snapshot_tree, workspace_status, write_manifest,
     write_skill, TestEnv,
 };
 use predicates::prelude::*;
-use serde_json::{json, Value};
-
-type Routes = Arc<Mutex<HashMap<String, FakeResponse>>>;
-
-fn dynamic_server() -> (FakeSkillmdServer, Routes) {
-    let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
-    let handler_routes = Arc::clone(&routes);
-    let server = FakeSkillmdServer::start(move |request| {
-        if request.method != "GET" {
-            return FakeResponse::status_bytes(405, "method not allowed");
-        }
-        handler_routes
-            .lock()
-            .expect("lock routes")
-            .get(&request.target)
-            .cloned()
-            .unwrap_or_else(FakeResponse::not_found)
-    });
-    (server, routes)
-}
-
-fn set_route(routes: &Routes, target: &str, response: FakeResponse) {
-    routes
-        .lock()
-        .expect("lock routes")
-        .insert(target.to_string(), response);
-}
-
-fn metadata_json(
-    slug: &str,
-    verified: bool,
-    license: Option<&str>,
-    flags: &[&str],
-    verdict: Option<&str>,
-    deps: &[&str],
-) -> Value {
-    let mut value = json!({
-        "slug": slug,
-        "verified": verified,
-        "license": license,
-        "source_repo": "https://github.com/acme/skills/tree/main/skills",
-        "commit_sha": "0123456789abcdef0123456789abcdef01234567",
-        "security_flags": flags,
-        "deps": deps,
-    });
-    if let Some(verdict) = verdict {
-        value["ai_audit_verdict"] = json!(verdict);
-    }
-    value
-}
-
-fn safe_metadata(slug: &str) -> Value {
-    metadata_json(slug, true, Some("MIT"), &[], Some("pass"), &[])
-}
-
-fn skill_md_bytes(name: &str, description: &str, body: &str) -> Vec<u8> {
-    format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n").into_bytes()
-}
-
-fn inline_entry(path: &str, bytes: &[u8]) -> Value {
-    json!({
-        "path": path,
-        "content_base64": base64_encode(bytes),
-        "storage": "r2",
-    })
-}
-
-fn inline_entry_with_sha(path: &str, bytes: &[u8]) -> Value {
-    json!({
-        "path": path,
-        "content_base64": base64_encode(bytes),
-        "sha256": sha256_hex(bytes),
-        "size_bytes": bytes.len(),
-        "storage": "r2",
-    })
-}
-
-fn bundle_json(slug: &str, files: Vec<Value>) -> Value {
-    json!({"slug": slug, "files": files})
-}
-
-fn register_skill(routes: &Routes, locator: &str, metadata: Value, bundle: Value) {
-    let base = format!("/api/skills/{locator}");
-    set_route(routes, &base, FakeResponse::json(metadata));
-    set_route(
-        routes,
-        &format!("{base}/bundle?format=json"),
-        FakeResponse::json(bundle),
-    );
-}
-
-fn register_single(
-    routes: &Routes,
-    locator: &str,
-    name: &str,
-    description: &str,
-    body: &str,
-    metadata: Value,
-) -> Vec<u8> {
-    let skill_md = skill_md_bytes(name, description, body);
-    register_skill(
-        routes,
-        locator,
-        metadata,
-        bundle_json(locator, vec![inline_entry("SKILL.md", &skill_md)]),
-    );
-    skill_md
-}
-
-fn provider_cmd<'a>(env: &'a TestEnv, base: &str) -> assert_cmd::Command {
-    let mut cmd = env.rlt();
-    cmd.env("RLT_SKILLMD_API_BASE", base);
-    cmd
-}
-
-fn assert_only_get_requests(requests: &[RecordedRequest]) {
-    assert!(
-        !requests.is_empty(),
-        "expected the fake SkillMD server to receive requests"
-    );
-    for request in requests {
-        assert_eq!(
-            request.method, "GET",
-            "provider must only issue GET requests, saw {} {}",
-            request.method, request.target
-        );
-        assert_eq!(
-            request.header("authorization"),
-            None,
-            "provider must not send authentication headers"
-        );
-    }
-}
+use serde_json::json;
 
 fn provider_manifest(name: &str, locator: &str, content_hash: Option<&str>) -> String {
     let hash_line = content_hash
@@ -183,16 +51,6 @@ locator = "{locator}"
     body
 }
 
-fn store_dir_for(env: &TestEnv, skill: &str, content_hash: &str) -> PathBuf {
-    let hex = content_hash
-        .strip_prefix("sha256:")
-        .expect("sha256 content hash");
-    env.data_home
-        .join("reality/store/skills")
-        .join(skill)
-        .join(hex)
-}
-
 #[test]
 fn manifest_import_export_roundtrip_packages_doctor_and_offline_projection() {
     let env = TestEnv::new();
@@ -215,7 +73,7 @@ fn manifest_import_export_roundtrip_packages_doctor_and_offline_projection() {
         &provider_manifest("work", "acme/single-skill", None),
     );
 
-    let out = provider_cmd(&env, &base)
+    let out = provider_command(&env, &base)
         .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .success();
@@ -277,7 +135,7 @@ fn manifest_import_export_roundtrip_packages_doctor_and_offline_projection() {
         &roundtrip_manifest,
         &String::from_utf8(exported.get_output().stdout.clone()).unwrap(),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -415,7 +273,7 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
 
     // The package is risky because of executes_scripts; consent is required even for a manifest.
     let store_before = snapshot_tree(&env.data_home.join("reality/store"));
-    let failed = provider_cmd(&env, &base)
+    let failed = provider_command(&env, &base)
         .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .failure();
@@ -436,7 +294,7 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
         "no store mutation on consent failure"
     );
 
-    let out = provider_cmd(&env, &base)
+    let out = provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -506,9 +364,9 @@ fn manifest_import_pack_stores_all_files_warns_about_deps_and_persists_metadata(
         parsed[0]["provenance"]["dependencies"],
         json!(["acme/dependency-skill"])
     );
-    assert_eq!(
-        parsed[0]["provenance"]["deps"],
-        json!(["acme/dependency-skill"])
+    assert!(
+        parsed[0]["provenance"].get("deps").is_none(),
+        "packages JSON must expose only the canonical dependencies field"
     );
     assert_eq!(
         parsed[0]["provenance"]["security_flags"],
@@ -548,7 +406,7 @@ fn manifest_supplied_content_hash_matches_and_mismatches_before_mutation() {
         &source_manifest,
         &provider_manifest("pinned-source", "acme/pinned-skill", None),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "--from-file", source_manifest.to_str().unwrap()])
         .assert()
         .success();
@@ -571,7 +429,7 @@ fn manifest_supplied_content_hash_matches_and_mismatches_before_mutation() {
         &hit_manifest,
         &provider_manifest("pinned-hit", "acme/pinned-skill", Some(&pinned_hash)),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "--from-file", hit_manifest.to_str().unwrap()])
         .assert()
         .success();
@@ -590,7 +448,7 @@ fn manifest_supplied_content_hash_matches_and_mismatches_before_mutation() {
         &miss_manifest,
         &provider_manifest("pinned-miss", "acme/pinned-skill", Some(&wrong_hash)),
     );
-    let failed = provider_cmd(&env, &base)
+    let failed = provider_command(&env, &base)
         .args(["create", "--from-file", miss_manifest.to_str().unwrap()])
         .assert()
         .failure();
@@ -618,7 +476,7 @@ fn manifest_supplied_content_hash_matches_and_mismatches_before_mutation() {
         &empty_manifest,
         &provider_manifest("pinned-empty", "acme/pinned-skill", Some("")),
     );
-    let failed = provider_cmd(&env, &base)
+    let failed = provider_command(&env, &base)
         .args(["create", "--from-file", empty_manifest.to_str().unwrap()])
         .assert()
         .failure();
@@ -650,7 +508,7 @@ fn create_dot_discovers_provider_manifest_and_shift_projects() {
         &provider_manifest("dot-provider", "acme/dot-skill", None),
     );
 
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .current_dir(&ws)
         .args(["create", ".", "--shift"])
         .assert()
@@ -683,7 +541,7 @@ fn replace_reconciles_provider_sources_add_update_remove_atomically() {
         &initial_manifest,
         &multi_provider_manifest("work", &[("alpha", "acme/alpha", None)]),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "--from-file", initial_manifest.to_str().unwrap()])
         .assert()
         .success();
@@ -747,7 +605,7 @@ fn replace_reconciles_provider_sources_add_update_remove_atomically() {
             &[("alpha", "acme/alpha", None), ("beta", "acme/beta", None)],
         ),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -808,7 +666,7 @@ fn replace_reconciles_provider_sources_add_update_remove_atomically() {
         &remove_manifest,
         &multi_provider_manifest("work", &[("beta", "acme/beta", None)]),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -833,7 +691,7 @@ fn replace_reconciles_provider_sources_add_update_remove_atomically() {
     );
     assert!(is_symlink(&env.home.join(".agents/skills/beta")));
     assert_eq!(workspace_status(&env, &ws)["reality"], "work");
-    let before = provider_cmd(&env, &base)
+    let before = provider_command(&env, &base)
         .args(["export", "work"])
         .assert()
         .success();
@@ -882,7 +740,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
         &initial,
         &multi_provider_manifest("stable", &[("alpha", "acme/alpha", None)]),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "--from-file", initial.to_str().unwrap()])
         .assert()
         .success();
@@ -969,7 +827,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
     for (label, body, needles) in &cases {
         let manifest_path = project.join(format!("{label}.toml"));
         write_manifest(&manifest_path, body);
-        let mut assert = provider_cmd(&env, &base)
+        let mut assert = provider_command(&env, &base)
             .args([
                 "create",
                 "--from-file",
@@ -1040,7 +898,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
             ],
         ),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -1058,7 +916,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
         &risky_manifest,
         &multi_provider_manifest("stable", &[("risky", "acme/risky", None)]),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -1094,7 +952,7 @@ fn failed_provider_manifest_operations_leave_store_realities_bindings_and_projec
 }
 
 #[test]
-fn clone_copies_provider_source_content_provenance_and_path_offline() {
+fn clone_re_resolves_provider_source_content_provenance_and_path() {
     let env = TestEnv::new();
     let (server, routes) = dynamic_server();
     let base = server.base_url();
@@ -1113,7 +971,7 @@ fn clone_copies_provider_source_content_provenance_and_path_offline() {
         &manifest_path,
         &provider_manifest("source", "acme/alpha", None),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .success();
@@ -1125,13 +983,24 @@ fn clone_copies_provider_source_content_provenance_and_path_offline() {
         .to_string();
     let source_resolved = source_entry["resolved_path"].as_str().unwrap().to_string();
 
-    // Clone must not contact the provider.
-    assert!(server.requests().len() >= 2);
-    drop(server);
-    env.rlt()
+    // Remove the source store revision so the clone must re-fetch and re-store it rather
+    // than inheriting a dangling local path.
+    let source_store = store_dir_for(&env, "alpha", &source_hash);
+    fs::remove_dir_all(&source_store).unwrap();
+    assert!(!source_store.exists());
+
+    let requests_before = server.requests().len();
+    provider_command(&env, &base)
         .args(["create", "clone", "--from", "source"])
         .assert()
         .success();
+    let requests = server.requests();
+    assert_eq!(
+        requests.len(),
+        requests_before + 2,
+        "clone must fetch metadata and bundle from the provider"
+    );
+    assert_only_get_requests(&requests);
     let clone_runtime = parse_toml_file(&env.reality_manifest_path("clone"));
     let clone_entry = &clone_runtime["skills"][0];
     assert_eq!(clone_entry["source"]["kind"].as_str(), Some("provider"));
@@ -1167,6 +1036,8 @@ fn clone_copies_provider_source_content_provenance_and_path_offline() {
         String::from_utf8(skill_md.clone()).unwrap()
     );
 
+    // After cloning, offline operations use the immutable local store copy.
+    drop(server);
     let ws = env.create_git_workspace("clone-provider-ws");
     env.rlt()
         .current_dir(&ws)
@@ -1212,7 +1083,7 @@ fn clone_of_risky_provider_reality_requires_allow_untrusted_without_prompting() 
         &manifest_path,
         &provider_manifest("risky-source", "acme/risky", None),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -1222,8 +1093,9 @@ fn clone_of_risky_provider_reality_requires_allow_untrusted_without_prompting() 
         .assert()
         .success();
 
-    let failed = env
-        .rlt()
+    let before = snapshot_tree(&env.data_home);
+    let requests_before = server.requests().len();
+    let failed = provider_command(&env, &base)
         .args(["create", "risky-clone", "--from", "risky-source"])
         .assert()
         .failure();
@@ -1232,10 +1104,19 @@ fn clone_of_risky_provider_reality_requires_allow_untrusted_without_prompting() 
         stderr.contains("risky") && stderr.contains("--allow-untrusted"),
         "stderr:\n{stderr}"
     );
+    assert!(
+        server.requests().len() >= requests_before + 2,
+        "clone must query the provider before enforcing consent"
+    );
+    assert_eq!(
+        snapshot_tree(&env.data_home),
+        before,
+        "declined clone must leave source state untouched"
+    );
     assert!(!env.reality_manifest_path("risky-clone").exists());
     assert!(!env.data_home.join("reality/realities/risky-clone").exists());
 
-    env.rlt()
+    provider_command(&env, &base)
         .args([
             "create",
             "risky-clone",
@@ -1259,6 +1140,172 @@ fn clone_of_risky_provider_reality_requires_allow_untrusted_without_prompting() 
                 .unwrap()
         )
     );
+}
+
+#[test]
+fn clone_verifies_pinned_hash_and_rejects_offline_missing_store_without_dangling() {
+    let env = TestEnv::new();
+    let (server, routes) = dynamic_server();
+    let base = server.base_url();
+    register_single(
+        &routes,
+        "acme/alpha",
+        "alpha",
+        "Alpha provider skill",
+        "# Alpha v1",
+        safe_metadata("acme/alpha"),
+    );
+    let project = env.workspaces_root.join("clone-hash-project");
+    fs::create_dir_all(&project).unwrap();
+    let manifest_path = project.join("reality.toml");
+    write_manifest(
+        &manifest_path,
+        &provider_manifest("source", "acme/alpha", None),
+    );
+    provider_command(&env, &base)
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+        .assert()
+        .success();
+    let source_runtime = parse_toml_file(&env.reality_manifest_path("source"));
+    let source_hash = source_runtime["skills"][0]["source"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let source_store = store_dir_for(&env, "alpha", &source_hash);
+
+    // Provider content changes upstream: the pinned source hash must fail before mutation.
+    register_single(
+        &routes,
+        "acme/alpha",
+        "alpha",
+        "Alpha provider skill",
+        "# Alpha v2 changed",
+        safe_metadata("acme/alpha"),
+    );
+    let before = snapshot_tree(&env.data_home);
+    let failed = provider_command(&env, &base)
+        .args(["create", "mismatch-clone", "--from", "source"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("content hash mismatch") && stderr.contains("acme/alpha"),
+        "stderr:\n{stderr}"
+    );
+    assert_eq!(
+        snapshot_tree(&env.data_home),
+        before,
+        "hash mismatch must fail before any store or Reality mutation"
+    );
+    assert!(!env.reality_manifest_path("mismatch-clone").exists());
+    assert!(!env
+        .data_home
+        .join("reality/realities/mismatch-clone")
+        .exists());
+
+    // Offline clone with a missing store entry fails cleanly instead of dangling.
+    register_single(
+        &routes,
+        "acme/alpha",
+        "alpha",
+        "Alpha provider skill",
+        "# Alpha v1",
+        safe_metadata("acme/alpha"),
+    );
+    fs::remove_dir_all(&source_store).unwrap();
+    let offline_base = server.base_url();
+    drop(server);
+    let failed = provider_command(&env, &offline_base)
+        .args(["create", "offline-clone", "--from", "source"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("failed to resolve Skill Provider package"),
+        "stderr:\n{stderr}"
+    );
+    assert!(!env.reality_manifest_path("offline-clone").exists());
+    assert!(!env
+        .data_home
+        .join("reality/realities/offline-clone")
+        .exists());
+    assert!(
+        !source_store.exists(),
+        "failed offline clone must not leave a dangling store path"
+    );
+}
+
+#[test]
+fn clone_rolls_back_resolved_store_artifacts_when_a_later_provider_fails() {
+    let env = TestEnv::new();
+    let (server, routes) = dynamic_server();
+    let base = server.base_url();
+    register_single(
+        &routes,
+        "acme/alpha",
+        "alpha",
+        "Alpha provider skill",
+        "# Alpha",
+        safe_metadata("acme/alpha"),
+    );
+    register_single(
+        &routes,
+        "acme/beta",
+        "beta",
+        "Beta provider skill",
+        "# Beta",
+        safe_metadata("acme/beta"),
+    );
+    let project = env.workspaces_root.join("clone-rollback-project");
+    fs::create_dir_all(&project).unwrap();
+    let manifest_path = project.join("reality.toml");
+    write_manifest(
+        &manifest_path,
+        &multi_provider_manifest(
+            "source",
+            &[("alpha", "acme/alpha", None), ("beta", "acme/beta", None)],
+        ),
+    );
+    provider_command(&env, &base)
+        .args(["create", "--from-file", manifest_path.to_str().unwrap()])
+        .assert()
+        .success();
+    let source_runtime = parse_toml_file(&env.reality_manifest_path("source"));
+    let alpha_hash = source_runtime["skills"][0]["source"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let alpha_store = store_dir_for(&env, "alpha", &alpha_hash);
+    fs::remove_dir_all(&alpha_store).unwrap();
+
+    // Make the second provider fail validation after alpha has been staged/stored.
+    register_skill(
+        &routes,
+        "acme/beta",
+        safe_metadata("acme/beta"),
+        bundle_json(
+            "acme/beta",
+            vec![inline_entry("README.md", b"missing SKILL.md")],
+        ),
+    );
+    let before = snapshot_tree(&env.data_home);
+    let failed = provider_command(&env, &base)
+        .args(["create", "rollback-clone", "--from", "source"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
+    assert!(stderr.contains("SKILL.md"), "stderr:\n{stderr}");
+    assert_eq!(
+        snapshot_tree(&env.data_home),
+        before,
+        "failed clone must roll back newly created store artifacts and leave source untouched"
+    );
+    assert!(!alpha_store.exists());
+    assert!(!env.reality_manifest_path("rollback-clone").exists());
+    assert!(!env
+        .data_home
+        .join("reality/realities/rollback-clone")
+        .exists());
 }
 
 #[test]
@@ -1378,7 +1425,7 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
         let manifest_path = project.join(format!("{label}.toml"));
         write_manifest(&manifest_path, body);
         let target = format!("target-{label}");
-        let mut assert = provider_cmd(&env, &base)
+        let mut assert = provider_command(&env, &base)
             .args([
                 "create",
                 "--from-file",
@@ -1413,7 +1460,7 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
         &provider_manifest("case-package-name-mismatch", "acme/alpha", None)
             .replace("name = \"alpha\"", "name = \"other-name\""),
     );
-    let failed = provider_cmd(&env, &base)
+    let failed = provider_command(&env, &base)
         .args(["create", "--from-file", mismatch_manifest.to_str().unwrap()])
         .assert()
         .failure();
@@ -1447,7 +1494,7 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
         &safe_manifest,
         &provider_manifest("safe-flag", "acme/alpha", None),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args([
             "create",
             "--from-file",
@@ -1457,6 +1504,73 @@ fn invalid_provider_manifest_fields_and_create_flag_rules_fail_clearly() {
         .assert()
         .success();
     assert!(env.reality_manifest_path("safe-flag").is_file());
+}
+
+#[test]
+fn manifest_export_validates_provider_ids_and_fields() {
+    let env = TestEnv::new();
+    let cases = [
+        (
+            "export-unknown-provider",
+            "other",
+            "unknown Skill Provider",
+            "other",
+        ),
+        (
+            "export-invalid-provider",
+            "bad/id",
+            "invalid Skill Provider id",
+            "bad/id",
+        ),
+        (
+            "export-empty-provider",
+            "",
+            "provider id cannot be empty",
+            "alpha",
+        ),
+    ];
+    for (name, provider, first_needle, second_needle) in cases {
+        let runtime = format!(
+            r#"name = "{name}"
+created_at = "2026-01-01T00:00:00Z"
+
+[[skills]]
+name = "alpha"
+
+[skills.source]
+kind = "provider"
+provider = "{provider}"
+locator = "acme/alpha"
+content_hash = "sha256:{hash}"
+"#,
+            hash = "0".repeat(64)
+        );
+        let runtime_path = env.reality_manifest_path(name);
+        write_manifest(&runtime_path, &runtime);
+        let output_path = env.workspaces_root.join(format!("{name}.toml"));
+        let failed = env
+            .rlt()
+            .args(["export", name, "--output", output_path.to_str().unwrap()])
+            .assert()
+            .failure();
+        let stderr = String::from_utf8(failed.get_output().stderr.clone()).unwrap();
+        assert!(
+            stderr.contains(first_needle),
+            "{name} stderr missing '{first_needle}':\n{stderr}"
+        );
+        assert!(
+            stderr.contains(second_needle),
+            "{name} stderr missing '{second_needle}':\n{stderr}"
+        );
+        assert!(
+            stderr.contains("alpha"),
+            "{name} stderr should name the skill:\n{stderr}"
+        );
+        assert!(
+            !output_path.exists(),
+            "{name} failed export must not write output"
+        );
+    }
 }
 
 #[test]
@@ -1479,7 +1593,7 @@ fn runtime_provider_sources_parse_without_optional_provenance_fields() {
         &manifest_path,
         &provider_manifest("runtime-compat", "acme/alpha", None),
     );
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .success();
@@ -1594,7 +1708,7 @@ content = "# Stored Mixed Rule\n"
 "##,
     );
 
-    provider_cmd(&env, &base)
+    provider_command(&env, &base)
         .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .success();
@@ -1699,7 +1813,7 @@ fn failed_risky_manifest_import_from_fresh_env_leaves_data_home_unchanged() {
         &provider_manifest("fresh-failure", "acme/risky", None),
     );
     let before = snapshot_tree(&env.data_home);
-    let failed = provider_cmd(&env, &base)
+    let failed = provider_command(&env, &base)
         .args(["create", "--from-file", manifest_path.to_str().unwrap()])
         .assert()
         .failure();

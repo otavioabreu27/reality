@@ -21,18 +21,24 @@ use crate::store::store_skill_dir_txn;
 use crate::store_txn::StoreTxn;
 use crate::ui::{Prompter, Ui};
 
-/// Default SkillMD API base URL; overridden in tests via `RLT_SKILLMD_API_BASE`.
-pub const DEFAULT_SKILLMD_API_BASE: &str = "https://api.skillmd.com";
-pub const SKILLMD_PROVIDER_ID: &str = "skillmd";
-
 /// Maximum number of files accepted in a provider Skill package.
 pub const MAX_PACKAGE_FILES: usize = 200;
 /// Maximum total decoded size accepted in a provider Skill package (20 MB).
 pub const MAX_PACKAGE_TOTAL_BYTES: u64 = 20 * 1024 * 1024;
 
-/// Provider ids supported by this build.
-pub fn supported_providers() -> &'static [&'static str] {
-    &[SKILLMD_PROVIDER_ID]
+fn adapters() -> [&'static dyn SkillProviderAdapter; 1] {
+    [&skillmd::SkillmdProvider]
+}
+
+fn find_adapter(provider_id: &str) -> Option<&'static dyn SkillProviderAdapter> {
+    adapters()
+        .into_iter()
+        .find(|adapter| adapter.id() == provider_id)
+}
+
+/// Provider ids supported by this build, derived from the registered adapters.
+pub fn supported_providers() -> Vec<&'static str> {
+    adapters().into_iter().map(|adapter| adapter.id()).collect()
 }
 
 /// Strict provider locator: exactly two safe segments `owner/name`.
@@ -40,12 +46,6 @@ pub fn supported_providers() -> &'static [&'static str] {
 pub struct ProviderLocator {
     pub owner: String,
     pub name: String,
-}
-
-impl ProviderLocator {
-    pub fn as_string(&self) -> String {
-        format!("{}/{}", self.owner, self.name)
-    }
 }
 
 impl fmt::Display for ProviderLocator {
@@ -70,10 +70,11 @@ pub fn parse_provider_scheme(raw: &str) -> Result<Option<ProviderInstallSpec>> {
     if !is_provider_id_prefix(provider) {
         return Ok(None);
     }
-    if !supported_providers().contains(&provider) {
+    if find_adapter(provider).is_none() {
+        let supported = supported_providers();
         bail!(
             "unknown Skill Provider '{provider}'; supported provider(s): {}",
-            supported_providers().join(", ")
+            supported.join(", ")
         );
     }
     let locator = validate_provider_locator(locator_raw)?;
@@ -108,10 +109,11 @@ pub fn validate_provider_id(provider: &str) -> Result<()> {
     if !is_provider_id_prefix(provider) {
         bail!("invalid Skill Provider id '{provider}': expected letters, digits, '-', or '_'");
     }
-    if !supported_providers().contains(&provider) {
+    if find_adapter(provider).is_none() {
+        let supported = supported_providers();
         bail!(
             "unknown Skill Provider '{provider}'; supported provider(s): {}",
-            supported_providers().join(", ")
+            supported.join(", ")
         );
     }
     Ok(())
@@ -240,12 +242,12 @@ pub fn resolve_provider_package(
     locator: &ProviderLocator,
     expected_content_hash: Option<&str>,
 ) -> Result<ProviderPackage> {
-    let adapter: &dyn SkillProviderAdapter = match provider_id {
-        SKILLMD_PROVIDER_ID => &skillmd::SkillmdProvider,
-        other => bail!(
-            "unknown Skill Provider '{other}'; supported provider(s): {}",
-            supported_providers().join(", ")
-        ),
+    let Some(adapter) = find_adapter(provider_id) else {
+        let supported = supported_providers();
+        bail!(
+            "unknown Skill Provider '{provider_id}'; supported provider(s): {}",
+            supported.join(", ")
+        );
     };
     let package = adapter
         .resolve(&ProviderRequest {
@@ -290,11 +292,6 @@ pub(crate) fn validate_package_path(raw: &str, locator: &str) -> Result<()> {
     if raw.starts_with('/') {
         bail!(
             "unsafe path '{raw}' in provider package '{locator}': absolute paths are not allowed"
-        );
-    }
-    if raw.contains(':') {
-        bail!(
-            "unsafe path '{raw}' in provider package '{locator}': ':' is not allowed in package paths"
         );
     }
     for component in raw.split('/') {
@@ -350,12 +347,13 @@ pub fn print_provider_provenance<U: Ui>(ui: &U, provenance: &ProviderProvenance)
             .filter(|value| !value.trim().is_empty())
             .unwrap_or("(missing)")
     ));
+    let flags = provenance.effective_security_flags();
     ui.println(&format!(
         "security_flags: {}",
-        if provenance.security_flags.is_empty() {
+        if flags.is_empty() {
             "(none)".to_string()
         } else {
-            provenance.security_flags.join(", ")
+            flags.join(", ")
         }
     ));
     if let Some(source_repo) = &provenance.source_repo {
@@ -394,81 +392,133 @@ pub fn display_provider_metadata<U: Ui>(ui: &U, provenance: &ProviderProvenance)
     }
 }
 
-/// Enforce risk consent for provider packages resolved in non-interactive flows such as
-/// portable Reality Manifest import/replace or cloning. Never prompts.
-pub fn ensure_provider_manifest_consent(
-    provenance: &ProviderProvenance,
-    allow_untrusted: bool,
-) -> Result<()> {
-    if !provenance.is_risky() || allow_untrusted {
-        return Ok(());
-    }
-    bail!(
-        "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to allow risky Skill Provider packages",
-        provenance.provider,
-        provenance.locator,
-        provenance.risk_summary()
-    );
+/// Context for enforcing risk consent for a resolved provider package.
+pub enum ProviderConsentContext<'a> {
+    /// `rlt install`: prompt interactively when possible, otherwise require the flag.
+    Install {
+        interactive: bool,
+        prompter: &'a dyn Prompter,
+    },
+    /// Manifest import/replace or clone: never prompts, requires the flag.
+    ManifestImport,
+    /// `rlt update`: never prompts, requires the flag.
+    Update,
+    /// `rlt create --from` clone of a Reality containing provider sources.
+    Clone { source_reality: &'a str },
 }
 
-/// Enforce risk consent for provider packages resolved during `rlt update`.
-///
-/// Updates never prompt or hang: risky newly resolved packages require `--allow-untrusted`
-/// and otherwise fail before any mutation.
-pub fn ensure_provider_update_consent(
-    provenance: &ProviderProvenance,
-    allow_untrusted: bool,
-) -> Result<()> {
-    if !provenance.is_risky() || allow_untrusted {
-        return Ok(());
-    }
-    bail!(
-        "Skill Provider package '{}:{}' is risky ({}); re-run `rlt update` with --allow-untrusted to allow risky Skill Provider updates",
-        provenance.provider,
-        provenance.locator,
-        provenance.risk_summary()
-    );
-}
-
-/// Enforce risk consent for risky provider packages.
+/// Enforce risk consent for a resolved provider package.
 ///
 /// Safe packages or packages with `--allow-untrusted` need no prompt. Risky packages prompt
-/// interactively with a default of "no"; non-interactive installs fail clearly before any
-/// mutation.
-pub fn ensure_provider_consent<P: Prompter>(
+/// interactively with a default of "no" only in the interactive install flow; non-interactive
+/// installs, manifests, cloning, and updates fail clearly before any mutation.
+pub fn ensure_provider_consent(
     provenance: &ProviderProvenance,
     allow_untrusted: bool,
-    interactive: bool,
-    prompter: &P,
+    context: ProviderConsentContext<'_>,
 ) -> Result<()> {
     if !provenance.is_risky() || allow_untrusted {
         return Ok(());
     }
     let summary = provenance.risk_summary();
-    if interactive {
-        let message = format!(
-            "Skill Provider package '{}:{}' is risky ({}). Install anyway?",
-            provenance.provider, provenance.locator, summary
-        );
-        let confirmed = prompter
-            .confirm(&message, false)
-            .context("failed to read confirmation for risky Skill Provider package")?;
-        if !confirmed {
-            bail!(
-                "installation of risky Skill Provider package '{}:{}' was declined; no changes were made",
-                provenance.provider,
-                provenance.locator
-            );
+    match context {
+        ProviderConsentContext::Install {
+            interactive,
+            prompter,
+        } => {
+            if interactive {
+                let message = format!(
+                    "Skill Provider package '{}:{}' is risky ({}). Install anyway?",
+                    provenance.provider, provenance.locator, summary
+                );
+                let confirmed = prompter
+                    .confirm(&message, false)
+                    .context("failed to read confirmation for risky Skill Provider package")?;
+                if !confirmed {
+                    bail!(
+                        "installation of risky Skill Provider package '{}:{}' was declined; no changes were made",
+                        provenance.provider,
+                        provenance.locator
+                    );
+                }
+                Ok(())
+            } else {
+                bail!(
+                    "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to install it in a non-interactive environment",
+                    provenance.provider,
+                    provenance.locator,
+                    summary
+                );
+            }
         }
-        Ok(())
-    } else {
-        bail!(
-            "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to install it in a non-interactive environment",
+        ProviderConsentContext::ManifestImport => bail!(
+            "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to allow risky Skill Provider packages",
             provenance.provider,
             provenance.locator,
             summary
+        ),
+        ProviderConsentContext::Update => bail!(
+            "Skill Provider package '{}:{}' is risky ({}); re-run `rlt update` with --allow-untrusted to allow risky Skill Provider updates",
+            provenance.provider,
+            provenance.locator,
+            summary
+        ),
+        ProviderConsentContext::Clone { source_reality } => bail!(
+            "Skill Provider package '{}:{}' is risky ({}); re-run with --allow-untrusted to clone Reality '{}'",
+            provenance.provider,
+            provenance.locator,
+            summary,
+            source_reality
+        ),
+    }
+}
+
+/// Stored/verified provider package ready to be referenced by a Reality manifest entry.
+pub(crate) struct StoredProviderPackage {
+    pub store_path: PathBuf,
+    pub content_hash: String,
+    pub reused_cache: bool,
+    pub source: SkillSource,
+}
+
+impl StoredProviderPackage {
+    pub(crate) fn into_entry(self, name: String, description: Option<String>) -> SkillEntry {
+        SkillEntry {
+            name,
+            description,
+            source: self.source,
+            resolved_path: Some(self.store_path),
+        }
+    }
+}
+
+/// Store a resolved provider package immutably in the Skill Store, verify the computed hash
+/// matches the resolved package hash, and build its persisted provider source entry.
+pub(crate) fn store_provider_package(
+    paths: &XdgPaths,
+    package: &ProviderPackage,
+    txn: &StoreTxn,
+) -> Result<StoredProviderPackage> {
+    let stored = store_skill_dir_txn(paths, &package.name, package.staging.path(), Some(txn))
+        .with_context(|| {
+            format!(
+                "failed to store Skill Provider package '{}:{}'",
+                package.provenance.provider, package.provenance.locator
+            )
+        })?;
+    if stored.content_hash != package.content_hash {
+        bail!(
+            "internal content hash mismatch while storing Skill Provider package '{}:{}'",
+            package.provenance.provider,
+            package.provenance.locator
         );
     }
+    Ok(StoredProviderPackage {
+        source: SkillSource::from_provider_provenance(&stored.content_hash, &package.provenance),
+        store_path: stored.store_path,
+        content_hash: stored.content_hash,
+        reused_cache: stored.reused_cache,
+    })
 }
 
 /// Resolve, validate, consent, store, and bind a provider Skill without partially mutating
@@ -514,30 +564,19 @@ pub fn install_provider_skill<P: Prompter, U: Ui>(
         );
     }
 
-    ensure_provider_consent(&package.provenance, allow_untrusted, interactive, prompter)?;
+    ensure_provider_consent(
+        &package.provenance,
+        allow_untrusted,
+        ProviderConsentContext::Install {
+            interactive,
+            prompter,
+        },
+    )?;
 
     let txn = StoreTxn::new();
-    let stored = store_skill_dir_txn(paths, &package.name, package.staging.path(), Some(&txn))
-        .with_context(|| {
-            format!(
-                "failed to store Skill Provider package '{}:{}'",
-                package.provenance.provider, package.provenance.locator
-            )
-        })?;
-    if stored.content_hash != package.content_hash {
-        bail!(
-            "internal content hash mismatch while storing Skill Provider package '{}:{}'",
-            package.provenance.provider,
-            package.provenance.locator
-        );
-    }
-
-    let entry = SkillEntry {
-        name: package.name.clone(),
-        description: Some(package.description.clone()),
-        source: SkillSource::from_provider_provenance(&stored.content_hash, &package.provenance),
-        resolved_path: Some(stored.store_path.clone()),
-    };
+    let stored = store_provider_package(paths, &package, &txn)?;
+    let reused_cache = stored.reused_cache;
+    let entry = stored.into_entry(package.name.clone(), Some(package.description.clone()));
     manifest.skills.push(entry.clone());
     manifest.skills.sort_by(|a, b| a.name.cmp(&b.name));
 
@@ -550,20 +589,12 @@ pub fn install_provider_skill<P: Prompter, U: Ui>(
 
     Ok(ProviderInstallOutcome {
         entry,
-        reused_cache: stored.reused_cache,
+        reused_cache,
         provenance: package.provenance,
     })
 }
 
-/// Convert a persisted provider source back into its normalized provenance snapshot.
-pub fn provenance_from_source(source: &SkillSource) -> Option<ProviderProvenance> {
-    source.provider_provenance()
-}
-
 /// Serialize a provider provenance snapshot for human/machine CLI output.
-///
-/// Includes both `dependencies` (canonical) and `deps` (SkillMD metadata terminology) so
-/// consumers using either name see the declared dependency list.
 pub fn provider_provenance_json(provenance: &ProviderProvenance) -> serde_json::Value {
     use serde_json::{json, Map, Value};
     let mut map = Map::new();
@@ -588,6 +619,5 @@ pub fn provider_provenance_json(provenance: &ProviderProvenance) -> serde_json::
         map.insert("commit_sha".to_string(), json!(commit_sha));
     }
     map.insert("dependencies".to_string(), json!(provenance.dependencies));
-    map.insert("deps".to_string(), json!(provenance.dependencies));
     Value::Object(map)
 }

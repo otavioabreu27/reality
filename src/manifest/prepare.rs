@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 
 use crate::config::XdgPaths;
 use crate::domain::{RuleEntry, RuleSource, SkillEntry, SkillSource};
@@ -9,8 +9,8 @@ use crate::git_source::{
 };
 use crate::manifest::validation::{ValidatedManifest, ValidatedRuleSource, ValidatedSkillSource};
 use crate::provider::{
-    display_provider_metadata, ensure_provider_manifest_consent, resolve_provider_package,
-    ProviderPackage,
+    display_provider_metadata, ensure_provider_consent, resolve_provider_package,
+    store_provider_package, ProviderConsentContext, ProviderPackage,
 };
 use crate::rules::sha256_hex;
 use crate::store::store_skill_dir_txn;
@@ -121,7 +121,11 @@ pub(crate) fn prepare_reality<U: Ui>(
                         locator
                     );
                 }
-                ensure_provider_manifest_consent(&package.provenance, allow_untrusted)?;
+                ensure_provider_consent(
+                    &package.provenance,
+                    allow_untrusted,
+                    ProviderConsentContext::ManifestImport,
+                )?;
                 PendingSkill::Provider {
                     name: skill.name.clone(),
                     description: skill
@@ -196,29 +200,8 @@ pub(crate) fn prepare_reality<U: Ui>(
                 description,
                 package,
             } => {
-                let stored = store_skill_dir_txn(paths, &name, package.staging.path(), Some(txn))
-                    .with_context(|| {
-                    format!(
-                        "failed to store Skill Provider package '{}:{}'",
-                        package.provenance.provider, package.provenance.locator
-                    )
-                })?;
-                if stored.content_hash != package.content_hash {
-                    bail!(
-                        "internal content hash mismatch while storing Skill Provider package '{}:{}'",
-                        package.provenance.provider,
-                        package.provenance.locator
-                    );
-                }
-                skills.push(SkillEntry {
-                    name,
-                    description,
-                    source: SkillSource::from_provider_provenance(
-                        &stored.content_hash,
-                        &package.provenance,
-                    ),
-                    resolved_path: Some(stored.store_path),
-                });
+                let stored = store_provider_package(paths, &package, txn)?;
+                skills.push(stored.into_entry(name, description));
             }
         }
     }

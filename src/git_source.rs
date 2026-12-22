@@ -11,9 +11,10 @@ use sha2::{Digest, Sha256};
 use crate::config::XdgPaths;
 use crate::domain::{write_atomic, RealityManifest, SkillEntry, SkillSource};
 use crate::provider::{
-    display_provider_metadata, ensure_provider_update_consent, parse_provider_scheme,
-    provider_provenance_json, resolve_provider_package, validate_provider_id,
-    validate_provider_locator, ProviderInstallSpec, ProviderPackage,
+    display_provider_metadata, ensure_provider_consent, parse_provider_scheme,
+    provider_provenance_json, resolve_provider_package, store_provider_package,
+    validate_provider_id, validate_provider_locator, ProviderConsentContext, ProviderInstallSpec,
+    ProviderPackage,
 };
 use crate::store::{store_skill_dir_txn, validate_skill_dir};
 use crate::store_txn::StoreTxn;
@@ -648,16 +649,6 @@ pub fn install_git_skills(
 /// validation, provenance snapshots, and explicit consent for risky packages. All resolution
 /// and validation happen before mutation; failures roll back new store, manifest, and Git
 /// cache artifacts through a shared [`StoreTxn`].
-pub fn update_reality_git_skills<U: Ui>(
-    paths: &XdgPaths,
-    reality_name: &str,
-    skill_filter: Option<&str>,
-    ui: &U,
-) -> Result<UpdateReport> {
-    update_reality_skills(paths, reality_name, skill_filter, false, ui)
-}
-
-/// Transactional update entry point supporting both Git-backed and Skill Provider skills.
 pub fn update_reality_skills<U: Ui>(
     paths: &XdgPaths,
     reality_name: &str,
@@ -686,7 +677,7 @@ pub fn update_reality_skills<U: Ui>(
         };
         if !matches!(
             entry.source,
-            SkillSource::Git { .. } | SkillSource::Provider { .. }
+            SkillSource::Git { .. } | SkillSource::Provider(_)
         ) {
             bail!(
                 "skill '{target_name}' in Reality '{reality_name}' is not a Git-backed or Skill Provider skill and cannot be updated with `rlt update`"
@@ -703,12 +694,11 @@ pub fn update_reality_skills<U: Ui>(
                 continue;
             }
         }
-        let SkillSource::Provider {
-            provider, locator, ..
-        } = &skill.source
-        else {
+        let SkillSource::Provider(provenance) = &skill.source else {
             continue;
         };
+        let provider = &provenance.provider;
+        let locator = &provenance.locator;
         validate_provider_id(provider).with_context(|| {
             format!(
                 "invalid Skill Provider '{}' for skill '{}' in Reality '{}'",
@@ -740,7 +730,11 @@ pub fn update_reality_skills<U: Ui>(
                 locator
             );
         }
-        ensure_provider_update_consent(&package.provenance, allow_untrusted)?;
+        ensure_provider_consent(
+            &package.provenance,
+            allow_untrusted,
+            ProviderConsentContext::Update,
+        )?;
         resolved_providers.insert(skill.name.clone(), package);
     }
 
@@ -897,14 +891,14 @@ pub fn update_reality_skills<U: Ui>(
                     reason: None,
                 });
             }
-            SkillSource::Provider { content_hash, .. } => {
+            SkillSource::Provider(provenance) => {
                 let package = resolved_providers.remove(&skill.name).ok_or_else(|| {
                     anyhow::anyhow!(
                         "internal error: Skill Provider package for '{}' was not resolved",
                         skill.name
                     )
                 })?;
-                let old_hash = content_hash.clone();
+                let old_hash = provenance.content_hash.clone();
                 let old_resolved_path = skill.resolved_path.clone().unwrap_or_else(|| {
                     crate::projection::provider_store_path(paths, &skill.name, &old_hash)
                 });
@@ -939,30 +933,14 @@ pub fn update_reality_skills<U: Ui>(
                     continue;
                 }
 
-                let stored =
-                    store_skill_dir_txn(paths, &package.name, package.staging.path(), Some(&txn))
-                        .with_context(|| {
-                        format!(
-                            "failed to store Skill Provider package '{}:{}'",
-                            package.provenance.provider, package.provenance.locator
-                        )
-                    })?;
-                if stored.content_hash != package.content_hash {
-                    bail!(
-                        "internal content hash mismatch while storing Skill Provider package '{}:{}'",
-                        package.provenance.provider,
-                        package.provenance.locator
-                    );
-                }
-
+                let stored = store_provider_package(paths, &package, &txn)?;
+                let new_hash = stored.content_hash.clone();
+                let new_path = stored.store_path.clone();
                 if !preserve_description_override {
                     skill.description = Some(package.description.clone());
                 }
-                skill.source = SkillSource::from_provider_provenance(
-                    &stored.content_hash,
-                    &package.provenance,
-                );
-                skill.resolved_path = Some(stored.store_path.clone());
+                skill.source = stored.source;
+                skill.resolved_path = Some(new_path);
                 manifest_dirty = true;
                 report.updated_count += 1;
 
@@ -972,9 +950,9 @@ pub fn update_reality_skills<U: Ui>(
                     old_commit: None,
                     new_commit: None,
                     git_ref: None,
-                    content_hash: Some(stored.content_hash.clone()),
+                    content_hash: Some(new_hash.clone()),
                     old_content_hash: Some(old_hash),
-                    new_content_hash: Some(stored.content_hash.clone()),
+                    new_content_hash: Some(new_hash),
                     provider: Some(package.provenance.provider.clone()),
                     locator: Some(package.provenance.locator.clone()),
                     provenance: Some(provider_provenance_json(&package.provenance)),
@@ -1011,11 +989,7 @@ fn provider_description_is_override(skill: &SkillEntry, old_resolved_path: &Path
 
 /// Shorten a Git commit SHA to 12 characters for human-readable output.
 pub fn short_sha(sha: &str) -> &str {
-    if sha.len() > 12 {
-        &sha[..12]
-    } else {
-        sha
-    }
+    crate::domain::short_hash(sha)
 }
 
 fn url_cache_key(url: &str) -> String {

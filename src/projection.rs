@@ -89,9 +89,11 @@ fn resolve_skill_source(
         crate::domain::SkillSource::LocalStore { .. } | crate::domain::SkillSource::Git { .. } => {
             Some(paths.reality_skills_dir(reality_name).join(&skill.name))
         }
-        crate::domain::SkillSource::Provider { content_hash, .. } => {
-            Some(provider_store_path(paths, &skill.name, content_hash))
-        }
+        crate::domain::SkillSource::Provider(provenance) => Some(provider_store_path(
+            paths,
+            &skill.name,
+            &provenance.content_hash,
+        )),
     }
 }
 

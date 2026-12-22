@@ -1,12 +1,12 @@
 mod common;
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use common::fake_skillmd::{
-    base64_encode, sha256_hex, FakeResponse, FakeSkillmdServer, RecordedRequest,
+    assert_only_get_requests, base64_encode, bundle_json, dynamic_server, inline_entry,
+    metadata_json, provider_command_in, register_single, register_skill, safe_metadata, set_route,
+    setup_reality, sha256_hex, skill_md_bytes, store_dir_for, FakeResponse,
 };
 use common::{
     global_status, is_symlink, parse_toml_file, snapshot_tree, workspace_status, TestEnv,
@@ -14,155 +14,12 @@ use common::{
 use predicates::prelude::*;
 use serde_json::{json, Value};
 
-type Routes = Arc<Mutex<HashMap<String, FakeResponse>>>;
-
-fn dynamic_server() -> (FakeSkillmdServer, Routes) {
-    let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
-    let handler_routes = Arc::clone(&routes);
-    let server = FakeSkillmdServer::start(move |request| {
-        if request.method != "GET" {
-            return FakeResponse::status_bytes(405, "method not allowed");
-        }
-        handler_routes
-            .lock()
-            .expect("lock routes")
-            .get(&request.target)
-            .cloned()
-            .unwrap_or_else(FakeResponse::not_found)
-    });
-    (server, routes)
-}
-
-fn set_route(routes: &Routes, target: &str, response: FakeResponse) {
-    routes
-        .lock()
-        .expect("lock routes")
-        .insert(target.to_string(), response);
-}
-
-fn metadata_json(
-    slug: &str,
-    verified: bool,
-    license: Option<&str>,
-    flags: &[&str],
-    verdict: Option<&str>,
-    deps: &[&str],
-) -> Value {
-    let mut value = json!({
-        "slug": slug,
-        "verified": verified,
-        "license": license,
-        "source_repo": "https://github.com/acme/skills/tree/main/skills",
-        "commit_sha": "0123456789abcdef0123456789abcdef01234567",
-        "security_flags": flags,
-        "deps": deps,
-    });
-    if let Some(verdict) = verdict {
-        value["ai_audit_verdict"] = json!(verdict);
-    }
-    value
-}
-
-fn safe_metadata(slug: &str) -> Value {
-    metadata_json(slug, true, Some("MIT"), &[], Some("pass"), &[])
-}
-
-fn skill_md_bytes(name: &str, description: &str, body: &str) -> Vec<u8> {
-    format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n").into_bytes()
-}
-
-fn inline_entry(path: &str, bytes: &[u8]) -> Value {
-    json!({
-        "path": path,
-        "content_base64": base64_encode(bytes),
-        "storage": "r2",
-    })
-}
-
-fn bundle_json(slug: &str, files: Vec<Value>) -> Value {
-    json!({"slug": slug, "files": files})
-}
-
-fn register_skill(routes: &Routes, locator: &str, metadata: Value, bundle: Value) {
-    let base = format!("/api/skills/{locator}");
-    set_route(routes, &base, FakeResponse::json(metadata));
-    set_route(
-        routes,
-        &format!("{base}/bundle?format=json"),
-        FakeResponse::json(bundle),
-    );
-}
-
-fn register_single(
-    routes: &Routes,
-    locator: &str,
-    name: &str,
-    description: &str,
-    body: &str,
-    metadata: Value,
-) -> Vec<u8> {
-    let skill_md = skill_md_bytes(name, description, body);
-    register_skill(
-        routes,
-        locator,
-        metadata,
-        bundle_json(locator, vec![inline_entry("SKILL.md", &skill_md)]),
-    );
-    skill_md
-}
-
-fn setup_reality(env: &TestEnv) -> PathBuf {
-    let ws = env.create_git_workspace("app");
-    env.rlt().args(["create", "work"]).assert().success();
-    env.rlt()
-        .current_dir(&ws)
-        .args(["shift", "work"])
-        .assert()
-        .success();
-    ws
-}
-
-fn provider_cmd<'a>(env: &'a TestEnv, base: &str, ws: &Path) -> assert_cmd::Command {
-    let mut cmd = env.rlt();
-    cmd.env("RLT_SKILLMD_API_BASE", base).current_dir(ws);
-    cmd
-}
-
 fn run_update(env: &TestEnv, base: &str, ws: &Path, args: &[&str]) -> std::process::Output {
     let mut cmd = env.rlt();
     cmd.env("RLT_SKILLMD_API_BASE", base)
         .current_dir(ws)
         .args(args);
     cmd.output().expect("run rlt update")
-}
-
-fn assert_only_get_requests(requests: &[RecordedRequest]) {
-    assert!(
-        !requests.is_empty(),
-        "expected the fake SkillMD server to receive requests"
-    );
-    for request in requests {
-        assert_eq!(
-            request.method, "GET",
-            "provider must only issue GET requests, saw {} {}",
-            request.method, request.target
-        );
-        assert_eq!(
-            request.header("authorization"),
-            None,
-            "provider must not send authentication headers"
-        );
-    }
-}
-
-fn store_dir_for(env: &TestEnv, skill: &str, content_hash: &str) -> PathBuf {
-    let hex = content_hash
-        .strip_prefix("sha256:")
-        .expect("sha256 content hash");
-    env.data_home
-        .join("reality/store/skills")
-        .join(skill)
-        .join(hex)
 }
 
 #[test]
@@ -185,7 +42,7 @@ fn update_provider_changed_content_updates_store_manifest_projections_packages_a
         "# Live v1",
         safe_metadata("acme/live"),
     );
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/live"])
         .output()
         .expect("run rlt install");
@@ -340,7 +197,7 @@ fn update_provider_unchanged_content_is_up_to_date_noop_and_refreshes_metadata_o
         "# Stable",
         safe_metadata("acme/stable"),
     );
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/stable"])
         .output()
         .expect("run rlt install");
@@ -480,7 +337,7 @@ fn update_provider_risky_package_requires_allow_untrusted_and_never_prompts() {
         "# Safe v1",
         safe_metadata("acme/risky-update"),
     );
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/risky-update"])
         .output()
         .expect("run rlt install");
@@ -680,7 +537,7 @@ fn update_provider_failures_roll_back_store_manifest_bindings_and_projections() 
         "# Rollback v1",
         safe_metadata("acme/rollback"),
     );
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/rollback"])
         .output()
         .expect("run rlt install");
@@ -855,7 +712,7 @@ fn update_provider_displays_metadata_summary_and_dependency_warning() {
         "# Deps v1",
         safe_metadata("acme/deps-update"),
     );
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/deps-update"])
         .output()
         .expect("run rlt install");
@@ -973,7 +830,7 @@ fn update_provider_filters_all_skill_multiple_realities_and_preserves_descriptio
             ],
         ),
     );
-    let create = provider_cmd(&env, &base, &ws)
+    let create = provider_command_in(&env, &base, &ws)
         .args([
             "create",
             "--from-file",
@@ -1001,7 +858,7 @@ fn update_provider_filters_all_skill_multiple_realities_and_preserves_descriptio
     // A second Reality with the same skill name must remain untouched by work updates.
     let other_ws = env.create_git_workspace("other-app");
     env.rlt().args(["create", "other"]).assert().success();
-    let other_install = provider_cmd(&env, &base, &other_ws)
+    let other_install = provider_command_in(&env, &base, &other_ws)
         .args([
             "install",
             "skillmd:acme/alpha",
@@ -1213,7 +1070,7 @@ fn update_global_scope_targets_global_current_reality() {
         .args(["shift", "global-work", "--global"])
         .assert()
         .success();
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/global-skill", "--global"])
         .output()
         .expect("run global install");
@@ -1267,7 +1124,7 @@ fn update_rejects_unknown_provider_and_invalid_locator_without_requests_or_mutat
         "# Tamper v1",
         safe_metadata("acme/tamper"),
     );
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/tamper"])
         .output()
         .expect("run rlt install");
@@ -1354,7 +1211,7 @@ fn update_all_skill_resolves_providers_before_mutating_when_a_later_provider_fai
         safe_metadata("acme/first"),
     );
     for locator in ["skillmd:acme/first", "skillmd:acme/second"] {
-        let out = provider_cmd(&env, &base, &ws)
+        let out = provider_command_in(&env, &base, &ws)
             .args(["install", locator])
             .output()
             .expect("run install");
@@ -1450,7 +1307,7 @@ fn update_all_skill_updates_mixed_git_and_provider_sources_together() {
         "# Provider v1",
         safe_metadata("acme/provider-live"),
     );
-    let provider_install = provider_cmd(&env, &base, &ws)
+    let provider_install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/provider-live", "--json"])
         .output()
         .expect("install provider skill");
@@ -1521,7 +1378,7 @@ fn update_rejects_duplicate_skill_names_before_network_or_mutation() {
         "# Dup v1",
         safe_metadata("acme/dup"),
     );
-    let install = provider_cmd(&env, &base, &ws)
+    let install = provider_command_in(&env, &base, &ws)
         .args(["install", "skillmd:acme/dup"])
         .output()
         .expect("run install");
