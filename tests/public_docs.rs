@@ -52,7 +52,7 @@ fn dual_licenses_exist_with_standard_texts_and_copyright_holder() {
 }
 
 #[test]
-fn cargo_metadata_declares_v0_1_identity_and_distribution_links() {
+fn cargo_metadata_declares_package_identity_and_distribution_links() {
     let raw = read_at_root("Cargo.toml");
     let cargo: toml::Value = toml::from_str(&raw).expect("Cargo.toml should parse");
     let package = &cargo["package"];
@@ -1169,6 +1169,20 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
     assert!(
         !adr8.contains("no runtime tool dependencies"),
         "ADR-0008 must acknowledge the host tar/xz extraction requirement"
+    );
+    assert!(
+        adr8.contains("v0.2.0 and the current `v0.3.0` temporarily publish")
+            && adr8.contains("v0.2.0 temporarily published"),
+        "ADR-0008 should preserve the historical v0.2.0 Linux-only scope while stating v0.3.0 does the same"
+    );
+}
+
+#[test]
+fn adr_0004_preserves_historical_v0_2_0_linux_only_scope() {
+    let adr4 = read_at_root("docs/adr/0004-release-distribution-strategy.md");
+    assert!(
+        adr4.contains("v0.2.0 and the current `v0.3.0` temporarily publish"),
+        "ADR-0004 should preserve the historical v0.2.0 Linux-only scope while stating v0.3.0 does the same"
     );
 }
 
