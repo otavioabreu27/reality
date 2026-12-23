@@ -16,4 +16,4 @@ Reality v0.1 ships prebuilt archives with SHA-256 checksums from GitHub Releases
 - macOS browser downloads remain subject to Gatekeeper and may require "Open Anyway"; the curl installer avoids quarantine because `curl` does not apply it and also strips it defensively.
 - Actual public deployment actions — making/renaming the repository, enabling Pages, tagging `v0.1.0`, and triggering the first release — stay outside normal development and require an explicit deploy step.
 
-- v0.3.0 temporarily publishes Linux x86_64/aarch64 archives only while GitHub-hosted macOS runner capacity is unavailable; the four-target distribution configuration (including macOS arm64/x86_64) returns in a later release.
+- v0.2.0 and the current `v0.3.0` temporarily publish Linux x86_64/aarch64 archives only while GitHub-hosted macOS runner capacity is unavailable; the four-target distribution configuration (including macOS arm64/x86_64) returns in a later release.
