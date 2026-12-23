@@ -14,7 +14,7 @@ pr-run-mode = "skip"
 # No cargo-dist installers in v0.1: the user-facing installer is install.sh served from Pages.
 # Homebrew publishing is deferred beyond v0.1; releases publish GitHub Release archives/checksums only.
 installers = []
-# Explicit targets; v0.2.0 temporarily ships Linux archives only because GitHub-hosted
+# Explicit targets; v0.3.0 temporarily ships Linux archives only because GitHub-hosted
 # macOS runner capacity is unavailable. macOS targets return in a later release.
 targets = [
     "x86_64-unknown-linux-musl",

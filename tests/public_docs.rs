@@ -52,13 +52,13 @@ fn dual_licenses_exist_with_standard_texts_and_copyright_holder() {
 }
 
 #[test]
-fn cargo_metadata_declares_v0_1_identity_and_distribution_links() {
+fn cargo_metadata_declares_package_identity_and_distribution_links() {
     let raw = read_at_root("Cargo.toml");
     let cargo: toml::Value = toml::from_str(&raw).expect("Cargo.toml should parse");
     let package = &cargo["package"];
 
     assert_eq!(package["name"].as_str(), Some("reality"));
-    assert_eq!(package["version"].as_str(), Some("0.2.0"));
+    assert_eq!(package["version"].as_str(), Some("0.3.0"));
     assert_eq!(package["publish"].as_bool(), Some(false));
     assert_eq!(package["license"].as_str(), Some("MIT OR Apache-2.0"));
     assert_eq!(
@@ -212,6 +212,7 @@ fn readme_presents_cross_vendor_model_quickstart_install_and_license() {
         "update-check.json",
         "update.lock",
         "four prebuilt Linux and macOS targets",
+        "v0.3.0",
         "v0.2.0",
         "v0.1.0",
         AUTO_UPDATE_CONFIG_FILE,
@@ -491,6 +492,9 @@ fn changelog_records_releases_and_unreleased_cross_vendor_model() {
     let unreleased = changelog
         .find("## [Unreleased]")
         .expect("CHANGELOG.md should have an Unreleased section");
+    let v0_3 = changelog
+        .find("## [0.3.0] - 2026-12-23")
+        .expect("CHANGELOG.md should have a dated 0.3.0 release section");
     let v0_2 = changelog
         .find("## [0.2.0] - 2026-12-22")
         .expect("CHANGELOG.md should have a 0.2.0 release section");
@@ -498,16 +502,22 @@ fn changelog_records_releases_and_unreleased_cross_vendor_model() {
         .find("## [0.1.0] - 2026-12-21")
         .expect("CHANGELOG.md should keep its 0.1.0 release section");
     assert!(
-        unreleased < v0_2 && v0_2 < v0_1,
-        "CHANGELOG.md should list Unreleased before 0.2.0 before 0.1.0"
+        unreleased < v0_3 && v0_3 < v0_2 && v0_2 < v0_1,
+        "CHANGELOG.md should list Unreleased before 0.3.0 before 0.2.0 before 0.1.0"
     );
     assert!(
         !changelog.contains("## [0.0"),
         "CHANGELOG.md should not invent pre-0.1 release history"
     );
+    assert!(
+        changelog[unreleased + "## [Unreleased]".len()..v0_3]
+            .trim()
+            .is_empty(),
+        "CHANGELOG.md should leave an empty Unreleased section above 0.3.0"
+    );
 
-    let section = &changelog[unreleased..v0_2];
-    assert_forbidden_terms_absent("CHANGELOG.md Unreleased", section, &OBSOLETE_DOC_TERMS);
+    let section = &changelog[v0_3..v0_2];
+    assert_forbidden_terms_absent("CHANGELOG.md 0.3.0", section, &OBSOLETE_DOC_TERMS);
     for required in [
         "Agent Target",
         "agents",
@@ -574,7 +584,7 @@ fn changelog_records_releases_and_unreleased_cross_vendor_model() {
     ] {
         assert!(
             section.contains(required),
-            "CHANGELOG.md Unreleased section should mention '{required}'"
+            "CHANGELOG.md 0.3.0 section should mention '{required}'"
         );
     }
 
@@ -1130,6 +1140,7 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
         "raw binary",
         "delta",
         "release workflow",
+        "v0.3.0",
         "v0.2.0",
         "v0.1.0",
         "ADR-0007",
@@ -1158,6 +1169,20 @@ fn adr_0008_records_auto_update_behavior_gates_and_tradeoffs() {
     assert!(
         !adr8.contains("no runtime tool dependencies"),
         "ADR-0008 must acknowledge the host tar/xz extraction requirement"
+    );
+    assert!(
+        adr8.contains("v0.2.0 and the current `v0.3.0` temporarily publish")
+            && adr8.contains("v0.2.0 temporarily published"),
+        "ADR-0008 should preserve the historical v0.2.0 Linux-only scope while stating v0.3.0 does the same"
+    );
+}
+
+#[test]
+fn adr_0004_preserves_historical_v0_2_0_linux_only_scope() {
+    let adr4 = read_at_root("docs/adr/0004-release-distribution-strategy.md");
+    assert!(
+        adr4.contains("v0.2.0 and the current `v0.3.0` temporarily publish"),
+        "ADR-0004 should preserve the historical v0.2.0 Linux-only scope while stating v0.3.0 does the same"
     );
 }
 

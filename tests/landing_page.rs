@@ -556,6 +556,7 @@ fn getting_started_guide_covers_cross_vendor_content_and_anchors() {
         "debug builds",
         "Linux x86_64/aarch64",
         "macOS arm64/x86_64",
+        "v0.3.0",
         "v0.2.0",
         "v0.1.0",
         "no authentication",

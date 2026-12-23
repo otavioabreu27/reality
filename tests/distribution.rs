@@ -243,7 +243,78 @@ fn deploy_runbook_reflects_current_release_state_and_next_release_steps() {
     );
     assert!(
         lower.contains("tagged and released"),
-        "docs/deploy.md should state that v0.1.0 is already released"
+        "docs/deploy.md should state that v0.1.0–v0.3.0 are already released"
+    );
+    let current_state_note = &deploy[..first_step];
+    assert!(
+        current_state_note.contains("`v0.3.0`")
+            && current_state_note
+                .to_lowercase()
+                .contains("current release"),
+        "docs/deploy.md current-state note should describe v0.3.0 as the current release"
+    );
+    let step1 = deploy
+        .find("## Step 1")
+        .expect("docs/deploy.md should have a Step 1 section");
+    let prerequisites = &deploy[..step1];
+    assert!(
+        prerequisites.contains("substitute the intended next tag"),
+        "docs/deploy.md prerequisites should tell maintainers to substitute the intended next tag"
+    );
+    assert!(
+        prerequisites.contains("dist plan --tag=v0.4.0"),
+        "docs/deploy.md prerequisites should use the next tag v0.4.0 as the dist plan example"
+    );
+    assert!(
+        !deploy.contains("dist plan --tag=v0.3.0"),
+        "docs/deploy.md must not reuse the current released v0.3.0 tag as the next-release dist plan example"
+    );
+
+    let step2_start = deploy
+        .find("## Step 2")
+        .expect("docs/deploy.md should have a Step 2 section");
+    let step3_start = deploy
+        .find("## Step 3")
+        .expect("docs/deploy.md should have a Step 3 section");
+    let step4_start = deploy
+        .find("## Step 4")
+        .expect("docs/deploy.md should have a Step 4 section");
+    let step1_section = &deploy[step1..step2_start];
+    let step2_section = &deploy[step2_start..step3_start];
+    let step3_section = &deploy[step3_start..step4_start];
+    let step4_section = &deploy[step4_start..];
+
+    assert!(
+        step1_section.contains("gh release view v0.3.0")
+            && step1_section.contains("`v0.2.0`")
+            && step1_section.contains("`v0.1.0`"),
+        "docs/deploy.md Step 1 should verify the current v0.3.0 release and historical v0.2.0/v0.1.0 releases"
+    );
+    assert!(
+        step2_section.contains("git tag -a v0.4.0")
+            && step2_section.contains("git push origin v0.4.0"),
+        "docs/deploy.md Step 2 should use the next tag v0.4.0 as the example to tag and push"
+    );
+    assert!(
+        !step2_section.contains("v0.3.0"),
+        "docs/deploy.md Step 2 must not reuse the current v0.3.0 tag as the next tag to publish"
+    );
+    assert!(
+        step3_section.contains("gh release view v0.4.0")
+            && step3_section.contains("gh release download v0.4.0")
+            && step3_section.contains("\"announcement_tag\": \"v0.4.0\""),
+        "docs/deploy.md Step 3 should verify the next release v0.4.0 assets, manifest, and checksums"
+    );
+    assert!(
+        !step3_section.contains("v0.3.0"),
+        "docs/deploy.md Step 3 must not reuse the current v0.3.0 tag as the next release to verify"
+    );
+    assert!(
+        step4_section.contains("--version v0.4.0")
+            && step4_section.contains("update to `v0.4.0`")
+            && !step4_section.contains("--version v0.3.0")
+            && !step4_section.contains("update to `v0.3.0`"),
+        "docs/deploy.md Step 4 installer, version, and Auto-Update smoke examples should use the next tag v0.4.0"
     );
     assert!(
         !lower.contains("no `v0.1.0` tag") && !lower.contains("exists yet"),
