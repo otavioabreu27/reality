@@ -4,6 +4,10 @@ All notable changes to Reality (`rlt`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+> **Release note:** v0.3.0 prebuilt archives are Linux x86_64/aarch64 only for now. macOS arm64/x86_64 builds are temporarily paused because GitHub-hosted macOS runner capacity is unavailable; macOS targets return in a later release.
+
 ### Added
 
 - **Cross-vendor Agent Target adapters**: all built-in targets now project by default with shared-path deduplication — `agents` (`.agents/skills`, `.agents/rules`, `.agents/agents`), `claude` (`.claude/skills`, `.claude/rules`, `.claude/agents`), `codex` (shared `.agents/skills`, synthesized `AGENTS.override.md` Rules merging the workspace `AGENTS.md`, and native TOML Subagents under `.codex/agents` with `developer_instructions`), `gemini` (shared `.agents/` paths and `.gemini/agents`), `deepseek` (shared `.agents/` paths and `.deepseek/agents`), and `cursor` (shared `.agents/` paths and `.cursor/agents`). `--target` narrows a binding, generated TOML/override files are transactionally managed and collision-safe, `.git/info/exclude` covers every projected path, and future vendors are adapters rather than core/schema changes.
