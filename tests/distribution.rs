@@ -243,7 +243,15 @@ fn deploy_runbook_reflects_current_release_state_and_next_release_steps() {
     );
     assert!(
         lower.contains("tagged and released"),
-        "docs/deploy.md should state that v0.1.0 is already released"
+        "docs/deploy.md should state that the released versions are already released"
+    );
+    let current_state_note = &deploy[..first_step];
+    assert!(
+        current_state_note.contains("`v0.3.0`")
+            && current_state_note
+                .to_lowercase()
+                .contains("current release"),
+        "docs/deploy.md current-state note should describe v0.3.0 as the current release"
     );
     assert!(
         !lower.contains("no `v0.1.0` tag") && !lower.contains("exists yet"),
